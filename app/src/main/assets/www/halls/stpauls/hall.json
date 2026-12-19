@@ -1,0 +1,33 @@
+{
+ "source": "MAIR Library (Lee & Millns, Applied Psychoacoustics Lab, University of Huddersfield), St Paul's Hall, Huddersfield; couple ORTF M01/M02",
+ "license": "CC BY 4.0",
+ "url": "https://github.com/APL-Huddersfield/MAIR-Library-and-Renderer",
+ "attribution": "Salle mesurée : MAIR Library, H. Lee et C. Millns, Applied Psychoacoustics Lab, University of Huddersfield (CC BY 4.0). Réponses découpées et rééchantillonnées pour Pupitre.",
+ "rt60": 2.1,
+ "zones": [
+  {
+   "file": "zone0.flac",
+   "speaker": "S01",
+   "gain": 0.03805822843138859,
+   "erEnergyDb": -13.28
+  },
+  {
+   "file": "zone1.flac",
+   "speaker": "S11",
+   "gain": 0.0934237877576159,
+   "erEnergyDb": -7.38
+  },
+  {
+   "file": "zone2.flac",
+   "speaker": "S12",
+   "gain": 0.07088699023574695,
+   "erEnergyDb": -7.57
+  }
+ ],
+ "room": {
+  "file": "room.flac",
+  "speaker": "S01",
+  "gain": 0.019354867387791068,
+  "seconds": 2.962
+ }
+}

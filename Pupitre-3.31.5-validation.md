@@ -1,0 +1,24 @@
+# Pupitre 3.31.5
+
+Le code Android passe à la version 192. L’archive contient le projet source et les bibliothèques précompilées ARM64 du projet.
+
+| Lot du cahier des charges | Application |
+| --- | --- |
+| 1 · Régressions | Les corrections 3.31.4 sont reprises. AutoMix analyse à 22 050 Hz. Les courbes ADSR par défaut de Decent, l’étouffement des one-shots et le mode de comparaison « Banque seule » sont restaurés. Le choix d’une prise peut aller jusqu’à sept demi-tons dans la cartographie historique. Les fondus de sources utilisent au moins 512 points pour estimer la corrélation et la fin de note de Présence retrouve son facteur de queue de 2,4. Le départ écrit à l’intérieur d’une boucle reste valide, notamment pour le cas signalé sur Bowed Effigie. |
+| 2 · Banques importées | La réponse logicielle s’adapte au nombre de couches. Les paramètres de vélocité et les filtres déclarés conservent leur traitement. Les fondus automatiques excluent les micros et les couches étroites. Le rognage est réservé au silence sous −72 dBFS pour les familles compatibles. Le gain vise −15 dBFS RMS, jusqu’à +12 dB. Le plafond tient compte du 98e percentile des crêtes sur 20 ms et le limiteur de sortie protège les pics isolés. |
+| 3 · Instruments de base | Nouvelles courbes de vélocité pour les intégrés et Présence, filtre d’attaque moins fermé, pente d’aigus limitée en transposition, compensation disponible sur le moteur natif et profil Relief & Présence à 200, 480 et 3 500 Hz. Les tenues compatibles reçoivent une ouverture progressive. Une légère composante harmonique paire est appliquée au profil acoustique via le WaveShaper déjà disponible sur les deux moteurs. Le calage des banques Présence s’effectue à partir des prises effectivement décodées. |
+| 4 · Lecture des imports | Pré-classement à l’aide du nom, des racines MIDI et du spectre quand il est mesurable. Les zones écrites gardent leur ADSR. Lecture des déclencheurs explicites `pedal` et `pedal_up` sur les changements de CC64. La résonance existante est reliée à la pédale sur les familles pincées et claviers. Une boucle inférée de 35 ms n’est proposée que sur un WAV court de corde, nappe ou orgue dépourvu de boucle écrite et présentant un raccord suffisamment corrélé. Le mode fidèle conserve le fichier original. |
+| 5 · AutoMix et AutoMaster | Sonie sur fenêtres de trois secondes avec pondération K, facteur de crête, cibles par rôle, coupe-bas à 90 Hz hors basse et grosse caisse, creux de −2,2 dB à 2,2 kHz lié aux notes du thème sur les pistes d’accompagnement qui le masquent, et séparation basse/grosse caisse en cas de conflit mesuré. Les zones St Paul’s suivent les trois plans. AutoMaster utilise −14 dB, un ratio 1,8:1, 28 ms d’attaque, 120 ms de relâchement et un plafond à −1 dBTP. Le profil « Clarté » des haut-parleurs reste disponible à l’écoute. |
+| 6 · Humanisation et diagnostic | L’humanisation des motifs et rythmes applique des écarts courts et accentue les temps forts, avec la basse et la grosse caisse ancrées. Les accords plaqués peuvent être étalés de 15 à 32 ms par note. La feuille Orchestration mesure la sonie, signale les masquages et les banques avec peu de variations ou sans boucle déclarée. « Optimiser tout le pupitre » ajuste le mix et le placement dans une action annulable. |
+
+## Vérification
+
+- **42 tests JavaScript réussis.** Les 11 tests de `pupitre-3301.test.mjs` passent aussi séparément. Deux assertions historiques ont été adaptées aux valeurs de filtre et de compensation demandées dans le plan.
+- **Suite DSP C++ réussie sur ordinateur x86-64.** Le premier passage a dépassé le seuil de temps du test au repos. Au second, il a mesuré 9,192 ms pour un seuil de 15 ms. Le décodeur FLAC a été contrôlé avec la réponse impulsionnelle St Paul’s incluse, à la place de la prise Kawai absente. Le limiteur a atteint 0,8913 en amplitude, soit environ −1 dBTP.
+- **Rendu de contrôle sur signal synthétique.** En mode « Banque seule », le signal était identique avec ou sans réglages de console. La différence apparaissait au rendu avec console. Le test existant de tenue d’accord à six voix contrôle le garde-fou de sortie.
+
+## Points encore ouverts
+
+- Le moteur natif sait lire depuis le disque. Le préchargement de 45 à 60 ms pour les banques de plus de 100 Mo reste à raccorder au stockage des banques importées, qui sont actuellement stockées sous forme de blobs. Les bibliothèques ARM64 fournies n’ont pas été recompilées.
+- La résonance activée automatiquement par trois notes simultanées, l’ouverture stéréo dédiée plan arrière et l’assignation automatique de gabarits ADSR et de filtres par famille restent à compléter.
+- Les échantillons des banques demandées ne figurent pas dans le projet reçu. L’écoute de Bowed Effigie, Violons, Kawai, Flûte et Chœurs sur la Galaxy Tab S8 Ultra, ainsi que le mix réel d’un accord à six voix, restent à valider. Aucun APK n’a été compilé, signé ou installé durant ce travail.

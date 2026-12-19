@@ -1,0 +1,329 @@
+{
+ "version": "3.19.1",
+ "limitBytes": 30000000,
+ "runtimeAudioConversion": false,
+ "previousOmissions": "FICHIERS-EXCLUS.json",
+ "omittedFiles": [
+  {
+   "path": "A-FAIRE-3.19.0.md",
+   "reason": "Documentation historique ; lire REPRISE-IA.md pour la version courante"
+  },
+  {
+   "path": "CHANGEMENTS-3.16.0.diff",
+   "reason": "Différence historique ; sources finales incluses"
+  },
+  {
+   "path": "CINEMATIC-LISEZMOI.md",
+   "reason": "Documentation historique ; lire REPRISE-IA.md pour la version courante"
+  },
+  {
+   "path": "IMPORT-ET-TRANSITIONS-3.15.0.md",
+   "reason": "Documentation historique ; lire REPRISE-IA.md pour la version courante"
+  },
+  {
+   "path": "NOUVEAUTES-3.16.0.md",
+   "reason": "Documentation historique ; lire REPRISE-IA.md pour la version courante"
+  },
+  {
+   "path": "README.md",
+   "reason": "Documentation historique ; lire REPRISE-IA.md pour la version courante"
+  },
+  {
+   "path": "SCAN-DOSSIERS.md",
+   "reason": "Documentation historique ; lire REPRISE-IA.md pour la version courante"
+  },
+  {
+   "path": "reports/ambiance-3.19.0.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-cost-isolated.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-cost-original.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-cost.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-levels-a.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-levels-a.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-levels-b.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-levels-b.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-levels-c.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-levels-c.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-levels-final.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-models-retest.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-models-retest.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-models.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-nappe-isolated.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-structure-final.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-structure-final.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-structure.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-319-structure.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ambiance-calibration-3.19.0.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/assembled-3.19.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/browser-tests.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/build-3.15.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/build-3.19.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/calibration-variants-3.19.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/calibration-variants-saga-3.19.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/cinematic-ui.png",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/decent-3.15.1.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/decent-3.15.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/decent-audio/fixture-test.dslibrary",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/decent-audio/render-ds.wav",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/decent-tests.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/delivery-3.15.1-verification.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/delivery-3.19.0-verification.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/ecoutes-3.19.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/expansion-tests.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/fixes-3.15.0.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/fixes-3.15.1.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/fixes-3.15.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/historical-audio-3.15.1.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/integration-3.15.1.md",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/native-compat-3.15.1.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/native-compat-3.15.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/regression-3.15.1.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/regression-3.15.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/regression-3.16.0.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/reprise-319-ambiances.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/reprise-319-legato-final.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/reprise-319-legato.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/reprise-319-unit.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/reprise-319-v316-final.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/reprise-319-v316.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/scan-report-3.15.0.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/scanner-tests.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/sources-3.19.1-verification.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/storage-scan-browser.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/string-tests.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/test-audio/freeze.wav",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/test-audio/sf2.wav",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/tests-3.15.1-summary.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/track-copy-3.19.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/unit-3.15.1.log",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/variant-trim-selection-saga.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/variant-trim-selection.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "reports/vocal-tests.json",
+   "reason": "Rapport historique/intermédiaire ou média de test ; synthèse courante incluse"
+  },
+  {
+   "path": "tools/cinematic/package-fixes.py",
+   "reason": "Ancien outil de rapport ou de conditionnement"
+  },
+  {
+   "path": "tools/cinematic/package-native-fix.py",
+   "reason": "Ancien outil de rapport ou de conditionnement"
+  },
+  {
+   "path": "tools/cinematic/report-311.py",
+   "reason": "Ancien outil de rapport ou de conditionnement"
+  },
+  {
+   "path": "tools/cinematic/report-decent.py",
+   "reason": "Ancien outil de rapport ou de conditionnement"
+  },
+  {
+   "path": "tools/cinematic/report-fixes.py",
+   "reason": "Ancien outil de rapport ou de conditionnement"
+  },
+  {
+   "path": "tools/cinematic/report-strings.py",
+   "reason": "Ancien outil de rapport ou de conditionnement"
+  },
+  {
+   "path": "tools/cinematic/report-vocal.py",
+   "reason": "Ancien outil de rapport ou de conditionnement"
+  },
+  {
+   "path": "tools/cinematic/report.py",
+   "reason": "Ancien outil de rapport ou de conditionnement"
+  }
+ ],
+ "inputArchiveSHA256": "15b854d036fd0a6c2aa8bf8988a6bc99b2dab02215abf728be10ca6e62b9b4c7"
+}

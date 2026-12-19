@@ -1,0 +1,114 @@
+// 3.30.0 : Séquenceur temps réel C++ exact à l'échantillon près (jitter = 0 ms, indépendant du GC JavaScript).
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
+#include "pwa.h"
+
+namespace pwa {
+
+enum class SeqKind : uint8_t {
+    Start = 0,
+    Stop = 1,
+    SetParam = 2,
+};
+
+struct SeqEvent {
+    int64_t frame = 0;
+    Node* node = nullptr;
+    uint32_t generation = 0;
+    SeqKind kind = SeqKind::Start;
+    uint8_t paramIndex = 0;
+    double arg0 = 0.0;  // offset (Start)
+    double arg1 = -1.0; // duration (Start)
+    float value = 0.f;  // param value (SetParam)
+};
+
+class SampleSequencer {
+public:
+    static constexpr size_t kMaxPending = 16384;
+
+    SampleSequencer() {
+        active_.reserve(kMaxPending);
+    }
+
+    // Fil des commandes : pousse un événement dans la file sans verrou.
+    bool enqueue(SeqEvent ev) {
+        ev.generation=generation_.load();
+        if(count_.fetch_add(1)>=kMaxPending){count_.fetch_sub(1);return false;}
+        if(!ev.node){count_.fetch_sub(1);return false;}
+        ev.node->seqRefs.fetch_add(1);
+        if(!inbox_.push(ev)){ev.node->seqRefs.fetch_sub(1);count_.fetch_sub(1);return false;}return true;
+    }
+
+    // Fil temps réel : draine la boîte de réception et déclenche les événements du quantum [frame, frame + kQ).
+    int dispatchQuantum(int64_t frame, double sampleRate, Engine& eng) {
+        SeqEvent ev;
+        bool added = false;
+        while (inbox_.pop(ev)) {
+            if (active_.size() < kMaxPending) {
+                active_.push_back(ev);
+                added = true;
+            }
+        }
+        if (added) {
+            std::sort(active_.begin(), active_.end(),
+                      [](const SeqEvent& a, const SeqEvent& b) { return a.frame < b.frame; });
+        }
+        if (active_.empty()) return 0;
+
+        const int64_t endFrame = frame + kQ;
+        int fired = 0;
+        size_t keep = 0;
+        for (size_t i = 0; i < active_.size(); ++i) {
+            const SeqEvent& e = active_[i];
+            if(e.generation!=generation_.load()){
+                if(e.kind==SeqKind::Start){
+                    scheduleStart(e.node,double(frame)/sampleRate,0,0);
+                    scheduleStop(e.node,double(frame)/sampleRate);
+                }
+                retire(e,eng);continue;
+            }
+            if (e.frame < endFrame) {
+                const double t = double(std::max<int64_t>(frame, e.frame)) / sampleRate;
+                if (e.kind == SeqKind::Start) {
+                    scheduleStart(e.node, t, e.arg0, e.arg1);
+                } else if (e.kind == SeqKind::Stop) {
+                    scheduleStop(e.node, t);
+                } else if (e.kind == SeqKind::SetParam) {
+                    if (Param* p = e.node->param(int(e.paramIndex))) {
+                        auto* pe = new ParamEvent();
+                        pe->type = EventType::SetValue;
+                        pe->time = t;
+                        pe->value = e.value;
+                        p->insert(pe, double(frame) / sampleRate, eng);
+                    }
+                }
+                retire(e,eng);++fired;
+            } else {
+                active_[keep++] = e;
+            }
+        }
+        active_.resize(keep);
+        return fired;
+    }
+
+    void clear() {
+        generation_.fetch_add(1);
+    }
+
+    size_t pendingCount() const { return active_.size(); }
+
+private:
+    void retire(const SeqEvent& e,Engine& eng){
+        count_.fetch_sub(1);
+        if(e.node->seqRefs.fetch_sub(1)==1)eng.considerRelease(e.node);
+    }
+    std::atomic<uint32_t> generation_{0},count_{0};
+    SpscQueue<SeqEvent> inbox_{1 << 14};
+    std::vector<SeqEvent> active_;
+};
+
+}  // namespace pwa

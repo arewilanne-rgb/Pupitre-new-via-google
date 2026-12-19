@@ -1,0 +1,515 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+// Prevent module-level autosave intervals (state.js) from keeping Node alive after tests complete.
+const origSetInterval = globalThis.setInterval;
+globalThis.setInterval = (...args) => {
+  const id = origSetInterval(...args);
+  if (id && typeof id.unref === 'function') id.unref();
+  return id;
+};
+
+globalThis.document ??= Object.assign(new EventTarget(), {
+  createElement() { return { style: {}, classList: { add() {}, remove() {}, toggle() {} }, append() {}, setAttribute() {}, removeAttribute() {} }; },
+  getElementById() { return null; },
+  querySelector() { return null; },
+  querySelectorAll() { return []; },
+  body: { append() {}, classList: { add() {}, remove() {}, toggle() {} } },
+});
+globalThis.window ??= Object.assign(new EventTarget(), { matchMedia: () => ({ matches: false }) });
+globalThis.scheduler ??= { yield: () => Promise.resolve() };
+if (!globalThis.localStorage) {
+  const store = new Map();
+  globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+}
+
+const root = '../app/src/main/assets/www/js/';
+const { mappedAmplitude, DECENT_CURVES } = await import(root + 'mapped-envelope.js');
+const { usableOverlap, retireTake, slidePlan } = await import(root + 'connected-notes.js');
+const { validateRecordedTransition, stopPreviousRecordedVoice } = await import(root + 'recorded-legato.js');
+const {
+  NOTE_END_CAUSES, nextNoteId, groupIdOf, recordNoteEnd, noteEndHistory,
+  markCutoffReport, cutoffReports, clearNoteHistory
+} = await import(root + 'note-lifecycle.js');
+const { scoreEmotion } = await import(root + 'emotion.js');
+const { emotionBusPriority } = await import(root + 'emotion-bus.js');
+const { trackAnalysisEvents, findAttackMasking, proposeMix, isAutoMixFx } = await import(root + 'daw/automix.js');
+const { verifyFullMaster } = await import(root + 'daw/automaster.js');
+const { resolveChord, chordVoicings, voiceLeadingCost, HARMONIC_COLORS, applyHarmonicColor } = await import(root + 'daw/harmony.js');
+const {
+  THEMATIC_FORMS, thematicDevelopmentPlan, counterMelodyPlan,
+  EVOLVING_SECTIONS, evolvingOrchestrationPlan, harmonicColorPlan, expressivePhrasePlan
+} = await import(root + 'daw/composition.js');
+const { PHRASE_STYLES, expressivePhrase, restoreOriginalPhrase } = await import(root + 'daw/phrasing.js');
+const { detectShortenedNotes, fixShortenedNotes } = await import(root + 'daw/pianoroll.js');
+const { summarizeNoteEnds } = await import(root + 'diagnostics.js');
+const { APP_VERSION, APP_VERSION_CODE } = await import(root + 'version.js');
+
+function fakeParam() {
+  const ops = [];
+  return {
+    ops,
+    value: 0,
+    setValueAtTime(v, t) { ops.push({ k: 'set', v, t }); },
+    linearRampToValueAtTime(v, t) { ops.push({ k: 'lin', v, t }); },
+    exponentialRampToValueAtTime(v, t) { ops.push({ k: 'exp', v, t }); },
+    setTargetAtTime(v, t, tau) { ops.push({ k: 'target', v, t, tau }); },
+    setValueCurveAtTime(a, t, d) { ops.push({ k: 'curve', a: Array.from(a), t, d }); },
+    cancelScheduledValues(t) { ops.push({ k: 'cancel', t }); },
+    cancelAndHoldAtTime(t) { ops.push({ k: 'hold', t }); },
+  };
+}
+
+function evalParam(ops, t) {
+  let active = [];
+  for (const op of ops) {
+    if (op.k === 'cancel') active = active.filter(x => x.t < op.t);
+    else if (op.k === 'hold') {
+      const v = evalEvents(active, op.t);
+      active = active.filter(x => x.t < op.t);
+      active.push({ k: 'set', v, t: op.t });
+    } else active.push(op);
+  }
+  return evalEvents(active, t);
+}
+
+function evalEvents(ev, t) {
+  let curV = 0, curT = 0;
+  for (const op of ev) {
+    if (op.k === 'curve') {
+      if (t >= op.t && t <= op.t + op.d) {
+        const u = op.d > 0 ? (t - op.t) / op.d : 1;
+        const pos = u * (op.a.length - 1);
+        const i = Math.min(op.a.length - 2, Math.floor(pos));
+        return op.a[i] + (op.a[i + 1] - op.a[i]) * (pos - i);
+      }
+      if (op.t + op.d <= t) { curV = op.a[op.a.length - 1]; curT = op.t + op.d; }
+      continue;
+    }
+    if (op.t > t) {
+      const u = op.t > curT ? (t - curT) / (op.t - curT) : 1;
+      if (op.k === 'lin') return curV + (op.v - curV) * u;
+      if (op.k === 'exp') return curV * Math.pow(op.v / Math.max(1e-7, curV), u);
+      return curV;
+    }
+    if (op.k === 'target') {
+      curV = op.v + (curV - op.v) * Math.exp(-(t - op.t) / Math.max(1e-6, op.tau));
+      curT = t;
+      continue;
+    }
+    curV = op.v; curT = op.t;
+  }
+  return curV;
+}
+
+// ---------- LOT 0 ----------
+test('5.5 Lot 0.1: mappedAmplitude release matches live release (0.00 dB diff) including mid-attack & mid-release retarget', () => {
+  const ctx = { currentTime: 0 };
+  const spec = { delay: 0, attack: 0.08, hold: 0, decay: 0, sustain: 1, release: 0.8, curves: DECENT_CURVES };
+
+  // 1. Standard held note: partition vs clavier
+  const scoreParam = fakeParam();
+  const scoreEnv = mappedAmplitude(ctx, scoreParam, spec, { start: 0, gate: 1.0, peak: 1 });
+  const liveParam = fakeParam();
+  const liveEnv = mappedAmplitude(ctx, liveParam, spec, { start: 0, gate: Infinity, peak: 1 });
+  liveEnv.release(1.0);
+  for (const probeT of [1.05, 1.2, 1.4, 1.6]) {
+    const a = evalParam(scoreParam.ops, probeT);
+    const b = evalParam(liveParam.ops, probeT);
+    const diffDb = Math.abs(20 * Math.log10(Math.max(1e-7, a) / Math.max(1e-7, b)));
+    assert.ok(diffDb < 0.05, `Discrepancy at t=${probeT}s: ${diffDb.toFixed(4)} dB`);
+    assert.ok(Math.abs(scoreEnv.valueAt(probeT) - liveEnv.valueAt(probeT)) < 1e-6);
+  }
+
+  // 2. Mid-attack release (at t = 0.04s during 0.08s attack)
+  const midScore = fakeParam();
+  mappedAmplitude(ctx, midScore, spec, { start: 0, gate: 0.04, peak: 1 });
+  const midLive = fakeParam();
+  const midCtrl = mappedAmplitude(ctx, midLive, spec, { start: 0, gate: Infinity, peak: 1 });
+  midCtrl.release(0.04);
+  const aMid = evalParam(midScore.ops, 0.24);
+  const bMid = evalParam(midLive.ops, 0.24);
+  const diffMidDb = Math.abs(20 * Math.log10(Math.max(1e-7, aMid) / Math.max(1e-7, bMid)));
+  assert.ok(diffMidDb < 0.1, `Mid-attack release mismatch: ${diffMidDb.toFixed(4)} dB`);
+
+  // 3. Mid-release retarget via apply() starts smoothly from current level without jump
+  const retargetParam = fakeParam();
+  const rCtrl = mappedAmplitude(ctx, retargetParam, spec, { start: 0, gate: Infinity, peak: 1 });
+  rCtrl.release(1.0);
+  const levelBefore = evalParam(retargetParam.ops, 1.2);
+  rCtrl.apply({ ...spec, release: 0.25 }, 1.2);
+  const levelAt = evalParam(retargetParam.ops, 1.2);
+  assert.ok(Math.abs(levelAt - levelBefore) < 0.01, `Jump on mid-release retarget: ${levelBefore} -> ${levelAt}`);
+});
+
+test('5.5 Lot 0.2: usableOverlap & retireTake coordinate overlap without energy hole', () => {
+  const g = fakeParam();
+  const stops = [];
+  const v = {
+    end: 1.02,
+    out: { gain: g },
+    joinLevel: () => 0.8,
+    mappedSources: [{ detune: fakeParam(), stop(t) { stops.push(t); } }],
+  };
+  const ov = usableOverlap(v, 1.0, 0.12);
+  assert.equal(ov.constrained, true);
+  assert.ok(Math.abs(ov.seconds - 0.02) < 1e-6);
+
+  // Coordinate incoming attack with usable overlap -> 0.00 dB hole at handoff
+  const res = retireTake(v, 1.0, ov.seconds, u => u, null);
+  assert.ok(res.stopAt <= 1.02 + 1e-6);
+  assert.equal(stops[0], res.stopAt);
+
+  // Incoming attack shortened to ov.seconds reaches 1.0 at 1.02s => 0.00 dB dip
+  const incomingGainAtStop = Math.min(1, (res.stopAt - 1.0) / ov.seconds);
+  const holeDb = 20 * Math.log10(incomingGainAtStop);
+  assert.ok(Math.abs(holeDb) < 0.01, `Expected ~0 dB at handoff, got ${holeDb.toFixed(2)} dB`);
+});
+
+test('5.5 Lot 0.3: slidePlan has continuous smooth taper across 4 -> 5 semitones (no 400 -> 35 cliff)', () => {
+  const p4 = slidePlan('port', 4, 0.6, 0.8, { vel: 0.7 });
+  const p5 = slidePlan('port', 5, 0.6, 0.8, { vel: 0.7 });
+  const p7 = slidePlan('port', 7, 0.6, 0.8, { vel: 0.7 });
+  const p12 = slidePlan('port', 12, 0.6, 0.8, { vel: 0.7 });
+  assert.equal(p4.cents, 400);
+  assert.ok(p5.cents >= 260 && p5.cents < 400, `Expected smooth 5-semitone slide, got ${p5.cents}`);
+  assert.ok(p5.oldCents >= 250 && p5.oldCents < 400);
+  assert.ok(p7.cents < p5.cents && p12.cents < p7.cents);
+  // Recorded legato or explicit authored glide must not double-slide
+  assert.equal(slidePlan('port', 3, 0.6, 0.8, { recordedInterval: true }), null);
+  assert.equal(slidePlan('port', 3, 0.6, 0.8, { authoredGlide: true }), null);
+  assert.equal(slidePlan('leg', 3, 0.6, 0.8), null);
+});
+
+test('5.5 Lot 0.4: validateRecordedTransition refuses invalid samples before previous voice is cut', () => {
+  const okSample = { buf: { duration: 0.5, sampleRate: 44100 }, region: { root: 64, tune: 0 } };
+  const badSample = { buf: { duration: 0, sampleRate: 44100 } };
+  const region = { recordedInterval: true, root: 64, tune: 0, tailId: 'tail_64' };
+  const bad = validateRecordedTransition({ legatoTranspose: 3 }, region, badSample, okSample, 64, 0.6);
+  assert.equal(bad.ok, false);
+  const missingTail = validateRecordedTransition({ legatoTranspose: 3 }, region, okSample, null, 64, 0.6);
+  assert.equal(missingTail.ok, false);
+  const valid = validateRecordedTransition({ legatoTranspose: 3 }, region, okSample, okSample, 64, 0.6);
+  assert.equal(valid.ok, true);
+
+  // stopPreviousRecordedVoice clamps stopAt to remaining voice end
+  let stoppedAt = null;
+  const g = fakeParam();
+  stopPreviousRecordedVoice({
+    end: 2.01,
+    out: { gain: g },
+    envelopeAt: () => 0.7,
+    nodes: [{ stop(t) { stoppedAt = t; } }],
+  }, 2.0);
+  assert.ok(stoppedAt <= 2.01 + 1e-6);
+});
+
+test('5.5 Lot 0.6: note-lifecycle tracks all 9 end causes in bounded circular buffer and cutoff reports', () => {
+  clearNoteHistory();
+  assert.equal(NOTE_END_CAUSES.length, 9);
+  for (let i = 0; i < 300; i++) {
+    const v = { midi: 60 + (i % 12), instId: 'vln', scheduledStart: i * 0.1, end: i * 0.1 + 0.5, art: 'leg' };
+    assert.ok(nextNoteId(v) > 0);
+    assert.ok(groupIdOf(v) > 0);
+    recordNoteEnd(v, NOTE_END_CAUSES[i % NOTE_END_CAUSES.length], { at: i * 0.1 + 0.25 });
+  }
+  const hist = noteEndHistory(300);
+  assert.equal(hist.length, 256); // bounded circular ring buffer
+  const rep = markCutoffReport(29.8, 5, 'test cutoff');
+  assert.ok(rep.events.length > 0);
+  assert.equal(cutoffReports().length, 1);
+  clearNoteHistory();
+});
+
+// ---------- LOT 1 ----------
+test('5.5 Lot 1.1: scoreEmotion Frisson 2.0 is track-order independent and respects detached tracks', () => {
+  const makeRun = (reverseOrder) => {
+    const tracks = [
+      { id: 't_acc', inst: 'vln2', role: 'harmony', art: 'sus', vol: 0.8, live: { inst: 'vln2', emotion: 0.9, scene: 'peak', frisson: true, frissonBass: true } },
+      { id: 't_lead', inst: 'vln1', role: 'melody', art: 'leg', vol: 0.85, live: { inst: 'vln1', emotion: 0.9, scene: 'peak', frisson: true, frissonBass: true } },
+      { id: 't_stac', inst: 'vln1', role: 'melody', art: 'stac', vol: 0.8, live: { inst: 'vln1', emotion: 0.9, scene: 'peak', frisson: true } },
+    ];
+    const song = { bpm: 90, tracks: reverseOrder ? [...tracks].reverse() : tracks };
+    const events = [
+      { beat: 0, midi: 60, dur: 1, vel: 0.4, opts: { bus: 't_acc' } },
+      { beat: 0, midi: 69, dur: 1, vel: 0.4, opts: { bus: 't_lead' } },
+      { beat: 1, midi: 62, dur: 1, vel: 0.92, opts: { bus: 't_acc' } },
+      { beat: 1, midi: 72, dur: 1, vel: 0.92, opts: { bus: 't_lead' } },
+      { beat: 1, midi: 74, dur: 0.5, vel: 0.8, opts: { bus: 't_stac', stac: true } },
+    ];
+    if (reverseOrder) events.reverse();
+    const resolve = id => ({ id, fam: 'cordes' });
+    const valueAt = (_pts, _b, def) => def;
+    scoreEmotion(events, song, resolve, valueAt);
+    return {
+      leadLayer: events.find(e => e.opts.bus === 't_lead' && e.beat === 1)?.opts.layer || null,
+      accLayer: events.find(e => e.opts.bus === 't_acc' && e.beat === 1)?.opts.layer || null,
+      stacNuance: events.find(e => e.opts.bus === 't_stac')?.opts.emotional || null,
+    };
+  };
+  const a = makeRun(false);
+  const b = makeRun(true);
+  assert.deepEqual(a.leadLayer, b.leadLayer, 'Lead frisson layer must be identical regardless of track order');
+  assert.deepEqual(a.accLayer, b.accLayer, 'Accompaniment frisson layer must be identical regardless of track order');
+  assert.ok(a.leadLayer && !a.accLayer, 'Melodic lead should win frisson selection over harmony regardless of track order');
+  assert.equal(a.stacNuance.glide, false, 'Detached staccato track must not receive forced glide');
+});
+
+test('5.5 Lot 1.2: emotionBusPriority ranks soloist/lead above backing regardless of creation order', () => {
+  const lead = emotionBusPriority({ role: 'lead', solo: true, emotion: 0.8 });
+  const pad = emotionBusPriority({ role: 'pad', emotion: 0.8 });
+  const bass = emotionBusPriority({ role: 'bass', emotion: 0.8 });
+  assert.ok(lead > pad && lead > bass, `Expected lead (${lead}) > pad (${pad}) and bass (${bass})`);
+});
+
+// ---------- LOT 2 ----------
+test('5.5 Lot 2.1 & 2.2: automix trackAnalysisEvents replays artistic automation, strips old AutoMix FX, respects locked tracks, caps attack masking', () => {
+  const t1 = {
+    id: 't1', name: 'Violon', inst: 'vln', vol: 0.8, pan: 0, mute: false,
+    fx: [{ id: 'am_eq', type: 'eq' }, { id: 'user_sat', type: 'drive' }],
+    auto: {
+      vol: [{ b: 0, v: 0.7 }, { b: 4, v: 0.9 }],
+      mixRide: [{ b: 0, v: 0.4 }],
+    },
+    clips: [{ id: 'c1', start: 0, len: 8, notes: [{ t: 0, d: 4, m: 69, v: 0.8 }] }],
+  };
+  const t2 = {
+    id: 't2', name: 'Cordes', inst: 'strings', vol: 0.75, pan: 0.2, mute: false,
+    fx: [], auto: {},
+    clips: [{ id: 'c2', start: 0, len: 8, notes: [{ t: 0, d: 4, m: 62, v: 0.7 }] }],
+  };
+  assert.equal(isAutoMixFx(t1.fx[0]), true);
+  assert.equal(isAutoMixFx(t1.fx[1]), false);
+
+  const song = { bpm: 120, tracks: [t1, t2] };
+  const evs = trackAnalysisEvents(song, t1, 120, 8);
+  assert.ok(evs.some(e => e.param === 'vol'), 'Artistic vol automation should be preserved');
+  assert.ok(!evs.some(e => e.param === 'mixRide'), 'Old AutoMix mixRide must be excluded');
+
+  // Attack masking capped at [1.5, 3] dB
+  const roles = { t1: 'lead', t2: 'harm' };
+  const bandEnergy = [1e-4, 2e-4, 1e-3, 5e-3, 8e-3, 3e-3, 1e-3, 2e-4];
+  const meas = {
+    tracks: {
+      t1: { rms: 0.1, lufs: -18, peak: 0.4, attackBands: [bandEnergy, bandEnergy], bands: bandEnergy, win: [-18], winBands: [bandEnergy], seg: { rms: 0.1, peak: 0.4, lufs: -18 } },
+      t2: { rms: 0.1, lufs: -18, peak: 0.4, attackBands: [bandEnergy, bandEnergy], bands: bandEnergy, win: [-18], winBands: [bandEnergy], seg: { rms: 0.1, peak: 0.4, lufs: -18 } },
+    },
+  };
+  const atkCuts = findAttackMasking(roles, meas, { t1: 0, t2: 0 });
+  assert.ok(atkCuts.length >= 1, 'Should detect transient attack masking');
+  for (const c of atkCuts) {
+    assert.ok(c.depthDb >= 1.5 && c.depthDb <= 3.0, `Attack masking cut out of range: ${c.depthDb}`);
+  }
+
+  // Locked track must be omitted from proposeMix.per so applyMix leaves it completely untouched
+  const { per } = proposeMix(song, roles, meas, { locked: new Set(['t1']) });
+  assert.equal(per.t1, undefined);
+  assert.ok(per.t2, 'Unlocked track should still receive a mix proposal');
+});
+
+test('5.5 Lot 2.3: verifyFullMaster measures full-song blocks, ISP exceedances with timestamps, and contrast', () => {
+  const sr = 48000, seconds = 12, N = sr * seconds;
+  const L = new Float32Array(N), R = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const t = i / sr;
+    const amp = t < 4 ? 0.06 : t < 8 ? 0.2 : 0.35;
+    const s = Math.sin(2 * Math.PI * 220 * t) * amp;
+    L[i] = s; R[i] = s;
+  }
+  for (let i = Math.floor(9.5 * sr); i < Math.floor(9.55 * sr); i++) {
+    L[i] = 0.98 * Math.sin(2 * Math.PI * 1000 * i / sr);
+    R[i] = L[i];
+  }
+  const fakeBuf = {
+    sampleRate: sr,
+    length: N,
+    numberOfChannels: 2,
+    duration: seconds,
+    getChannelData: ch => (ch === 0 ? L : R),
+  };
+  const rep = verifyFullMaster(fakeBuf, { target: -14, ceiling: -1, blockSeconds: 4 });
+  assert.equal(rep.blocks.length, 3);
+  assert.ok(rep.exceedances.length >= 1, 'Should report ISP exceedance');
+  assert.ok(rep.exceedances[0].at >= 9.4 && rep.exceedances[0].at <= 9.6, `Unexpected exceedance timestamp: ${rep.exceedances[0].at}`);
+  assert.equal(rep.passed, false);
+  assert.ok(rep.contrastDb > 6, `Expected strong macro contrast, got ${rep.contrastDb}`);
+});
+
+// ---------- LOT 3 ----------
+test('5.5 Lot 3.1: chordVoicings achieves exact 7-semitone optimal voice leading on Dm -> Bb -> F -> C and 8 HARMONIC_COLORS', () => {
+  // Dm (D-F-A), Bb (Bb-D-F), F (F-A-C), C (C-E-G)
+  const prog = [
+    { rootPc: 2, bassPc: 2, pcs: [2, 5, 9] },
+    { rootPc: 10, bassPc: 10, pcs: [10, 2, 5] },
+    { rootPc: 5, bassPc: 5, pcs: [5, 9, 0] },
+    { rootPc: 0, bassPc: 0, pcs: [0, 4, 7] },
+  ];
+  const voicings = chordVoicings(prog, { style: 'smooth', center: 65 });
+  const cost = voiceLeadingCost(voicings);
+  assert.equal(cost, 7, `Expected 7 semitones total movement on Dm->Bb->F->C, got ${cost} (${JSON.stringify(voicings)})`);
+
+  const dramatic = chordVoicings(prog, { style: 'dramatic', center: 65 });
+  assert.equal(dramatic.length, 4);
+  assert.equal(HARMONIC_COLORS.length, 8);
+  const resolved = resolveChord({ id: 'i', ext: '' }, 'd_min');
+  assert.ok(resolved && resolved.pcs.length >= 3);
+  const colored = applyHarmonicColor(
+    [{ bar: 0, id: 'i', ext: '' }, { bar: 1, id: 'VI', ext: '' }],
+    'tragique',
+    'd_min'
+  );
+  assert.equal(colored.chords.length, 2);
+  assert.equal(colored.voicings.length, 2);
+});
+
+test('5.5 Lot 3.2: composition thematicDevelopmentPlan, counterMelodyPlan & 32-bar evolvingOrchestrationPlan', () => {
+  const song = {
+    bpm: 96,
+    meter: '4/4',
+    chords: [
+      { bar: 0, id: 'i', ext: '' },
+      { bar: 1, id: 'VI', ext: '' },
+      { bar: 2, id: 'III', ext: '' },
+      { bar: 3, id: 'VII', ext: '' },
+    ],
+    tracks: [
+      {
+        id: 't_mel', name: 'Mélodie', inst: 'vln1', role: 'melody',
+        clips: [{
+          id: 'c_mel', start: 0, len: 16,
+          notes: [
+            { t: 0, d: 2, m: 69, v: 0.78 },
+            { t: 2, d: 2, m: 72, v: 0.80 },
+            { t: 4, d: 2, m: 70, v: 0.76 },
+            { t: 6, d: 2, m: 69, v: 0.74 },
+            { t: 8, d: 2, m: 65, v: 0.78 },
+            { t: 10, d: 2, m: 67, v: 0.76 },
+            { t: 12, d: 4, m: 69, v: 0.82 },
+          ],
+        }],
+      },
+    ],
+  };
+  assert.equal(THEMATIC_FORMS.length, 7);
+  const dev = thematicDevelopmentPlan({ ...song, bars: 4 }, 'd_min', 'c_mel', 't_mel', 'climax');
+  assert.ok(dev && dev.song);
+  assert.ok(dev.song.tracks.length >= 2 && dev.added.length === 1, 'Thematic development should add a new section track');
+  assert.ok(dev.song.tracks[1].clips[0].notes[0].m >= 79, 'Climax section should lift theme to upper register');
+
+  const cm = counterMelodyPlan({ ...song, bars: 4 }, 'd_min', 'c_mel', 't_mel', { instId: 'ca', relay: true });
+  assert.ok(cm && cm.song);
+  assert.ok(cm.song.tracks.length >= 2, 'Countermelody should add a contrasting track');
+  const cmNotes = cm.song.tracks[1].clips[0].notes;
+  assert.ok(cmNotes.length >= 4, 'Countermelody should contain musical notes');
+
+  assert.equal(EVOLVING_SECTIONS.length, 8);
+  const evo = evolvingOrchestrationPlan({ ...song, bars: 4 }, 'd_min', 'c_mel', 't_mel');
+  assert.ok(evo && evo.song);
+  assert.ok(evo.song.tracks.length >= 5, 'Evolving 32-bar orchestration should create multiple sections');
+  const maxEnd = Math.max(...evo.song.tracks.flatMap(t => t.clips.map(c => c.start + c.len)));
+  assert.ok(maxEnd >= 128, `Expected 32 bars (128 beats), got ${maxEnd} beats`);
+});
+
+// ---------- LOT 4 ----------
+test('5.5 Lot 4: detectShortenedNotes flags clipped, choked, and brief melodic notes while ignoring drums/staccato', () => {
+  const nNormal = { t: 0, d: 1, m: 64, v: 0.8 };
+  const nClipped = { t: 3.75, d: 1, m: 67, v: 0.8 };
+  const nChoked = { t: 1, d: 1, m: 69, v: 0.8 };
+  const nRehit = { t: 1.08, d: 0.9, m: 69, v: 0.8 };
+  const nTiny = { t: 2, d: 0.04, m: 72, v: 0.8 };
+  const map = detectShortenedNotes([nNormal, nClipped, nChoked, nRehit, nTiny], 4, { inst: 'vln', role: 'melody', art: 'leg' });
+  assert.equal(map.has(nNormal), false);
+  assert.equal(map.has(nClipped), true);
+  assert.equal(map.has(nChoked), true);
+  assert.equal(map.has(nTiny), true);
+
+  // Drums and staccato tracks are not flagged
+  assert.equal(detectShortenedNotes([nTiny], 4, { inst: 'drums', role: 'perc' }).size, 0);
+  assert.equal(detectShortenedNotes([nTiny], 4, { inst: 'vln', art: 'stac' }).size, 0);
+
+  // Version bump check
+  assert.equal(APP_VERSION, '5.5.0');
+  assert.equal(APP_VERSION_CODE, 215);
+});
+
+test('5.5 Phrasing & Realism: expressivePhrase shapes melodic arches, breaths, CC11/CC1 swells, and restores cleanly', () => {
+  assert.equal(PHRASE_STYLES.length, 4);
+  const raw = [
+    { t: 0, d: 1.5, m: 62, v: 0.72 },
+    { t: 1.5, d: 1.5, m: 69, v: 0.72 }, // +7 semitone leap -> triggers breath + apex swell
+    { t: 3.0, d: 1.0, m: 67, v: 0.72 },
+    { t: 4.0, d: 2.0, m: 65, v: 0.72 },
+  ];
+  const res = expressivePhrase(raw, { style: 'lyrique', clipStart: 4, clipLen: 8, instId: 'vln1', amount: 0.85, withCurves: true });
+  assert.equal(res.notes.length, 4);
+  assert.ok(res.stats.breaths >= 1, 'Upward 7-semitone leap should add subtle phrasing breath');
+  assert.ok(res.stats.swells >= 2, 'Held violin notes should generate CC11/CC1 swell curves');
+  assert.ok(res.exprPoints.length >= 6 && res.modPoints.length >= 6);
+  // Apex note (MIDI 69) should be louder than the resolving phrase tail
+  assert.ok(res.notes[1].v > res.notes[3].v, `Expected apex (${res.notes[1].v}) > tail (${res.notes[3].v})`);
+  // Lossless restoration
+  const restored = restoreOriginalPhrase(res.notes);
+  for (let i = 0; i < raw.length; i++) {
+    assert.equal(restored[i].t, raw[i].t);
+    assert.equal(restored[i].v, raw[i].v);
+    assert.equal(restored[i].d, raw[i].d);
+  }
+});
+
+test('5.5 Composer UI Plans: harmonicColorPlan & expressivePhrasePlan produce valid auditionable plans', () => {
+  const song = {
+    bpm: 96, bars: 4, meter: '4/4',
+    chords: [
+      { bar: 0, id: 'i', ext: '' },
+      { bar: 1, id: 'VI', ext: '' },
+      { bar: 2, id: 'III', ext: '' },
+      { bar: 3, id: 'VII', ext: '' },
+    ],
+    tracks: [{
+      id: 't_mel', name: 'Violons I', inst: 'vln1', role: 'melody',
+      clips: [{
+        id: 'c_mel', start: 0, len: 16,
+        notes: [
+          { t: 0, d: 2, m: 69, v: 0.74 },
+          { t: 2, d: 2, m: 74, v: 0.74 },
+          { t: 4, d: 4, m: 72, v: 0.74 },
+        ],
+      }],
+    }],
+  };
+  const hc = harmonicColorPlan(song, 'd_min', 'c_mel', 't_mel', 'tragique', { style: 'smooth' });
+  assert.ok(hc.song.tracks.length >= 3, 'Harmonic color plan should add chords + bass parts');
+  assert.ok(Number.isFinite(hc.voiceLeadingCost) && hc.voiceLeadingCost >= 0);
+
+  const ep = expressivePhrasePlan(song, 'c_mel', 't_mel', 'lyrique', { withCurves: true });
+  assert.ok(ep.song.tracks[0].auto?.expr?.length >= 3, 'Expressive phrase plan should write CC11 automation');
+});
+
+test('5.5 One-click cutoff repair & diagnostics summary: fixShortenedNotes clears all flags and summarizeNoteEnds highlights alerts', () => {
+  const notes = [
+    { t: 0, d: 1, m: 64, v: 0.8 },
+    { t: 3.5, d: 1.5, m: 67, v: 0.8 }, // clipped by clip end (4)
+    { t: 1, d: 1, m: 69, v: 0.8 },     // choked by next same-pitch note
+    { t: 1.08, d: 0.9, m: 69, v: 0.8 },
+    { t: 2, d: 0.04, m: 72, v: 0.8 },  // abnormally brief
+  ];
+  const track = { inst: 'vln1', role: 'melody', art: 'leg' };
+  const before = detectShortenedNotes(notes, 4, track);
+  assert.equal(before.size, 3);
+  const repaired = fixShortenedNotes(notes, 4, track);
+  assert.equal(repaired.fixedCount, 3);
+  const after = detectShortenedNotes(notes, repaired.clipLen, track);
+  assert.equal(after.size, 0, 'All shortened notes should be resolved after one-click repair');
+
+  clearNoteHistory();
+  recordNoteEnd({ midi: 64, instId: 'vln1', scheduledStart: 1, end: 1.5 }, 'voice_steal', { at: 1.5 });
+  recordNoteEnd({ midi: 67, instId: 'vln1', scheduledStart: 2, end: 2.8 }, 'natural_end', { at: 2.8 });
+  markCutoffReport(3.0, 5, 'coupure test');
+  const sum = summarizeNoteEnds(32);
+  assert.equal(sum.total, 2);
+  assert.equal(sum.counts.voice_steal, 1);
+  assert.equal(sum.alerts.length, 1);
+  assert.equal(sum.reports.length, 1);
+  clearNoteHistory();
+});
+

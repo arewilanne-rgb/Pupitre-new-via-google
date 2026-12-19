@@ -1,0 +1,123 @@
+// Preallocated filters and detector states. No allocations on the audio thread.
+struct StudioBase : Node {
+ using Node::Node;
+ void add(float value,float lo,float hi){params.emplace_back(new Param(value,lo,hi,true));params.back()->owner=this;}
+ float v(int i){return params[i]->values[0];}
+};
+struct StateVariable {
+ float s1=0,s2=0,low=0,band=0;
+ void tick(float x,float g,float k){
+  const float a=1/(1+g*(g+k)),b=a*(s1+g*(x-s2));
+  low=s2+g*b;s1=2*b-s1;s2=2*low-s2;band=k*b;
+ }
+};
+struct StudioSVF final:StudioBase {
+ StateVariable state[2];
+ explicit StudioSVF(Engine& e):StudioBase(e,NodeType::SVF,1,1){add(6000,30,22000);add(.7,.3,12);add(0,0,1);}
+ void process(int64_t frame)override{
+  computeParams(frame);auto& in=inputBus[0];auto& o=outputBus[0];
+  const float g=std::tan(kPi*std::min(.45,v(0)/eng.sampleRate)),k=1/v(1),d=v(2);
+  o.channels=std::min(2,in.channels);o.silent=false;
+  for(int c=0;c<o.channels;c++)for(int i=0;i<kQ;i++){
+   auto& f=state[c];f.tick(in.silent?0:in.ch[c][i],g,k);
+   if(d>0)f.s1/=std::sqrt(1+d*f.s1*f.s1);
+   o.ch[c][i]=f.low;
+  }
+ }
+};
+struct StudioDynamics final:StudioBase {
+ const bool eq;
+ float lp[2]={},power=0,env=0,gain=1;
+ StateVariable bands[2],keys[2];
+ std::vector<float> history;
+ int pos=0;
+ StudioDynamics(Engine& e,bool dynamic):StudioBase(e,dynamic?NodeType::Dynamic:NodeType::Pro,2,1),eq(dynamic),history(std::max(1,int(e.sampleRate*.01)),0){
+  add(-16,-72,0);add(2,1,20);add(25,.2,200);add(110,10,2000);add(110,20,250);add(0,0,1);
+  add(2200,30,18000);add(1,.2,8);add(2.5,0,18);add(0,0,1);add(0,0,1);
+ }
+ void process(int64_t frame)override{
+  computeParams(frame);
+  auto& in=inputBus[0];auto& o=outputBus[0];auto& key=inputBus[v(10)>.5?1:0];
+  o.channels=std::min(2,in.channels);o.silent=false;
+  const float sr=eng.sampleRate,alpha=1-std::exp(-2*kPi*v(4)/sr);
+  const float g=std::tan(kPi*std::min(.45f,v(6)/sr)),k=1/v(7);
+  const bool opt=v(5)>.5, shelf=v(9)>.5;
+  const float up=1-std::exp(-1000/(sr*(opt?15:v(2)))),down=1-std::exp(-1000/(sr*v(3)));
+  const float threshold=std::pow(10.f,v(0)/20),slope=1-1/v(1),floorGain=std::pow(10.f,-v(8)/20);
+  for(int i=0;i<kQ;i++){
+   float pk=0;
+   for(int c=0;c<std::min(2,key.channels);c++){
+    float x=key.silent?0:key.ch[c][i];
+    if(eq){keys[c].tick(x,g,k);x=shelf?keys[c].low:keys[c].band;}
+    else{lp[c]+=alpha*(x-lp[c]);x-=lp[c];}
+    pk=std::max(pk,std::abs(x));
+   }
+   power+=pk*pk-history[pos];history[pos]=pk*pk;if(++pos==int(history.size()))pos=0;
+   float level=.35f*pk+.65f*std::sqrt(std::max(0.f,power/history.size()));
+   env+=(level-env)*(level>env?up:down*(opt?(env>threshold*2?1.5f:.29f):1));
+   float target=env<=threshold?1:std::pow(threshold/env,slope);
+   if(eq)target=std::max(floorGain,target);
+   gain+=(target-gain)*.07f;
+   for(int c=0;c<o.channels;c++){
+    const float x=in.silent?0:in.ch[c][i];
+    if(eq){auto& b=bands[c];b.tick(x,g,k);o.ch[c][i]=x+(gain-1)*(shelf?b.low:b.band);}
+    else o.ch[c][i]=x*gain;
+   }
+  }
+ }
+};
+struct StudioRoom final:StudioBase {
+ struct Line {
+  std::vector<float> buf;int pos=0;float low=0,phase=0,step=0;int delay=0;
+  float read(float d){
+   int a=int(d),j=pos-a;if(j<0)j+=buf.size();
+   return buf[j]+(d-a)*(buf[j?j-1:buf.size()-1]-buf[j]);
+  }
+  void put(float x){buf[pos]=x;if(++pos==int(buf.size()))pos=0;}
+ };
+ Line line[8],ap[2][4];int remaining=0;
+ explicit StudioRoom(Engine& e):StudioBase(e,NodeType::Room,1,1){
+  add(1,.2,10);add(.55,.1,1);add(.5,0,1);
+  const double sr=e.sampleRate;
+  for(int i=0;i<8;i++){
+   auto& l=line[i];int n=int(sr*(.024+.0037*i));
+   auto prime=[](int x){for(int i=2;i*i<=x;i++)if(x%i==0)return false;return true;};
+   while(!prime(n))++n;
+   l.delay=n;l.buf.resize(n+int(sr*.001)+4);l.phase=.785398f*i;l.step=2*kPi*(.30+.07*i)/sr;
+   auto& d=ap[i/4][i%4];d.buf.resize(int(sr*(.0023+.00117*(i%4)+.00013*(i/4))));
+  }
+ }
+ void process(int64_t frame)override{
+  computeParams(frame);const auto& in=inputBus[0];auto& o=outputBus[0];
+  const float sr=eng.sampleRate,rt=v(0),damp=v(1),depth=.0006f*sr*v(2);
+  if(!in.silent)remaining=int((rt*1.6f+.25f)*sr);
+  if(remaining<=0){o.setSilent(2);return;}
+  remaining-=kQ;o.channels=2;o.silent=false;
+  float feedback[8],offset[8],inc[8];
+  for(int j=0;j<8;j++){
+   auto& l=line[j];feedback[j]=std::pow(.001f,l.delay/(rt*sr));
+   offset[j]=depth*std::sin(l.phase);l.phase+=l.step*kQ;if(l.phase>2*kPi)l.phase-=2*kPi;
+   inc[j]=(depth*std::sin(l.phase)-offset[j])/kQ;
+  }
+  const float a=1-std::exp(-2*kPi*3500/sr);
+  for(int i=0;i<kQ;i++){
+   float dry[2],y[8],sum=0;
+   for(int c=0;c<2;c++){
+    float x=in.silent?0:in.ch[std::min(c,in.channels-1)][i];
+    for(auto& d:ap[c]){float z=d.buf[d.pos]-.6f*x;d.put(x+.6f*z);x=z;}dry[c]=x;
+   }
+   for(int j=0;j<8;j++){
+    auto& l=line[j];float x=l.read(l.delay+offset[j]);offset[j]+=inc[j];l.low+=a*(x-l.low);
+    y[j]=l.low+damp*(x-l.low);sum+=y[j];
+   }
+   o.ch[0][i]=.35f*(y[0]+y[2]-y[4]-y[6]);o.ch[1][i]=.35f*(y[1]-y[3]+y[5]-y[7]);
+   // Householder reflection I - 2*11'/8.
+#if defined(__aarch64__)
+   for(int j=0;j<8;j+=4)vst1q_f32(y+j,vmulq_f32(vld1q_f32(feedback+j),vsubq_f32(vld1q_f32(y+j),vdupq_n_f32(sum*.25f))));
+#else
+   for(int j=0;j<8;j++)y[j]=feedback[j]*(y[j]-.25f*sum);
+#endif
+   for(int j=0;j<8;j++)line[j].put(y[j]+(j&2?-.4f:.4f)*dry[j&1]);
+  }
+ }
+};

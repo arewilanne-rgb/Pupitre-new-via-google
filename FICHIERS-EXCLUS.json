@@ -1,0 +1,791 @@
+{
+  "version": "3.15.1",
+  "originalArchiveSHA256": "e125211fd53269b3dc1333dbb5990a440f180b8c4f51a3cfc0c8c8b66ca78cd4",
+  "files": [
+    {
+      "path": "Cinematic-Banks-FLAC/Pupitre-Cinematic-Grosse-caisse-FLAC.zip",
+      "bytes": 598125,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "String-Banks/Pupitre-Cordes-Legato-Enregistre-FLAC.zip",
+      "bytes": 640377,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "Vocal-Banks/Pupitre-Cinematic-Choeurs-Legato-Vocal-FLAC.zip",
+      "bytes": 5735885,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/Cinematic-demo.wav",
+      "bytes": 4032044,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/decent-audio/fixture-test.dslibrary",
+      "bytes": 133800,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/decent-audio/render-ds.wav",
+      "bytes": 1324844,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/string-audio/cello-65-64.wav",
+      "bytes": 1325446,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/string-audio/cello-65-67.wav",
+      "bytes": 1325446,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/string-audio/cello-67-65.wav",
+      "bytes": 1325446,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/string-audio/cello-69-68.wav",
+      "bytes": 1325446,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/string-audio/mix-polyphonique.wav",
+      "bytes": 1324844,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/string-audio/violin-69-71.wav",
+      "bytes": 1325446,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/string-audio/violin-74-76.wav",
+      "bytes": 1325446,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/test-audio/freeze.wav",
+      "bytes": 2939750,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/test-audio/native-compat-flute.wav",
+      "bytes": 1036844,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/test-audio/native.wav",
+      "bytes": 1036844,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/test-audio/sf2.wav",
+      "bytes": 1670444,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/vocal-audio/ensembles.wav",
+      "bytes": 1440434,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/vocal-audio/legato-f.wav",
+      "bytes": 1094834,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/vocal-audio/legato-m.wav",
+      "bytes": 1094834,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "source-cache-strings/242160-pitch.json",
+      "bytes": 67499,
+      "reason": "Cache de source"
+    },
+    {
+      "path": "source-cache-strings/242160.wav",
+      "bytes": 748236,
+      "reason": "Cache de source"
+    },
+    {
+      "path": "source-cache-strings/429671-pitch.json",
+      "bytes": 37721,
+      "reason": "Cache de source"
+    },
+    {
+      "path": "source-cache-strings/429671.wav",
+      "bytes": 417870,
+      "reason": "Cache de source"
+    },
+    {
+      "path": "source-cache-strings/fsd50k-record.json",
+      "bytes": 28669,
+      "reason": "Cache de source"
+    },
+    {
+      "path": "tests/content-copy.zip",
+      "bytes": 1251606,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/fixtures/native-bassdrum-r0.f32",
+      "bytes": 563144,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/fixtures/native-compat/bassdrum.wav",
+      "bytes": 281616,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/fixtures/native-compat/cellos.wav",
+      "bytes": 2336738,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/fixtures/native-compat/flute.flac",
+      "bytes": 1175552,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/fixtures/native-compat/flute.wav",
+      "bytes": 2117124,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/fixtures/native-compat/horn.wav",
+      "bytes": 2417592,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/fixtures/native-compat/piano.wav",
+      "bytes": 3470376,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/fixtures/native-compat/violins.wav",
+      "bytes": 1979216,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/id-conflict.zip",
+      "bytes": 1251605,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "tests/mixed-rates.zip",
+      "bytes": 15594,
+      "reason": "Banque optionnelle ou média de test/rendu ; code et métadonnées conservés"
+    },
+    {
+      "path": "reports/AUDIT-FINAL-3.10.3.md",
+      "bytes": 12955,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/INSTALLATION-CORRECTION.json",
+      "bytes": 715,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/INTEGRATION-3.11.0.md",
+      "bytes": 16256,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/INTEGRATION-3.12.0.md",
+      "bytes": 11090,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/LICENCES-3.11.0.md",
+      "bytes": 2026,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/LICENCES-3.12.0.md",
+      "bytes": 2265,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/LICENCES-3.13.0.md",
+      "bytes": 741,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/LICENCES.md",
+      "bytes": 2300,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/RAPPORT-INTEGRATION.md",
+      "bytes": 6950,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/STOCKAGE-3.10.4.md",
+      "bytes": 7929,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/apk-3.10.4-build.log",
+      "bytes": 1373,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/apk-3.11.0-build.log",
+      "bytes": 1357,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/apk-3.12.0-build.log",
+      "bytes": 1357,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/apk-build.log",
+      "bytes": 1373,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/audit-static.json",
+      "bytes": 19154,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/banks-3.11.0.json",
+      "bytes": 7043,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/browser-tests.json",
+      "bytes": 38117,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/build-3.13.0.log",
+      "bytes": 1357,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/build-3.14.0.log",
+      "bytes": 1357,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/build-3.15.0.log",
+      "bytes": 1357,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/build-development.log",
+      "bytes": 1357,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/build-environment.txt",
+      "bytes": 154,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/compact-banks-verification.json",
+      "bytes": 2142,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/compatibility-3.11.0.json",
+      "bytes": 811,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/decent-3.14.0.log",
+      "bytes": 942,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/decent-3.15.0.log",
+      "bytes": 942,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/decent-tests.json",
+      "bytes": 4413,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/decoder-scaling-before.json",
+      "bytes": 1532,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/decoder-scaling-corrected.json",
+      "bytes": 252,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/delivery-3.10.4-verification.json",
+      "bytes": 352,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/delivery-3.11.0-verification.json",
+      "bytes": 2596,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/delivery-3.12.0-verification.json",
+      "bytes": 1468,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/delivery-3.13.0-verification.json",
+      "bytes": 1703,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/delivery-3.14.0-verification.json",
+      "bytes": 1703,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/delivery-3.15.0-verification.json",
+      "bytes": 1703,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/expansion-tests.json",
+      "bytes": 10671,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/expansion-tests.log",
+      "bytes": 1219,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/export-performance.json",
+      "bytes": 2182,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/export-performance.log",
+      "bytes": 2183,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/export-protocol-3.12.0.log",
+      "bytes": 78,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/export-protocol.json",
+      "bytes": 404,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/export-protocol.log",
+      "bytes": 78,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/fixes-3.15.0.json",
+      "bytes": 4022,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/fixes-3.15.0.log",
+      "bytes": 766,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/flac-conversion.json",
+      "bytes": 231650,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/flac-conversion.log",
+      "bytes": 271,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/historical-audio-3.13.0.json",
+      "bytes": 110,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/historical-audio-3.14.0.json",
+      "bytes": 110,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/historical-audio-3.15.0.json",
+      "bytes": 110,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/instruments-existing.json",
+      "bytes": 100343,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/integration-3.13.0.md",
+      "bytes": 11853,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/integration-3.14.0.md",
+      "bytes": 6948,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/integration-3.15.0.md",
+      "bytes": 6886,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/inventaire-existant.csv",
+      "bytes": 39199,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/keyswitch-velocity-tests.json",
+      "bytes": 325,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/keyswitch-velocity-tests.log",
+      "bytes": 78,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/legacy-sample-measurements.json",
+      "bytes": 535563,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/native-full-inventory.json",
+      "bytes": 10784,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/native-inventory.json",
+      "bytes": 162405,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/native-pcm-references.json",
+      "bytes": 173608,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/native-storage-3.14.0.log",
+      "bytes": 313,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/native-storage-3.15.0.log",
+      "bytes": 313,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/pupflac-reconstruction.json",
+      "bytes": 275,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/regression-3.11.0.log",
+      "bytes": 1421,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/regression-3.12.0.json",
+      "bytes": 7481,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/regression-3.12.0.log",
+      "bytes": 1037,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/regression-3.13.0.json",
+      "bytes": 7647,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/regression-3.14.0.json",
+      "bytes": 7531,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/regression-3.15.0.json",
+      "bytes": 7534,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/regression-3.15.0.log",
+      "bytes": 1037,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/sample-set-inventory.json",
+      "bytes": 129897,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/scan-report-3.13.1.json",
+      "bytes": 2715,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/scan-report-3.14.0.json",
+      "bytes": 2715,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/scan-report-3.15.0.json",
+      "bytes": 2715,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/scan-report-3.15.0.log",
+      "bytes": 508,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/scanner-3.10.4-tests.log",
+      "bytes": 1421,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/scanner-build.log",
+      "bytes": 1373,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/scanner-tests.json",
+      "bytes": 34717,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/sf2-presets-tests.json",
+      "bytes": 769,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/sf2-presets-tests.log",
+      "bytes": 95,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/solo-cello-build.log",
+      "bytes": 67,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/solo-cello-inventory.json",
+      "bytes": 141160,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/sound-quality-3.13.0.json",
+      "bytes": 12963,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/source-preservation-3.12.0.json",
+      "bytes": 288,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/static-3.11.0.log",
+      "bytes": 36,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/static-3.12.0.log",
+      "bytes": 36,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/storage-scan-3.11.0.log",
+      "bytes": 382,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/storage-scan-3.15.0.log",
+      "bytes": 382,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/storage-scan-browser.json",
+      "bytes": 983,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/storage-scan-browser.log",
+      "bytes": 382,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/storage-walker-tests.log",
+      "bytes": 172,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/string-3.14.0.log",
+      "bytes": 1136,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/string-3.15.0.log",
+      "bytes": 1136,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/string-bank-inventory.json",
+      "bytes": 37376,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/string-tests.json",
+      "bytes": 8297,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/test-audio/LICENCE-ECHANTILLONS.txt",
+      "bytes": 1867,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/test-audio/LISEZMOI.txt",
+      "bytes": 1290,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/test-audio/measurements.json",
+      "bytes": 1307,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/tests-3.14.0-summary.json",
+      "bytes": 1043,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/tests-3.15.0-summary.json",
+      "bytes": 654,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/unit-3.10.4-tests.log",
+      "bytes": 380,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/unit-3.11.0.log",
+      "bytes": 544,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/unit-3.12.0.log",
+      "bytes": 756,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/unit-3.13.0.log",
+      "bytes": 753,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/unit-3.14.0.log",
+      "bytes": 942,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/unit-3.15.0.log",
+      "bytes": 1273,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/unit-tests.log",
+      "bytes": 379,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-3.13.0.log",
+      "bytes": 1130,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-3.14.0.log",
+      "bytes": 1130,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-3.15.0.log",
+      "bytes": 1130,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-audio/LISEZMOI.txt",
+      "bytes": 976,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-audio/measurements.json",
+      "bytes": 1239,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-bank-build.log",
+      "bytes": 89,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-bank-inventory.json",
+      "bytes": 509302,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-extraction-proof.json",
+      "bytes": 62888,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-extraction.log",
+      "bytes": 993,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-tests.json",
+      "bytes": 10020,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "reports/vocal-tests.log",
+      "bytes": 1130,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "store/fiche-play-store.md",
+      "bytes": 5924,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "store/icon-512.png",
+      "bytes": 33608,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    },
+    {
+      "path": "store/icon.svg",
+      "bytes": 719,
+      "reason": "Ancien rapport détaillé ou visuel de publication ; disponible dans la livraison source complète"
+    }
+  ]
+}

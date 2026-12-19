@@ -1,0 +1,1 @@
+Checkpoint historique repris et validé pour le volet cache natif dans la livraison 3.25.4. Lire README-3.25.4.md et Pupitre-3.25.4-Chargements-et-tests.md. Le volet Mark complet reste en cours, sans implémentation nouvelle dans cette livraison.
