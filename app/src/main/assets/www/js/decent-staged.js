@@ -193,7 +193,7 @@ export async function installDecentStaged(file,onProgress=()=>{},options={},arch
 }
 
 // 3.29.27 : image de fond de l'interface Decent, réduite et ré-encodée (aucun fichier d'image gardé tel quel)
-async function coverThumb(blob){
+export async function coverThumb(blob){
  if(typeof createImageBitmap!=='function')return null;
  const bmp=await createImageBitmap(blob),scale=Math.min(1,960/bmp.width),w=Math.max(1,Math.round(bmp.width*scale)),h=Math.max(1,Math.round(bmp.height*scale));
  const c=typeof OffscreenCanvas!=='undefined'?new OffscreenCanvas(w,h):Object.assign(document.createElement('canvas'),{width:w,height:h}),g=c.getContext('2d');

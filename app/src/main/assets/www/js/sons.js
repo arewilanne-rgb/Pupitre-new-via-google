@@ -10,6 +10,7 @@ import { INSTRUMENTS, FAMILIES, variantsOf, variantOf,extensionInstrument } from
 import { playNote, ensureAudio, audioCtx, setMix, preload } from './audio.js';
 import { ctxOf, arrangement, tracksEvents, chordLoopEvents, layerEvents } from './render.js';
 import {loadQualityFacts,qualityFacts,assessInstrument,qualityChoice,alternativeIds,ACOUSTIC_IDS} from './instrument-quality.js';
+import {triagePacks} from './bank-triage.js';
 const reviewOf=I=>{const name=sampleName(I.id,state.project.variants?.[I.id]);return assessInstrument(I,sampleMeta(name),state.settings.instrumentQuality,qualityFacts(name));};
 
 // Courte phrase de démonstration dans la tonalité du projet, au centre du registre de l'instrument
@@ -236,6 +237,20 @@ export function pickInstrument(title, onPick, { current = null, exclude = [] } =
       const q = norm(query.trim());
       const items = pool().filter(i => inFam(i, fam) && (fam!=='cinematic'||!sub||category(i)===sub)
         && (!q || norm(i.nom + ' ' + i.role + ' ' + (FAMILIES[i.fam]?.nom || '') + ' ' + bankName(i)).includes(q)));
+      if (fam === 'banques' && installedPacks().length) {
+        const tri = triagePacks(installedPacks(), { project: state.project, carnet: state.carnet, qualityChoices: state.settings.instrumentQuality || {} });
+        const recN = tri.summary.recommendedCount;
+        list.append(
+          h('div', { class: 'row-gap wrap bank-cleanup-actions' },
+            h('button', {
+              class: 'btn small',
+              onclick: () => { haptic('tap'); import('./bank-manager-ui.js').then(m => m.openBankBatchDeleteSheet()); },
+            }, 'Supprimer par sélection'),
+            h('button', {
+              class: 'btn small' + (recN ? ' warn' : ''),
+              onclick: () => { haptic('tap'); import('./bank-manager-ui.js').then(m => m.openBankTriageSheet()); },
+            }, recN ? `Tri des banques inutiles (${recN})` : 'Tri des banques inutiles')));
+      }
       if (fam === 'recents') { const order = recents(); section('Choisis récemment', items.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))); }
       else if (sort === 'az') section(items.length + ' instrument' + (items.length > 1 ? 's' : '') + ' · A → Z', items.sort(byName));
       else if (sort === 'recent') { const added = items.filter(addedAt).sort(byAdded), rest = items.filter(i => !addedAt(i)).sort(byName); section('Ajoutés, du plus récent au plus ancien', added); section('Instruments fournis', rest); }

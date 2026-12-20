@@ -39,7 +39,7 @@ export function foldSendBuses(root){
   // écho puis salle sur un même bus : l'écho entre dans la salle (ordre de l'auteur conservé)
   sendOfBus.set(i,k);
   live.forEach((e,j)=>{const x=root.ownerDocument.createElement('effect');x.setAttribute('pupitreSend',String(k));
-   if(e.getAttribute('type')==='convolution'){x.setAttribute('type','convolution');x.setAttribute('irFile',e.getAttribute('irFile')||'');x.setAttribute('mix',String(+Math.min(1,level).toFixed(4)));convIndex.set(i,fxRoot.children.length);added.push((b.getAttribute('name')||'Bus')+' : salle '+(e.getAttribute('irFile')||'').replace(/^.*\//,'').replace(/\.wav$/i,''));}
+   if(e.getAttribute('type')==='convolution'){const ir=(e.getAttribute('irFile')||'').replace(/\\/g,'/');x.setAttribute('type','convolution');x.setAttribute('irFile',ir);x.setAttribute('mix',String(+Math.min(1,level).toFixed(4)));convIndex.set(i,fxRoot.children.length);added.push((b.getAttribute('name')||'Bus')+' : salle '+ir.replace(/^.*\//,'').replace(/\.wav$/i,''));}
    else{delayIndex.set(i,fxRoot.children.length);x.setAttribute('type','delay');for(const a of ['delayTimeFormat','delayTime','feedback','stereoOffset'])if(e.hasAttribute(a))x.setAttribute(a,e.getAttribute(a));x.setAttribute('wetLevel',String(+Math.min(1,level).toFixed(4)));added.push((b.getAttribute('name')||'Bus')+' : écho');}
    if(j>0)notes.push((b.getAttribute('name')||'Bus')+' : plusieurs effets sur le même bus, joués côte à côte');
    fxRoot.appendChild(x);});

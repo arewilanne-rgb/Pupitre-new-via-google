@@ -238,6 +238,23 @@ export async function removePack(id) {
  const index=installed.findIndex(p=>p.id===id);if(index>=0){removeManifest(Object.keys(installed[index].manifest));installed.splice(index,1);}unregisterBank(id);
 }
 
+// Suppression par lot : retire une liste de banques l'une après l'autre sans interrompre le lot si une seule échoue
+export async function removePacks(ids, onProgress = () => {}, removeFn = removePack) {
+  const unique = [...new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === 'string' && id))];
+  const removed = [], failed = [];
+  for (let i = 0; i < unique.length; i++) {
+    const id = unique[i];
+    try {
+      await removeFn(id);
+      removed.push(id);
+    } catch (e) {
+      failed.push({ id, error: e?.message || 'Suppression impossible' });
+    }
+    try { onProgress(i + 1, unique.length, id); } catch (_) {}
+  }
+  return { removed, failed };
+}
+
 // Fichier d'un échantillon de banque (ArrayBuffer) ou null
 export async function packFile(pack,name,key){try{
  // 3.29.38 : une lecture pendant un import vide d'abord les écritures groupées de cette banque

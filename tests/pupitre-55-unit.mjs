@@ -915,6 +915,107 @@ test('5.5.3 Emotion scenes acoustic DNA: distinct signatures, natural instrument
   bus.stop();
 });
 
+test('5.5.4 Bank triage & batch deletion: flags low-quality/broken/duplicate unused banks, protects used banks, and batches removals cleanly', async () => {
+  const { triagePacks } = await import(root + 'bank-triage.js');
+  const { removePacks } = await import(root + 'packs.js');
+
+  const mkRegion = (id, rootMidi, { lovel = 0, hivel = 127, sr = 48000, ch = 2, frames = 192000, lokey = rootMidi - 1, hikey = rootMidi + 1, loopMode = 'no_loop', rrLength = 1 } = {}) => ({
+    id, root: rootMidi, lokey, hikey, lovel, hivel, sampleRate: sr, channels: ch, frames, offset: 0,
+    attack: 0.02, decay: 0.2, sustain: 1, release: 0.3, hold: 0, delay: 0, tune: 0, volume: 0, pan: 0,
+    loopMode, rrLength, seq: 1, file: `pk_test/${id}.wav`,
+  });
+
+  // 1. Rich high-quality violin (12 roots, 2 velocity layers, 48kHz stereo, 4s sustain)
+  const goodRegions = [];
+  for (let i = 0; i < 12; i++) {
+    const r = 55 + i * 2;
+    goodRegions.push(mkRegion(`r${i}a`, r, { lovel: 0, hivel: 64, lokey: r - 1, hikey: r + 1, rrLength: 2 }));
+    goodRegions.push(mkRegion(`r${i}b`, r, { lovel: 65, hivel: 127, lokey: r - 1, hikey: r + 1, rrLength: 2 }));
+  }
+  const goodPack = {
+    id: 'pk_good_vln',
+    nom: 'Slinky Violin',
+    bytes: 42 * 1048576,
+    logicalBytes: 42 * 1048576,
+    sourceHash: 'hash_vln_1',
+    installedAt: 2000,
+    instruments: [{ id: 'pk_good_vln_i0', nom: 'Slinky Violin', fam: 'cordes', sample: 'pk_good_vln_s0', comfort: [55, 79], range: [55, 79] }],
+    manifest: { pk_good_vln_s0: { mapped: true, keys: [55, 57, 59, 61, 63, 65, 67, 69, 71, 73, 75, 77], regions: goodRegions } },
+  };
+
+  // 2. Duplicate copy of the same violin (older, unused -> should be recommended for deletion)
+  const dupPack = {
+    ...goodPack,
+    id: 'pk_dup_vln',
+    installedAt: 1000,
+    instruments: [{ id: 'pk_dup_vln_i0', nom: 'Slinky Violin', fam: 'cordes', sample: 'pk_dup_vln_s0', comfort: [55, 79], range: [55, 79] }],
+    manifest: { pk_dup_vln_s0: { mapped: true, keys: goodPack.manifest.pk_good_vln_s0.keys, regions: goodRegions } },
+  };
+
+  // 3. Low-quality single-sample stretched unused bank (22kHz mono, 0.6s unlooped, 1 sample across 3 octaves)
+  const poorPack = {
+    id: 'pk_poor_strings',
+    nom: 'Cheap Strings Rip',
+    bytes: 180 * 1024,
+    logicalBytes: 180 * 1024,
+    installedAt: 1500,
+    instruments: [{ id: 'pk_poor_i0', nom: 'Cheap Strings', fam: 'cordes', sample: 'pk_poor_s0', comfort: [48, 84], range: [48, 84] }],
+    manifest: { pk_poor_s0: { mapped: true, keys: [60], regions: [mkRegion('r0', 60, { lokey: 48, hikey: 84, sr: 22050, ch: 1, frames: 13230 })] } },
+  };
+
+  // 4. Same poor quality, EXCEPT used in a saved carnet project -> must NEVER be preselected!
+  const poorUsedPack = {
+    id: 'pk_poor_used',
+    nom: 'Old Flute Used',
+    bytes: 160 * 1024,
+    logicalBytes: 160 * 1024,
+    installedAt: 1200,
+    instruments: [{ id: 'pk_poor_used_i0', nom: 'Old Flute', fam: 'bois', sample: 'pk_poor_used_s0', comfort: [60, 92], range: [60, 92] }],
+    manifest: { pk_poor_used_s0: { mapped: true, keys: [72], regions: [mkRegion('r0', 72, { lokey: 60, hikey: 92, sr: 22050, ch: 1, frames: 12000 })] } },
+  };
+
+  // 5. Broken empty bank
+  const brokenPack = {
+    id: 'pk_broken',
+    nom: 'Broken Bank',
+    bytes: 4096,
+    instruments: [],
+    manifest: {},
+  };
+
+  const tri = triagePacks([goodPack, dupPack, poorPack, poorUsedPack, brokenPack], {
+    project: { song: { tracks: [{ id: 't1', inst: 'pk_good_vln_i0' }] } },
+    carnet: [{ name: 'Nocturne', song: { tracks: [{ id: 'tc1', inst: 'pk_poor_used_i0' }] } }],
+  });
+
+  const byId = new Map(tri.items.map(x => [x.id, x]));
+  assert.equal(byId.get('pk_good_vln').tier, 'keep');
+  assert.equal(byId.get('pk_good_vln').preselected, false);
+  assert.equal(byId.get('pk_dup_vln').tier, 'recommended');
+  assert.equal(byId.get('pk_dup_vln').preselected, true);
+  assert.equal(byId.get('pk_poor_strings').tier, 'recommended');
+  assert.equal(byId.get('pk_poor_strings').preselected, true);
+  assert.equal(byId.get('pk_broken').tier, 'recommended');
+  assert.equal(byId.get('pk_broken').preselected, true);
+  // Critical safety check: used bank is placed in review and never preselected
+  assert.equal(byId.get('pk_poor_used').tier, 'review');
+  assert.equal(byId.get('pk_poor_used').preselected, false);
+  assert.equal(byId.get('pk_poor_used').usage.inUse, true);
+  assert.ok(byId.get('pk_poor_used').reasons.some(r => r.includes('Nocturne')));
+
+  // Batch deletion helper deduplicates IDs, reports progress, and isolates single errors
+  const progress = [];
+  const res = await removePacks(['a', 'b', 'a', 'bad', 'c'], (done, total, id) => progress.push([done, total, id]), async id => {
+    if (id === 'bad') throw new Error('disk locked');
+  });
+  assert.deepEqual(res.removed, ['a', 'b', 'c']);
+  assert.equal(res.failed.length, 1);
+  assert.equal(res.failed[0].id, 'bad');
+  assert.equal(progress.length, 4);
+  assert.deepEqual(progress.at(-1), [4, 4, 'c']);
+});
+
+
 
 
 

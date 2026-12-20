@@ -8,7 +8,13 @@ export function validateDecentMetadata(meta){
   if(e.dfx?.preserveAuthorIR!==undefined&&typeof e.dfx.preserveAuthorIR!=='boolean')throw Error('Mode de réverbération auteur invalide');
   for(const f of e.dfx?.chain||[])if(f.irOptions!==undefined&&(f.type!=='conv'||!Array.isArray(f.irOptions)||f.irOptions.length<1||f.irOptions.length>32||f.irOptions.some(q=>typeof q.name!=='string'||q.name.length>64||!e.regions?.some(r=>r.id===q.irId&&r.art==='__ir'))))throw Error('Choix de réponses impulsionnelles invalides');
   const buses=e.dfx?.buses;
-  if(buses!==undefined&&(!Array.isArray(buses)||buses.length>16||buses.some(b=>!b||!finiteRange(b.gain,0,16)||!Array.isArray(b.effects)||b.effects.length>8||b.effects.some(f=>!f||!['peak','lowpass','highpass'].includes(f.type)||!finiteRange(f.hz,10,22000)||!finiteRange(f.q,.0001,24)||!finiteRange(f.gain,-48,48)))))throw Error('Micros Decent invalides');
+  if(buses!==undefined&&(!Array.isArray(buses)||buses.length>16||buses.some(b=>!b||!finiteRange(b.gain,0,16)||!Array.isArray(b.effects)||b.effects.length>8||b.effects.some(f=>!f||(
+   ['peak','lowpass','highpass'].includes(f.type)?(!finiteRange(f.hz,10,22000)||!finiteRange(f.q,.0001,24)||!finiteRange(f.gain,-48,48))
+   :f.type==='gain'?!finiteRange(f.gain,.0001,4)
+   :f.type==='chorus'?(!finiteRange(f.mix,0,1)||!finiteRange(f.rate,.01,20)||!finiteRange(f.depth,0,1))
+   :f.type==='reverb'?(!finiteRange(f.wet,0,1)||!finiteRange(f.room,0,1)||!finiteRange(f.damp,0,1))
+   :true
+  )))))throw Error('Micros Decent invalides');
   for(const r of e.regions||[]){
    if(r.envelopeCurves!==undefined&&(!Array.isArray(r.envelopeCurves)||r.envelopeCurves.length!==3||r.envelopeCurves.some(x=>!Number.isFinite(x)||Math.abs(x)>100)))throw Error('Courbes d’enveloppe invalides');
    if(r.rrMode!==undefined&&(!['random','true_random'].includes(r.rrMode)||!Number.isInteger(r.rrLength)||r.rrLength<1||r.rrLength>100||typeof r.rrGroup!=='string'||!r.rrGroup))throw Error('Séquence aléatoire Decent invalide');

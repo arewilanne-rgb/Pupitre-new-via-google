@@ -111,7 +111,7 @@ export function staticDecent(text,{variant=null}={}){
  // 3.29.26 : forme des conversions Pianobook (DK Solo Cello Spurs, Felt & Fog) : <binding level="ui" type="labeled_knob"
  // parameter="value" position=N>. Lue comme la forme standard (type control, VALUE) quand N vise bien un bouton rotatif ou
  // un curseur (CC1 → Dynamics, CC11 → Expression) ; si N vise une case ou un décor, la liaison reste ignorée.
- for(const b of root.querySelectorAll(':scope > midi > cc > binding'))if(b.getAttribute('level')==='ui'&&/^(labeled[_-]knob|knob|slider|labeled[_-]slider)$/i.test(b.getAttribute('type')||'')&&/^value$/i.test(b.getAttribute('parameter')||'')){
+ for(const b of root.querySelectorAll(':scope > midi > cc > binding'))if(b.getAttribute('level')==='ui'&&/^(control|labeled[_-]knob|knob|slider|labeled[_-]slider)$/i.test(b.getAttribute('type')||'')&&/^value$/i.test(b.getAttribute('parameter')||'')){
   const target=uiControls[Number(b.getAttribute('controlIndex')??b.getAttribute('position'))];
   if(target&&/^(labeled-knob|knob|slider|labeled-slider|control)$/i.test(target.nodeName)){b.setAttribute('type','control');b.setAttribute('parameter','VALUE');}}
  const positional=[...root.querySelectorAll(':scope > midi > cc > binding')].filter(b=>b.getAttribute('parameter')==='VALUE'&&b.getAttribute('type')==='control'&&b.getAttribute('level')==='ui'&&!b.hasAttribute('tags'));
@@ -144,16 +144,16 @@ export function staticDecent(text,{variant=null}={}){
  // 3.26.19 : effets de l'instrument (réverbération à IR fournie, réverbération, écho) gardés et rejoués par Pupitre
  const chain=[...root.querySelectorAll(':scope > effects > effect')].map(e=>{const t=e.getAttribute('type');
   const sendOf=()=>e.hasAttribute('pupitreSend')?{send:Math.max(0,Math.min(15,Math.round(num(e.getAttribute('pupitreSend'),0))))}:{};
-  if(t==='convolution')return{type:'conv',ir:e.getAttribute('irFile')||'',mix:Math.max(0,Math.min(1,num(e.getAttribute('mix'),num(e.getAttribute('wetLevel'),.5)))),...sendOf()};
-  if(t==='reverb')return{type:'reverb',wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),.5))),room:Math.max(0,Math.min(1,num(e.getAttribute('roomSize'),.7))),damp:Math.max(0,Math.min(1,num(e.getAttribute('damping'),.3)))};
+  if(t==='convolution')return{type:'conv',ir:(e.getAttribute('irFile')||'').replace(/\\/g,'/'),mix:Math.max(0,Math.min(1,num(e.getAttribute('mix'),num(e.getAttribute('wetLevel'),.5)))),...sendOf()};
+  if(t==='reverb')return{type:'reverb',wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),num(e.getAttribute('mix'),.5)))),room:Math.max(0,Math.min(1,num(e.getAttribute('roomSize'),.7))),damp:Math.max(0,Math.min(1,num(e.getAttribute('damping'),.3)))};
   if(/^lowpass/.test(t))return{type:'lp',hz:Math.max(20,Math.min(22000,num(e.getAttribute('frequency'),22000))),res:Math.max(.1,Math.min(10,num(e.getAttribute('resonance'),.7)))};
   // 3.26.31 : écho calé sur le tempo (Decent 1.10, delayTimeFormat="musical_time") : valeur 0…20 de la table de Decent,
   // gardée en temps (noires) et recalculée au tempo du morceau. Avant, l'écho était ignoré (VT Strands : 11 presets).
-  if(t==='delay'&&e.getAttribute('delayTimeFormat')==='musical_time'){const i=Math.max(0,Math.min(20,Math.round(num(e.getAttribute('delayTime'),13))));return{type:'delay',beats:MUSICAL_TIME[i],time:MUSICAL_TIME[i]*.5,fb:Math.max(0,Math.min(.92,num(e.getAttribute('feedback'),.2))),wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),.5))),offset:num(e.getAttribute('stereoOffset'),0),...sendOf()};}
+  if(t==='delay'&&e.getAttribute('delayTimeFormat')==='musical_time'){const i=Math.max(0,Math.min(20,Math.round(num(e.getAttribute('delayTime'),13))));return{type:'delay',beats:MUSICAL_TIME[i],time:MUSICAL_TIME[i]*.5,fb:Math.max(0,Math.min(.92,num(e.getAttribute('feedback'),.2))),wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),num(e.getAttribute('mix'),.5)))),offset:num(e.getAttribute('stereoOffset'),0),...sendOf()};}
   /* 3.29.39 : défauts de la documentation Decent (delayTime 0,7 s, feedback 0,2, wetLevel 0,5) */
-  if(t==='delay')return{type:'delay',time:Math.max(.001,Math.min(4,num(e.getAttribute('delayTime'),.7))),fb:Math.max(0,Math.min(.92,num(e.getAttribute('feedback'),.2))),wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),.5))),offset:num(e.getAttribute('stereoOffset'),0),...sendOf()};
+  if(t==='delay')return{type:'delay',time:Math.max(.001,Math.min(4,num(e.getAttribute('delayTime'),.7))),fb:Math.max(0,Math.min(.92,num(e.getAttribute('feedback'),.2))),wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),num(e.getAttribute('mix'),.5)))),offset:num(e.getAttribute('stereoOffset'),0),...sendOf()};
   ignored.push('effet '+t);return{type:'other',name:t};}); // (un écho « delay » est toujours traité plus haut)
- const FXP={FX_MIX:['conv','mix'],FX_WET_LEVEL:['*','wet'],FX_DELAY_TIME:['delay','time'],FX_FEEDBACK:['delay','fb'],FX_REVERB_WET_LEVEL:['reverb','wet'],FX_REVERB_ROOM_SIZE:['reverb','room'],FX_REVERB_DAMPING:['reverb','damp'],FX_FILTER_FREQUENCY:['lp','hz'],FX_FILTER_RESONANCE:['lp','res']};
+ const FXP={FX_MIX:['*','mix'],FX_WET_LEVEL:['*','wet'],FX_DELAY_TIME:['delay','time'],FX_FEEDBACK:['delay','fb'],FX_REVERB_WET_LEVEL:['rev','wet'],FX_REVERB_ROOM_SIZE:['reverb','room'],FX_REVERB_DAMPING:['reverb','damp'],FX_FILTER_FREQUENCY:['lp','hz'],FX_FILTER_RESONANCE:['lp','res']};
  const FXNAME={'reverb amount':'Réverbération','reverb mix':'Réverbération','reverb':'Réverbération','delay amt':'Écho','delay':'Écho','delay time':'Temps d’écho','feedback':'Répétitions de l’écho','room size':'Taille de la salle','damping':'Amortissement','damp':'Amortissement','size':'Taille de la salle','tone':'Brillance','time':'Temps d’écho'};
  const mods=[...root.querySelectorAll(':scope > modulators > *')];
  const pitchLfo=new Set(mods.map((m,i)=>m.nodeName==='lfo'&&[...m.querySelectorAll(':scope > binding')].some(b=>/^(GLOBAL|GROUP)_TUNING$/.test(b.getAttribute('parameter')||''))?i:-1).filter(i=>i>=0));
@@ -180,22 +180,27 @@ export function staticDecent(text,{variant=null}={}){
   if(b.getAttribute('translation')==='fixed_value'&&/^(control|labeled-knob|knob|slider|labeled-slider)$/i.test(control?.nodeName||'')){ignored.push((control.getAttribute('parameterName')||control.getAttribute('label')||'bouton')+' (valeur de démarrage)');continue;}
   const levelParam=type==='effect'&&param==='LEVEL'&&level==='group';
   const filterParam=type==='effect'&&['FX_FILTER_FREQUENCY','FX_FILTER_RESONANCE'].includes(param)&&level==='group';
-  if(type==='effect'&&(level==='instrument'||!level)&&FXP[param]&&/^(control|labeled-knob|knob|slider|labeled-slider)$/i.test(control?.nodeName||'')){
+  if(type==='effect'&&(level==='instrument'||!level)&&FXP[param]&&/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control?.nodeName||'')){
    const i=Number(b.getAttribute('position')??b.getAttribute('effectIndex')??0),e=chain[i],[want,k]=FXP[param];
    if(e&&e.beats!==undefined&&param==='FX_DELAY_TIME'){ignored.push((control.getAttribute('parameterName')||control.getAttribute('label')||'Temps d’écho')+' (calé sur le tempo du morceau, valeur du preset gardée)');continue;}
-   if(e&&e.type!=='other'&&(want==='*'?e.type!=='conv'||k==='mix':e.type===want)){const key=e.type==='conv'&&k==='wet'?'mix':k;
-    const cmin=num(control.getAttribute('minValue'),0),cmax=num(control.getAttribute('maxValue'),1),raw=num(control.getAttribute('value'),e[key]),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));
-    let lo=cmin,hi=cmax,tab=null;if(b.getAttribute('translation')==='linear'||b.hasAttribute('translationOutputMin')){lo=num(b.getAttribute('translationOutputMin'),cmin);hi=num(b.getAttribute('translationOutputMax'),cmax);}
+   const fxMatches=e&&e.type!=='other'&&(want==='*'?['conv','reverb','delay'].includes(e.type):want==='rev'?(e.type==='reverb'||e.type==='conv'):e.type===want);
+   if(fxMatches){const key=e.type==='conv'&&(k==='wet'||k==='mix')?'mix':(e.type==='reverb'||e.type==='delay')&&k==='mix'?'wet':k;
+    const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1);
+    let lo=cmin,hi=cmax,tab=null;if(b.getAttribute('translation')==='linear'||b.hasAttribute('translationOutputMin')||b.hasAttribute('translationOutputMax')){lo=num(b.getAttribute('translationOutputMin'),cmin);hi=num(b.getAttribute('translationOutputMax'),cmax);}
     else if(b.getAttribute('translation')==='table'){const pts=parseTable(b.getAttribute('translationTable'));if(pts.length){tab=pts.map(([px,py])=>[(px-cmin)/((cmax-cmin)||1),py]);lo=Math.min(...pts.map(q=>q[1]));hi=Math.max(...pts.map(q=>q[1]));}}
     else if(b.hasAttribute('factor')){const f=num(b.getAttribute('factor'),1);lo*=f;hi*=f;} // 3.26.23 : « factor » (bouton en pourcentage)
-    e[key]=tab?evalTable(tab,x):lo+(hi-lo)*x;const nm=((l=>l.length>2?l:'')(control.getAttribute('label')||'')||control.getAttribute('parameterName')||control.getAttribute('label')||'');
-    if(!controls.some(c=>c.el===control))controls.push({el:control,id:'c'+controls.length,label:(FXNAME[nm.toLowerCase()]||nm||'Effet').slice(0,40),d:+x.toFixed(4),kind:'fx',lo,hi,unit:key==='time'?'s':key==='hz'?'Hz':key==='res'?'q':'%',...(tab?{t:tab}:{}),fx:{i,k:key}});
+    let x;
+    if(cc){x=tab?invertTable(tab,e[key]):Math.max(0,Math.min(1,(e[key]-lo)/((hi-lo)||1)));}
+    else{const raw=num(control.getAttribute('value')??control.getAttribute('defaultValue'),e[key]);x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));e[key]=tab?evalTable(tab,x):lo+(hi-lo)*x;}
+    const nm=cc?((key==='hz'?'Filtre':key==='res'?'Résonance':e.type==='delay'?'Écho':'Réverbération')+' · CC'+control.getAttribute('number')):((l=>l.length>2?l:'')(control.getAttribute('label')||'')||control.getAttribute('parameterName')||control.getAttribute('label')||'');
+    const ccn=cc?Number(control.getAttribute('number')):ccOf.get(control);
+    if(!controls.some(c=>c.el===control))controls.push({el:control,id:'c'+controls.length,label:(FXNAME[nm.toLowerCase()]||nm||'Effet').slice(0,40),d:+x.toFixed(4),kind:'fx',lo,hi,unit:key==='time'?'s':key==='hz'?'Hz':key==='res'?'q':'%',...(tab?{t:tab}:{}),...(Number.isInteger(ccn)&&ccn>=0&&ccn<=127?{cc:ccn}:{}),fx:{i,k:key}});
     continue;}
   }
   if(type==='effect'&&level==='group'&&(param==='FX_FILTER_FREQUENCY'||param==='FX_MIX')){const idx=Number(b.getAttribute('effectIndex')??b.getAttribute('position')??0),want=param==='FX_MIX'?'chorus':'highpass';
    const tg=targetsOf(b,level).filter(g=>groupFx.get(g)?.some(q=>q.index===idx&&q.type===want));
    if(tg.length&&control&&/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){
-    const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?1:num(control.getAttribute('value'),cmax),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));
+    const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?1:num(control.getAttribute('value')??control.getAttribute('defaultValue'),cmax),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));
     let tab=null,lo=num(b.getAttribute('translationOutputMin'),cmin),hi=num(b.getAttribute('translationOutputMax'),cmax);
     if(b.getAttribute('translation')==='table'){const pts=parseTable(b.getAttribute('translationTable'));if(pts.length>1)tab=pts.map(([px,py])=>[(px-cmin)/((cmax-cmin)||1),py]);}
     const y=tab?evalTable(tab,x):lo+(hi-lo)*x,p=want==='chorus'?'CHORUS_MIX':'HP_FREQ';
@@ -217,14 +222,14 @@ export function staticDecent(text,{variant=null}={}){
   // réglages ignorés avec leur valeur, plutôt que refuser le preset. Pupitre a son propre vibrato et son portamento.
   if(type==='modulator'&&pitchLfo.has(Number(b.getAttribute('position')??b.getAttribute('modulatorIndex')??0))){const li=Number(b.getAttribute('position')??b.getAttribute('modulatorIndex')??0),L=lfoTargets.get(li),p={FREQUENCY:'VIB_FREQ',MOD_AMOUNT:'VIB_AMOUNT',MOD_DELAY_TIME:'VIB_DELAY',DELAY_TIME:'VIB_DELAY'}[param];
    if(!L||!p||!control||!/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){ignored.push((control?.getAttribute('parameterName')||control?.getAttribute('label')||'LFO')+' (réglage de LFO non reproduit)');continue;}
-   const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?1:num(control.getAttribute('value'),cmin),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1))),lo=num(b.getAttribute('translationOutputMin'),cmin),hi=num(b.getAttribute('translationOutputMax'),cmax),y=lo+(hi-lo)*x;
+   const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?1:num(control.getAttribute('value')??control.getAttribute('defaultValue'),cmin),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1))),lo=num(b.getAttribute('translationOutputMin'),cmin),hi=num(b.getAttribute('translationOutputMax'),cmax),y=lo+(hi-lo)*x;
    const key={VIB_FREQ:'frequency',VIB_AMOUNT:'amount',VIB_DELAY:'delay'}[p];L.vib[key]=key==='amount'?Math.max(0,Math.min(1,y)):Math.max(0,y);
    let ctl=controls.find(c=>c.el===control);if(!ctl){const nm=control.getAttribute('parameterName')||control.getAttribute('label')||'Vibrato';ctl={el:control,id:'c'+controls.length,label:(p==='VIB_FREQ'?'Vitesse du vibrato':p==='VIB_AMOUNT'?'Vibrato':'Délai du vibrato')+(nm.length>2&&!/vibrato/i.test(nm)?' · '+nm:''),d:+x.toFixed(4),kind:'mix',lo,hi,...(p==='VIB_FREQ'?{unit:'Hz'}:p==='VIB_DELAY'?{unit:'s'}:{}),...(ccOf.get(control)!=null?{cc:ccOf.get(control)}:{})};ctl.label=ctl.label.slice(0,40);controls.push(ctl);}
    for(const g of L.tg){const prev=g.getAttribute('pupitreCtl');g.setAttribute('pupitreCtl',(prev?prev+'!':'')+[ctl.id,p,lo,hi,ctl.d,''].join('|'));}
    continue;}
   // 3.29.27 : glissement de l'auteur (Erhu « Glide ») : en jeu monophonique, la nouvelle note part de la hauteur de la
   // précédente et la rejoint en ce temps (secondes, réglage de piste GLIDE)
-  if(param==='GLIDE_TIME'&&control&&/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?0:num(control.getAttribute('value'),cmin),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1))),lo=Math.max(0,num(b.getAttribute('translationOutputMin'),0)),hi=Math.min(10,Math.max(lo,num(b.getAttribute('translationOutputMax'),1)));
+  if(param==='GLIDE_TIME'&&control&&/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?0:num(control.getAttribute('value')??control.getAttribute('defaultValue'),cmin),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1))),lo=Math.max(0,num(b.getAttribute('translationOutputMin'),0)),hi=Math.min(10,Math.max(lo,num(b.getAttribute('translationOutputMax'),1)));
    let ctl=controls.find(c=>c.el===control);if(!ctl){ctl={el:control,id:'c'+controls.length,label:'Glissement entre notes',d:+x.toFixed(4),kind:'mix',lo,hi,unit:'s',...(ccOf.get(control)!=null?{cc:ccOf.get(control)}:{})};controls.push(ctl);}
    for(const g of groups.filter(g=>kept.has(g))){const prev=g.getAttribute('pupitreCtl');g.setAttribute('pupitreCtl',(prev?prev+'!':'')+[ctl.id,'GLIDE',lo,hi,ctl.d,''].join('|'));}
    continue;}
@@ -288,7 +293,7 @@ export function staticDecent(text,{variant=null}={}){
   const options=[...menu.querySelectorAll(':scope > option')],links=options.map(o=>[...o.querySelectorAll(':scope > binding')]);
   if(!links.length||!links.every(q=>q.length===1&&q[0].getAttribute('parameter')==='FX_IR_FILE'&&q[0].getAttribute('level')==='instrument'&&q[0].getAttribute('translation')==='fixed_value'))continue;
   const index=Number(links[0][0].getAttribute('effectIndex')??links[0][0].getAttribute('position')??0),e=chain[index];if(e?.type!=='conv'||links.some(q=>Number(q[0].getAttribute('effectIndex')??q[0].getAttribute('position')??0)!==index))continue;
-  e.irOptions=options.map((o,i)=>({name:(o.getAttribute('name')||'Salle '+(i+1)).slice(0,64),ir:links[i][0].getAttribute('translationValue')}));
+  e.irOptions=options.map((o,i)=>({name:(o.getAttribute('name')||'Salle '+(i+1)).slice(0,64),ir:(links[i][0].getAttribute('translationValue')||'').replace(/\\/g,'/')}));
   if(e.irOptions.length>32)throw Error('Decent : trop de réponses impulsionnelles');
   const initial=e.irOptions.findIndex(q=>q.ir===e.ir);if(initial<0)throw Error('Decent : réponse sauvegardée absente du menu');
   controls.push({el:menu,id:'c'+controls.length,label:busImport&&!busImport.sendFolded?'Espace · Air':busImport?.sendFolded?'Salle de l’auteur':(menu.getAttribute('label')||menu.getAttribute('parameterName')||'Espace auteur').slice(0,40),kind:'choice',d:initial/Math.max(1,options.length-1),lo:0,hi:1,options:e.irOptions.map(q=>q.name),fx:{i:index,k:'irChoice'}});
