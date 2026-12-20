@@ -1,7 +1,7 @@
 import {faithfulPlayback} from '../playback-fidelity.js';
 // Moteur du DAW : lecture du morceau depuis le curseur ou en boucle, bus de pistes, enregistrement MIDI.
 import {performanceSettings} from '../performance.js';
-import { setBusExpression, setTrackControls, transport, outputDelay, ensureAudio, preload, setBusParams, retainTrackBuses, setTrackTone, setTrackExternal, setTrackFx, setTrackModMode, setMasterFx, setMastering, setSendRoom, resetTrackBus, setTrackStage, setTrackSection, setTrackAmbiance, getEngine, getVariants,prepareAmbianceRooms,cancelInstrumentPreload } from '../audio.js';
+import { setBusExpression, setTrackControls, setEmotionTrack, transport, outputDelay, ensureAudio, preload, setBusParams, retainTrackBuses, setTrackTone, setTrackExternal, setTrackFx, setTrackModMode, setMasterFx, setMastering, setSendRoom, resetTrackBus, setTrackStage, setTrackSection, setTrackAmbiance, getEngine, getVariants,prepareAmbianceRooms,cancelInstrumentPreload } from '../audio.js';
 import { trackPlan, ambBypass } from './ambiances.js';
 import { segmentAt, layersFor, lifeKind } from './ambx.js';
 import { inst } from '../instruments.js';
@@ -75,6 +75,7 @@ function applyBuses(song,plans) {
       setTrackExternal(t.id, null, {});
       setTrackStage(t.id, null, null);
       setTrackSection(t.id, false);
+      setEmotionTrack({ id: t.id, inst: t.inst, type: 'audio' });
       return;
     }
     // 3.19.0 : ambiance de la piste (salle propre, effets du preset après le panoramique, place sur la scène, résonance,
@@ -90,6 +91,7 @@ function applyBuses(song,plans) {
     // 3.29.34 : profondeur sur la scène : celle de l'ambiance de la section, sinon celle du mixage automatique
     setTrackStage(t.id, t.type === 'audio' || t.freeze ? null : t.inst, Number.isFinite(seg.x.stageD) ? seg.x.stageD : Number.isFinite(t.stageDepth) ? t.stageDepth : null);
     setTrackSection(t.id, t.type !== 'audio' && !t.freeze && stringSection(t));
+    setEmotionTrack(t);
   });
   setMasterFx(song.masterFx || []);
   setMastering(song.mastering || null);

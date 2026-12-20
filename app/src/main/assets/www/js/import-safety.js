@@ -51,6 +51,12 @@ export function layerTrim(weights){
  for(const w of weights){const x=Number.isFinite(w)?Math.max(0,w):1;sum+=x;largest=Math.max(largest,x);}
  return sum>1?Math.max(1,largest)/sum:1;
 }
+export function polyDensityGain(concurrentVoices,imported=false){
+ const n=Number.isFinite(concurrentVoices)?Math.max(1,concurrentVoices):1;
+ if(n<=2)return 1;
+ const exp=imported?.38:.25,floor=imported?.45:.62;
+ return Math.max(floor,Math.pow(2/n,exp));
+}
 const budgets=new WeakMap(),missed=new Set();
 const repairs=new WeakMap(),badKey='pupitre.missed.samples.452';
 try{for(const id of JSON.parse(globalThis.localStorage?.getItem(badKey)||'[]').slice(-64))if(typeof id==='string')missed.add(id);}catch{}
@@ -61,7 +67,7 @@ export function noteDiskMiss(id,ctx){
  missed.add(id);
  const job=repairs.get(ctx);if(!job)return;
  const count=(job.counts.get(id)||0)+1;job.counts.set(id,count);
- if(count!==2)return;
+ if(count!==1)return;
  try{globalThis.localStorage?.setItem(badKey,JSON.stringify([...missed].slice(-64)));}catch{}
  job.state.set(id,'queued');
  job.queue=job.queue.then(async()=>{
@@ -73,11 +79,15 @@ export function noteDiskMiss(id,ctx){
 export function preferResident(ctx,id,r){
  if(!ctx?.supports?.('dfd55')||!r||r.art==='__ir')return false;
  const bytes=r.frames*r.channels*4,failed=missed.has(id);
- if(!(bytes>0)||bytes>(failed?48:6)*1048576)return false;
+ const highRam=Number.isFinite(ctx.residentBudgetBytes)?ctx.residentBudgetBytes>=128*1048576:(typeof globalThis.navigator?.deviceMemory==='number'&&globalThis.navigator.deviceMemory>=6);
+ const regionCapMB=failed?48:(highRam?14:6);
+ if(!(bytes>0)||bytes>regionCapMB*1048576)return false;
  let b=budgets.get(ctx);
  if(!b){b={ids:new Set(),bytes:0};budgets.set(ctx,b);}
  if(b.ids.has(id))return true;
- if(b.bytes+bytes>(failed?128:80)*1048576)return false;
+ const baseBudget=Number.isFinite(ctx.residentBudgetBytes)?ctx.residentBudgetBytes:(highRam?180:80)*1048576;
+ const limit=failed?Math.max(128*1048576,Math.round(baseBudget*1.45)):baseBudget;
+ if(b.bytes+bytes>limit)return false;
  b.ids.add(id);b.bytes+=bytes;return true;
 }
 export function protectionStats(ctx){

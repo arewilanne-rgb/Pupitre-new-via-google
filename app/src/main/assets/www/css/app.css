@@ -1770,6 +1770,23 @@ body.lowpower .pk.play-on, body.lowpower .pr-note.playing { box-shadow: none; fi
 .live-rec-btn.on { border-color: #e25b5b; color: #ff9c9c; background: rgba(226, 91, 91, 0.2); }
 .live-settings-btn.on, .live-stage-btn.on { border-color: var(--brass); color: var(--brass-hi); }
 
+/* Barre Émotion : 9 scènes, Frisson, accès 1-tap au Pad Émotion et curseur direct */
+.live-emo-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 8px; background: color-mix(in srgb, var(--brass, #c9a45c) 7%, var(--bg, #13171f)); border: 1px solid color-mix(in srgb, var(--brass, #c9a45c) 26%, var(--line, #2d3644)); overflow-x: auto; scrollbar-width: none; }
+.live-emo-bar::-webkit-scrollbar { display: none; }
+.live-emo-bar.is-bypass { opacity: 0.65; }
+.live-emo-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; color: var(--brass-hi, #e6cc8a); white-space: nowrap; cursor: pointer; flex: none; }
+.live-emo-toggle input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--brass, #c9a45c); margin: 0; }
+.live-emo-scene { min-height: 26px; max-width: 155px; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 6px; background: var(--bg-3, #202733); color: var(--text); border: 1px solid var(--line-2, #465261); flex: none; }
+.live-emo-pad-btn.on { border-color: var(--brass-hi, #e6cc8a); color: #16181d; background: linear-gradient(180deg, #ebd69b, #c9a45c); font-weight: 700; }
+.live-emo-slider { flex: 1; min-width: 115px; display: flex; align-items: center; gap: 6px; }
+.live-emo-range { flex: 1; min-width: 55px; accent-color: var(--brass-hi, #e6cc8a); height: 22px; touch-action: none; }
+.live-emo-val { min-width: 34px; text-align: right; flex: none; }
+.live-emo-midi { min-height: 22px; padding: 0 6px; font-size: 9.5px; flex: none; }
+.live-overlay-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.live-overlay-bar b { font-size: 12px; color: var(--text); }
+.live-stage-head { display: none; width: 100%; }
+.live-panel.live-layout-deck.live-compact.live-stage-open .live-stage-head { display: flex; }
+
 /* Grille 2 zones larges et aérées : Pad XY à gauche + 4 Faders tactiles à droite */
 .live-deck { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 0.95fr) minmax(280px, 1.15fr); gap: 10px; align-items: stretch; }
 .live-deck.dimmed { opacity: 0.2; pointer-events: none; }
@@ -1783,6 +1800,12 @@ body.lowpower .pk.play-on, body.lowpower .pr-note.playing { box-shadow: none; fi
   radial-gradient(circle at 75% 25%, rgba(217, 190, 126, 0.14), transparent 55%),
   linear-gradient(145deg, #1f2d38, #141b25);
   touch-action: none; cursor: crosshair; overflow: hidden; overscroll-behavior: contain; }
+.live-xy.is-emotion { border-color: color-mix(in srgb, var(--brass, #c9a45c) 68%, var(--line-2)); background:
+  linear-gradient(90deg, rgba(255,255,255,0.045) 1px, transparent 1px) 0 0 / 25% 25%,
+  linear-gradient(0deg, rgba(255,255,255,0.045) 1px, transparent 1px) 0 0 / 25% 25%,
+  radial-gradient(circle at 78% 18%, rgba(230, 204, 138, 0.24), transparent 58%),
+  radial-gradient(circle at 22% 82%, rgba(192, 126, 112, 0.14), transparent 55%),
+  linear-gradient(145deg, #252736, #151923); }
 .live-xy.active { border-color: var(--brass-hi, #d9be7e); box-shadow: inset 0 0 0 1px rgba(217, 190, 126, 0.28); }
 .live-xy-cross-h, .live-xy-cross-v { position: absolute; pointer-events: none; background: rgba(217, 190, 126, 0.26); }
 .live-xy-cross-h { left: 0; right: 0; height: 1px; }
@@ -1796,7 +1819,7 @@ body.lowpower .pk.play-on, body.lowpower .pr-note.playing { box-shadow: none; fi
 .live-axis-selects label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 3px; font-size: 10px; color: var(--faint); font-weight: 700; }
 .live-axis-selects select { flex: 1; min-width: 0; min-height: 26px; font-size: 11px; padding: 1px 5px; border-radius: 6px; background: var(--bg-3, #202733); color: var(--text); border: 1px solid var(--line); }
 .live-xy-modes { display: flex; gap: 3px; flex: none; }
-.live-chip { min-height: 26px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line-2, #465261); background: var(--bg-3, #202733); color: var(--muted, #b5c0cc); font-size: 10.5px; font-weight: 600; cursor: pointer; touch-action: manipulation; }
+.live-chip { min-height: 26px; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--line-2, #465261); background: var(--bg-3, #202733); color: var(--muted, #b5c0cc); font-size: 10.5px; font-weight: 600; cursor: pointer; touch-action: manipulation; white-space: nowrap; }
 .live-chip.on { border-color: var(--brass, #c9a45c); color: var(--brass-hi, #e6cc8a); background: color-mix(in srgb, var(--brass, #c9a45c) 20%, var(--bg-3, #202733)); }
 
 /* Zone 2 : 4 Faders tactiles verticaux multi-doigts */
@@ -1874,23 +1897,29 @@ body.lowpower .pk.play-on, body.lowpower .pr-note.playing { box-shadow: none; fi
 
 /* Mode Côté (compact à gauche du clavier) : onglets propres pour garder 72 % de largeur au clavier */
 .live-panel.live-layout-side .live-tabs { display: flex; }
-.live-panel.live-layout-side .live-deck { display: flex; flex-direction: column; }
-.live-panel.live-layout-side .live-zone { display: none; flex: 1; }
+.live-panel.live-layout-side .live-deck { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.live-panel.live-layout-side[data-pane="2"] .live-deck { display: none; }
+.live-panel.live-layout-side .live-zone { display: none; flex: 1; min-height: 0; }
 .live-panel.live-layout-side .live-zone.pane-active { display: flex; }
 .live-panel.live-layout-side .live-stage-bar { display: none; border-top: 0; padding-top: 0; flex-direction: column; align-items: flex-start; gap: 8px; overflow: auto; }
-.live-panel.live-layout-side .live-stage-bar.pane-active { display: flex; }
+.live-panel.live-layout-side .live-stage-bar.pane-active { display: flex; flex: 1; min-height: 0; }
+.live-panel.live-layout-side .live-stage-bar.pane-active .live-stage-head { display: flex; }
 .live-panel.live-layout-side .live-arts,
 .live-panel.live-layout-side .live-slots { flex-wrap: wrap; }
 .live-panel.live-layout-side .live-stage-btn { display: none; }
+.live-panel.live-layout-side .live-emo-bar { flex-wrap: wrap; gap: 4px; }
+.live-panel.live-layout-side .live-emo-slider { min-width: 100%; }
 
 /* Téléphones / écrans étroits (< 760px) : bascule automatique en onglets ergonomiques */
 @media (max-width: 759px) {
   .live-panel.live-layout-deck .live-tabs { display: flex; }
-  .live-panel.live-layout-deck .live-deck { display: flex; flex-direction: column; }
-  .live-panel.live-layout-deck .live-zone { display: none; flex: 1; }
+  .live-panel.live-layout-deck .live-deck { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+  .live-panel.live-layout-deck[data-pane="2"] .live-deck { display: none; }
+  .live-panel.live-layout-deck .live-zone { display: none; flex: 1; min-height: 0; }
   .live-panel.live-layout-deck .live-zone.pane-active { display: flex; }
   .live-panel.live-layout-deck .live-stage-bar { display: none; border-top: 0; padding-top: 0; flex-direction: column; align-items: flex-start; gap: 8px; overflow: auto; }
-  .live-panel.live-layout-deck .live-stage-bar.pane-active { display: flex; }
+  .live-panel.live-layout-deck .live-stage-bar.pane-active { display: flex; flex: 1; min-height: 0; }
+  .live-panel.live-layout-deck .live-stage-bar.pane-active .live-stage-head { display: flex; }
   .live-panel.live-layout-deck .live-arts,
   .live-panel.live-layout-deck .live-slots { flex-wrap: wrap; }
   .live-panel.live-layout-deck .live-stage-btn { display: none; }

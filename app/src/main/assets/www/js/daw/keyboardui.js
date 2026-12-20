@@ -5,7 +5,7 @@ import { noteName } from '../theory.js';
 import { pianoKeys } from './keys.js';
 import { keyboardPrefs } from './keyboardprefs.js';
 
-export function keyboardPanel({liveFactory=null,liveConfigured=false,prefs,savePrefs,onDown,key,highlight=()=>'',label=null,onScale=null,scaleName='',modValue=1,modName=null,modMode='nuance',onMod=null,onModMode=null,expressionValue=1,pressureValue=1,onExpression=null,onPressure=null,trackName='',full=false,playing=false,recording=false,onFull=()=>{},onPlay=()=>{},onRecord=()=>{},onPanic=()=>{},onClose=()=>{},onInstrument=null,availableHeight=()=>innerHeight-180,optionsOpen=false,onOptionsOpen=()=>{},chordPads=null}={}) {
+export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=false,onLiveOpen=()=>{},livePane=0,onLivePane=()=>{},prefs,savePrefs,onDown,key,highlight=()=>'',label=null,onScale=null,scaleName='',modValue=1,modName=null,modMode='nuance',onMod=null,onModMode=null,expressionValue=1,pressureValue=1,onExpression=null,onPressure=null,trackName='',full=false,playing=false,recording=false,onFull=()=>{},onPlay=()=>{},onRecord=()=>{},onPanic=()=>{},onClose=()=>{},onInstrument=null,availableHeight=()=>innerHeight-180,optionsOpen=false,onOptionsOpen=()=>{},chordPads=null}={}) {
   let settings=keyboardPrefs(prefs),destroyed=false,piano=null,pedal=false,layoutFrame=0,resizeCleanup=null;
   const root=h('div',{class:'kb-panel'+(full?' full':''),'aria-label':'Panneau du clavier'});
   const handle=h('div',{class:'kb-resize',role:'separator',tabindex:'0','aria-orientation':'horizontal','aria-label':'Redimensionner la hauteur du clavier'},h('i'),h('span',{},'Glisse vers le haut pour agrandir'));
@@ -24,7 +24,7 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,prefs,saveP
   const modeKeys=h('button',{class:'seg-btn','aria-pressed':'true',onclick:()=>setMode('keys')},'Touches');
   const modeChords=h('button',{class:'seg-btn','aria-pressed':'false',onclick:()=>setMode('chords')},'Accords');
   const modeSeg=chordPads?h('div',{class:'seg tiny kb-mode'},modeKeys,modeChords):null;
-  let live=null,liveOn=false;
+  let live=null,liveOn=!!liveOpen,activeLivePane=Number.isFinite(livePane)?livePane:0;
   const savedLiveLayout=(()=>{try{return localStorage.getItem('pupitre_live_layout');}catch(_){return null;}})();
   let liveLayout=savedLiveLayout==='side'||savedLiveLayout==='deck'?savedLiveLayout:(typeof innerWidth==='number'&&innerWidth>=720?'deck':'side');
   const liveDock=h('div',{class:'kb-live-dock',hidden:true});
@@ -53,10 +53,10 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,prefs,saveP
     mountLive();
   }
   function ensureLive(){
-    if(!live&&liveFactory)live=liveFactory({layout:liveLayout,onLayout:toggleLiveLayout,full,onFull});
+    if(!live&&liveFactory)live=liveFactory({layout:liveLayout,onLayout:toggleLiveLayout,full,onFull,pane:activeLivePane,onPane:p=>{activeLivePane=p;onLivePane(p);}});
     return live;
   }
-  const liveButton=liveFactory?h('button',{class:'btn small kb-live-btn','aria-label':'Ouvrir Jeu live','aria-pressed':'false',onclick:()=>{liveOn=!liveOn;if(liveOn){ensureLive();}else{live?.cancel();}liveButton.setAttribute('aria-pressed',String(liveOn));liveButton.classList.toggle('on',liveOn);root.classList.toggle('live-enabled',liveOn);mountLive();}},'Jeu live'):null;
+  const liveButton=liveFactory?h('button',{class:'btn small kb-live-btn'+(liveOn?' on':''),'aria-label':'Ouvrir Jeu live','aria-pressed':String(liveOn),onclick:()=>{liveOn=!liveOn;onLiveOpen(liveOn);if(liveOn){ensureLive();}else{live?.cancel();}liveButton.setAttribute('aria-pressed',String(liveOn));liveButton.classList.toggle('on',liveOn);root.classList.toggle('live-enabled',liveOn);mountLive();}},'Jeu live'):null;
   const toolbar=h('div',{class:'kb-toolbar'},title,modeSeg,liveButton,scaleBtn,onInstrument?h('button',{class:'btn small','aria-label':'Changer le son du clavier',onclick:onInstrument},'Changer le son'):null,h('div',{class:'kb-octaves'},octaveDown,octaveText,octaveUp),center,play,rec,fullBtn,panicBtn,h('button',{class:'icon-btn small','aria-label':'Fermer le clavier',onclick:onClose},svg(ICONS.close)));
   const span=h('select',{class:'kb-select','aria-label':'Nombre de touches'},[1,2,3,4,88].map(v=>h('option',{value:String(v),selected:settings.span===v?true:null},v===88?'Piano · 88 touches':v+' octave'+(v>1?'s':'')+' · '+(12*v+1)+' touches')));
   span.addEventListener('change',()=>change({span:+span.value,...(settings.span===88?{base:48}:{})}));
@@ -203,6 +203,7 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,prefs,saveP
   root.destroy=()=>{if(destroyed)return;destroyed=true;live?.destroy();pads?.destroy();resizeCleanup?.();cancelAnimationFrame(layoutFrame);observer.disconnect();piano?.destroy();};
   drawKeys();root.sync(playing,recording);
   if(chordPads){if(kbMode==='chords')setMode('chords');else{modeKeys.classList.add('on');padsBox.style.display='none';}}else padsBox.style.display='none';
+  if(liveOn&&liveFactory){root.classList.add('live-enabled');ensureLive();mountLive();}
   return root;
 }
 

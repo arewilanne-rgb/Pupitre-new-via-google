@@ -754,5 +754,168 @@ test('5.5.1 Tablet Live Play console: 3-zone deck layout, layout switch, setting
   }
 });
 
+test('5.5.2 Anti-saturation: polyDensityGain, first-miss disk repair, high-RAM resident budget, and console comp auto-makeup trim', async () => {
+  const { polyDensityGain, preferResident, noteDiskMiss, onDiskRepair, protectionStats } = await import(root + 'import-safety.js');
+  const { createChain } = await import(root + 'fx.js');
+  // Solo and legato transitions stay at full unity; dense polyphonic stacks on imported banks scale smoothly
+  assert.equal(polyDensityGain(1, true), 1);
+  assert.equal(polyDensityGain(2, true), 1);
+  assert.ok(polyDensityGain(8, true) < 0.65 && polyDensityGain(8, true) > 0.5);
+  assert.equal(polyDensityGain(19, true), 0.45);
+  assert.ok(polyDensityGain(8, false) > polyDensityGain(8, true));
+
+  // High-RAM tablet context keeps 10 MB Slinky Violin stereo regions resident without disk gaps
+  const highCtx = { state: 'running', residentBudgetBytes: 180 * 1048576, supports: () => true };
+  assert.equal(preferResident(highCtx, 'slinky/r10', { frames: 1250000, channels: 2 }), true);
+  // First disk miss immediately queues a single repair (instead of waiting for a 2nd audible crackle)
+  let repairCalls = 0;
+  onDiskRepair(highCtx, async () => { repairCalls++; return true; });
+  noteDiskMiss('slinky/r53', highCtx);
+  await new Promise(r => setTimeout(r, 1));
+  assert.equal(repairCalls, 1);
+  assert.equal(protectionStats(highCtx).repairs['slinky/r53'], 'ready');
+
+  // Console compressor cancels hidden Chromium/native auto-makeup gain at default comp=0.22
+  const param = v => ({ value: v, cancelScheduledValues() {}, setTargetAtTime(x) { this.value = x; } });
+  const gains = [];
+  const fakeCtx = {
+    currentTime: 0, sampleRate: 48000,
+    createGain() { const g = { gain: param(1), connect() {}, disconnect() {} }; gains.push(g); return g; },
+    createBiquadFilter() { return { type: '', frequency: param(1000), gain: param(0), Q: param(1), connect() {}, disconnect() {} }; },
+    createWaveShaper() { return { curve: null, oversample: '', connect() {}, disconnect() {} }; },
+    createDelay() { return { delayTime: param(0), connect() {}, disconnect() {} }; },
+    createOscillator() { return { type: '', frequency: param(1), connect() {}, start() {} }; },
+    createConvolver() { return { buffer: null, connect() {}, disconnect() {} }; },
+    createDynamicsCompressor() { return { threshold: param(0), knee: param(0), ratio: param(1), attack: param(0), release: param(0), connect() {}, disconnect() {} }; },
+    createChannelMerger() { return { connect() {}, disconnect() {} }; },
+    createChannelSplitter() { return { connect() {}, disconnect() {} }; },
+    createBuffer(ch, len) { return { getChannelData: () => new Float32Array(len) }; },
+  };
+  const chain = createChain(fakeCtx);
+  chain.apply({ comp: { on: true, amount: 0.22 }, reverb: { on: false }, eq: { on: false }, filter: { on: false }, drive: { on: false }, chorus: { on: false }, delay: { on: false } }, { immediate: true });
+  const makeupNode = gains.find(g => g.gain.value > 0.4 && g.gain.value < 0.85);
+  assert.ok(makeupNode, `Expected auto-makeup attenuation gain (<0.85), got ${gains.map(g => g.gain.value).join(', ')}`);
+});
+
+test('5.5.2 Live Play Emotion Pad: 1-tap return from Settings/Stage/Tabs and peak-safe spectacular emotion colors', async () => {
+  const { colors, SCENES } = await import(root + 'emotion.js');
+  for (const scene of Object.keys(SCENES)) {
+    const c = colors({ family: 'cordes', scene }, 1);
+    assert.ok(c.dry < 0.88, `Scene ${scene} must compensate dry headroom`);
+    assert.ok(c.harmonics <= 0.18, `Scene ${scene} harmonics stay silky`);
+  }
+  class StubEl extends EventTarget {
+    constructor(tag) {
+      super(); this.tag = tag; this.children = []; this.style = {}; this.dataset = {}; this.hidden = false; this.attrs = {};
+      this._classes = new Set();
+      this.classList = {
+        add: (...c) => c.forEach(x => this._classes.add(x)),
+        remove: (...c) => c.forEach(x => this._classes.delete(x)),
+        toggle: (x, force) => (force === undefined ? (this._classes.has(x) ? this._classes.delete(x) : this._classes.add(x)) : (force ? this._classes.add(x) : this._classes.delete(x))),
+        contains: x => this._classes.has(x),
+      };
+    }
+    get className() { return [...this._classes].join(' '); }
+    set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    setAttribute(k, v) { this.attrs[k] = String(v); this[k] = (k === 'checked' || k === 'hidden') ? true : v; if (k === 'class') this.className = v; if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v); }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    append(...c) { for (const x of c) if (x) this.children.push(x); }
+    replaceChildren(...c) { this.children = c.filter(Boolean); }
+    walk() { return [this, ...this.children.flatMap(n => (typeof n.walk === 'function' ? n.walk() : []))]; }
+  }
+  const prevDoc = global.document, prevNode = global.Node, prevCaf = global.cancelAnimationFrame;
+  global.Node = StubEl; global.cancelAnimationFrame = () => {};
+  global.document = { createElement: t => new StubEl(t), createTextNode: s => Object.assign(new StubEl('#text'), { textContent: String(s) }), addEventListener: () => {} };
+  try {
+    const { livePanel } = await import(root + 'daw/live-ui.js');
+    const { inst } = await import(root + 'instruments.js');
+    const t = { id: 'tr_vln', inst: 'vln1', live: { inst: 'vln1', emotionBypass: true } };
+    const panel = livePanel({ track: () => t, instrument: inst(t.inst), meta: null, write: (k, v) => { t.live[k.slice(1)] = v; }, gesture: () => {}, commit: () => {}, onArt: () => {}, onRecord: () => {}, layout: 'side' });
+    const all = panel.walk();
+    const deck = all.find(n => n.classList.contains('live-deck'));
+    const drawer = all.find(n => n.classList.contains('live-settings'));
+    const settingsBtn = all.find(n => n['aria-label'] === 'Réglages du jeu live');
+    const emoPadBtn = all.find(n => n['aria-label'] === 'Pad Émotion');
+    // Navigate away to pane 2 (Artic./Pos.) and open Settings drawer
+    panel.selectPane(2);
+    assert.equal(panel.getAttribute('data-pane'), '2');
+    settingsBtn.dispatchEvent(new Event('click'));
+    assert.equal(drawer.hidden, false);
+    assert.equal(deck.classList.contains('dimmed'), true);
+    // 1-tap Pad Émotion closes drawer, clears dimmed, enables emotion, sets Y=$emotion, and returns to pane 0 (Pad XY)
+    emoPadBtn.dispatchEvent(new Event('click'));
+    assert.equal(drawer.hidden, true);
+    assert.equal(deck.classList.contains('dimmed'), false);
+    assert.equal(panel.getAttribute('data-pane'), '0');
+    assert.equal(t.live.emotionBypass, false);
+    assert.equal(t.live.axes.y, '$emotion');
+    panel.destroy();
+  } finally {
+    global.document = prevDoc; global.Node = prevNode; global.cancelAnimationFrame = prevCaf;
+  }
+});
+
+test('5.5.3 Emotion scenes acoustic DNA: distinct signatures, natural instrument archetype adaptation, and live bus morphing', async () => {
+  const { colors, SCENES, SCENE_PROFILES, instrumentArchetype, nuance } = await import(root + 'emotion.js');
+  const { makeEmotionBus } = await import(root + 'emotion-bus.js');
+
+  // Imported banks map accurately to idiomatic acoustic archetypes
+  assert.equal(instrumentArchetype({ inst: 'pk_user_50cb', name: 'Slinky_Violin_SFZ-1.0.2 · Slinky Violin', family: 'cordes' }), 'violin');
+  assert.equal(instrumentArchetype({ inst: 'pk_ext_c223', name: 'DK Solo Cello Spurs', family: 'cordes' }), 'cello');
+  assert.equal(instrumentArchetype({ inst: 'cor', name: 'Cors', family: 'cuivres' }), 'horn');
+  assert.equal(instrumentArchetype({ inst: 'piano', name: 'Piano', family: 'claviers' }), 'piano');
+  assert.equal(instrumentArchetype({ inst: 'orgue', name: 'Orgue', family: 'claviers' }), 'organ');
+  assert.equal(instrumentArchetype({ inst: 'timp', name: 'Timbales', family: 'percu' }), 'drum');
+
+  // Violin and Cello get distinct frequency centers, veil ceilings, and vibrato speeds in the same scene
+  const vlnRichter = colors({ inst: 'pk_user_50cb', name: 'Slinky Violin', family: 'cordes', scene: 'richter' }, 1);
+  const vclRichter = colors({ inst: 'pk_ext_c223', name: 'DK Solo Cello Spurs', family: 'cordes', scene: 'richter' }, 1);
+  assert.ok(vlnRichter.bodyHz > vclRichter.bodyHz + 50, 'Violin body center must sit higher than Cello');
+  assert.ok(vlnRichter.focusHz > vclRichter.focusHz + 700, 'Violin focus must sit higher than Cello');
+  assert.ok(vlnRichter.vibRate > vclRichter.vibRate, 'Violin vibrato breathes faster than Cello');
+  assert.ok(vlnRichter.air < 0 && vlnRichter.veilHz < 6500, 'Richter must apply genuine felt damping');
+
+  // Every pair of scenes has a clearly distinct acoustic signature
+  const signatures = new Set();
+  for (const key of Object.keys(SCENES)) {
+    assert.ok(SCENE_PROFILES[key], `Missing profile for ${key}`);
+    const c = colors({ inst: 'vln1', name: 'Violons I', family: 'cordes', scene: key }, 1);
+    signatures.add([c.veilHz, c.vibRate, c.vibDelay, c.fdnDecay, c.tapLp].join('|'));
+    assert.equal(colors({ inst: 'piano', family: 'claviers', scene: key }, 1).vibrato, 0);
+    assert.equal(colors({ inst: 'vln1', family: 'cordes', scene: key }, 0).dry, 1);
+    assert.equal(colors({ inst: 'vln1', family: 'cordes', scene: key }, 0).veilHz, 18500);
+  }
+  assert.equal(signatures.size, 9, 'All 9 scenes must produce unique acoustic DNA signatures');
+
+  // Dramatic contrast: Richter delays vibrato & warms felt veil; Drama vibrates immediately; Dark cuts highs; Cathedral blooms long
+  const nRichter = nuance(null, 67, 0, 1.5, 0.7, 1, 'richter');
+  const nDrama = nuance(null, 67, 0, 1.5, 0.7, 1, 'drama');
+  assert.ok(nRichter.vibDelay > 0.30 && nDrama.vibDelay < 0.12);
+  assert.ok(colors({ family: 'cordes', scene: 'dark' }, 1).veilHz < 3200);
+  assert.ok(colors({ family: 'cordes', scene: 'wonder' }, 1).air > 2.5);
+  assert.ok(colors({ family: 'cordes', scene: 'cathedral' }, 1).fdnDecay > 4.5);
+  assert.ok(colors({ family: 'cordes', scene: 'fragile' }, 1).width < colors({ family: 'cordes', scene: 'peak' }, 1).width * 0.25);
+
+  // makeEmotionBus live configures and performs across scenes cleanly
+  const param = v => ({ value: v, cancelScheduledValues() {}, cancelAndHoldAtTime() {}, setValueAtTime(x) { this.value = x; }, setTargetAtTime(x) { this.value = x; }, linearRampToValueAtTime(x) { this.value = x; } });
+  const fakeCtx = {
+    currentTime: 0, supports: () => false,
+    createGain: () => ({ gain: param(1), connect() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: '', frequency: param(1000), gain: param(0), Q: param(1), connect() {}, disconnect() {} }),
+    createDelay: () => ({ delayTime: param(0.02), connect() {}, disconnect() {} }),
+    createStereoPanner: () => ({ pan: param(0), connect() {}, disconnect() {} }),
+    createWaveShaper: () => ({ curve: null, oversample: '', connect() {}, disconnect() {} }),
+    createOscillator: () => ({ frequency: param(1), connect() {}, start() {}, stop() {}, disconnect() {} }),
+  };
+  const bus = makeEmotionBus(fakeCtx, 'slinky_t1', { inst: 'pk_user_50cb', name: 'Slinky Violin', family: 'cordes', scene: 'richter', amount: 0.9, frisson: true });
+  bus.perform(69, 0.1, 1.4, 0.78, null, false, false);
+  bus.configure({ inst: 'pk_user_50cb', name: 'Slinky Violin', family: 'cordes', scene: 'peak', amount: 1, frisson: true }, 'live');
+  const peakRes = bus.perform(76, 0.9, 1.8, 0.94, null, false, false);
+  assert.ok(peakRes.climax > 0, 'Ascending energetic leap in peak scene should spark a musical climax');
+  bus.stop();
+});
+
+
+
 
 

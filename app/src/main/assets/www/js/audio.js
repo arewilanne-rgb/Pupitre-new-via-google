@@ -1,7 +1,7 @@
 import {emotionConfig,joinShape,nuance} from './emotion.js';
 import {makeEmotionBus} from './emotion-bus.js';
 import {watch,unwatch,peakReport} from './peak-watch.js';
-import {layerTrim,protectionStats,downstreamGain} from './import-safety.js';
+import {layerTrim,polyDensityGain,protectionStats,downstreamGain} from './import-safety.js';
 import {routeStrip,unlinkStrip} from './studio-bus.js';
 import {slidePlan,slideSource,joinDuration,retireTake,usableOverlap} from './connected-notes.js';
 import {heldEnvelopeAt} from './mapped-envelope.js';
@@ -162,7 +162,7 @@ function bankDestination(busId,sample,instrument=null){
  if(imported&&!b.guard&&ctx.supports?.('tplimiter')){
    const guard=ctx.createTruePeakLimiter();
    const input=ctx.createGain();
-   guard.ceiling.value=-4;guard.release.value=.095;input.connect(guard);guard.connect(b);b.guard=input;b.peakGuard=guard;
+   guard.ceiling.value=-2.5;guard.release.value=.18;input.connect(guard);guard.connect(b);b.guard=input;b.peakGuard=guard;
    if(!offline){watch(ctx,busId,'beforeBankLimiter',input);watch(ctx,busId,'afterBankLimiter',guard);}
  }
  let target=imported&&b.guard?b.guard:b;
@@ -559,7 +559,7 @@ export function setEmotionTrack(t,live=false){
  if(!ctx||offline||!buses[id])return;
  const b=buses[id];
  if(!!before!==!!cfg)wireStrip(id);
- else if(cfg&&b.cinema&&(live||before.scene!==cfg.scene||before.amount!==cfg.amount||before.frisson!==cfg.frisson||before.lane!==cfg.lane||before.family!==cfg.family))
+ else if(cfg&&b.cinema&&(live||before.scene!==cfg.scene||before.amount!==cfg.amount||before.frisson!==cfg.frisson||before.lane!==cfg.lane||before.family!==cfg.family||before.inst!==cfg.inst||before.name!==cfg.name))
   b.cinema.configure(cfg,'live');
 }
 
@@ -911,9 +911,11 @@ function sendParams(b, T, x, at, touched) {
   if (b.tap) setParam(b.tap.gain, Math.pow(10, ((x && x.trim) || 0) / 20), at, touched);
   if (!b.sends) return;
   const sp = x && x.space && SPACES[x.space] && SPACES[x.space].kind !== 'commune' ? x.space : null;
-  setParam(b.sends[0].gain, sp && b.spaceSends[sp] ? 0 : T.rev * 1.25, at, touched);
+  const masterRevMix = currentFx?.reverb?.on ? Math.max(0, Math.min(1, currentFx.reverb.mix || 0)) : 0;
+  const revMul = 1.25 * (1 - 0.35 * Math.min(1, masterRevMix * 1.5));
+  setParam(b.sends[0].gain, sp && b.spaceSends[sp] ? 0 : T.rev * revMul, at, touched);
   setParam(b.sends[1].gain, T.dly * 0.75, at, touched);
-  Object.entries(b.spaceSends || {}).forEach(([sid, g]) => setParam(g.gain, sid === sp ? T.rev * 1.25 : 0, at, touched));
+  Object.entries(b.spaceSends || {}).forEach(([sid, g]) => setParam(g.gain, sid === sp ? T.rev * revMul : 0, at, touched));
   if (b.resoSend) setParam(b.resoSend.gain, (x && x.reso || 0) * RESO_SEND, at, touched);
 }
 // Ambiance complète d'une piste. spec = { x: { space, reso, stage, … } (réglages en cours, intensité appliquée),
@@ -1043,7 +1045,7 @@ let hfOn = true, hfNode = null, hfRaw = false;
 export function setHfComp(on) { const v = !!on; if (v === hfOn) return; hfOn = v; refreshHfComp(); }
 function refreshHfComp() { if (ctx && !offline && chain && masteringIn) { try { chain.output.disconnect(hfNode); hfNode.disconnect(); } catch (_) { /* rien */ } hfNode = makeHfComp(ctx, hfAmount()); chain.output.connect(hfNode); hfNode.connect(masteringIn); } }
 export const hfCompActive = () => hfOn && !faithfulPlayback();
-function hfAmount() { if (faithfulPlayback() || !hfOn || (offline && hfRaw)) return 0; return ctx.sampleRate <= 44100 ? 0.65 : 1; }
+function hfAmount() { if (faithfulPlayback() || !hfOn || (offline && hfRaw)) return 0; if (ctx.__native) return 0.16; return ctx.sampleRate <= 44100 ? 0.65 : 1; }
 export function hfShelfCoefs(fs, amount) {
   const g = 6.25 * amount, f0 = Math.min(14500, fs * 0.45), A = Math.pow(10, g / 40), w = 2 * Math.PI * f0 / fs, cw = Math.cos(w), sw = Math.sin(w), S = 0.5;
   const al = sw / 2 * Math.sqrt((A + 1 / A) * (1 / S - 1) + 2), sa = 2 * Math.sqrt(A) * al;
@@ -1393,18 +1395,18 @@ export function loadDsp(c) {
 }
 export const dspReady = () => !!(ctx && ctx.__dspReady);
 // 3.31.2 : Monitoring Casque Pro propre (écoute temps réel uniquement — jamais appliqué aux exports WAV)
-let hpBoostDb = 2.5; // +2,5 dB par défaut sur écouteurs/casque (réglable 0..+6 dB, réduit automatiquement si Mastering actif)
+let hpBoostDb = 1.5; // +1,5 dB par défaut sur écouteurs/casque (réglable 0..+6 dB, réduit automatiquement si Mastering actif)
 let hpCrossfeed = false;
 let monitorDim = false;
 let monitorMono = false;
 function activeMonitorMakeupDb(mastered = activeMastering().some(f => f.on !== false && f.type === 'mlimit')) {
   if (offline) return 0;
-  const hp = (outRoute !== 'speaker') ? (mastered ? Math.min(1.5, hpBoostDb * 0.35) : hpBoostDb) : 0;
+  const hp = (outRoute !== 'speaker') ? (mastered ? Math.min(1.2, hpBoostDb * 0.35) : hpBoostDb) : 0;
   const dim = monitorDim ? -15 : 0;
   return Math.max(-24, Math.min(6, hp + dim));
 }
 export function setHeadphoneBoostDb(db) {
-  hpBoostDb = Math.max(0, Math.min(6, Number.isFinite(+db) ? +db : 2.5));
+  hpBoostDb = Math.max(0, Math.min(6, Number.isFinite(+db) ? +db : 1.5));
   if (ctx && !offline) applySafety();
 }
 export function setHeadphoneCrossfeed(on) {
@@ -1501,7 +1503,7 @@ let headNode = null, headDb = 0, autoHead = true, headWorst = 0, headAt = 0, hea
 export function setAutoHeadroom(on) { autoHead = !!on; if (!autoHead) { headDb = 0; headCalm = 0; if (headNode && ctx && !offline) headNode.gain.setTargetAtTime(1, ctx.currentTime, 0.2); } }
 export const headroomDb = () => headDb;
 function headroomWindow(worst) {
-  if (!autoHead || offline || !transport.playing || !headNode) return;
+  if (!autoHead || offline || (!transport.playing && active.size === 0) || !headNode) return;
   const before = headDb;
   if (worst > 1) { headDb = Math.max(-6, headDb - (worst > 3 ? 1.5 : 0.75)); headCalm = 0; }
   else if (worst < 0.3) { if (++headCalm >= 10 && headDb < 0) { headDb = Math.min(0, headDb + 0.5); headCalm = 0; } }
@@ -1512,10 +1514,10 @@ function pollHeadroom() {
   if (!safety || offline) return;
   if (safety.comp) {
     headWorst = Math.max(headWorst, -(safety.comp.reduction || 0));
-  } else if (safety.nativeTp && transport.playing) {
+  } else if (safety.nativeTp && (transport.playing || active.size > 0)) {
     const mastered = activeMastering().some(f => f.on !== false && f.type === 'mlimit');
     const effPeak = masterLevel() * dbLinA(headDb + activeMonitorMakeupDb(mastered));
-    const thresh = mastered ? 0.92 : 0.84;
+    const thresh = mastered ? 0.92 : 0.82;
     if (effPeak > thresh) headWorst = Math.max(headWorst, 20 * Math.log10(effPeak / thresh));
   } else {
     return; // garde-fou en worklet : mesure envoyée avec la charge
@@ -3573,7 +3575,10 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
  const layers=mappedVelocityLayers(sampleMeta(name),r);
  const adaptiveVelocity=layers>1?{dynamicRangeDb:18,gamma:.68}:{dynamicRangeDb:26,gamma:.72};
  const velocity=r.velocityMode==='linear'&&r.ctl?.some(q=>q.p==='AMP_VEL_TRACK')?1:velocityGain(vel,velTrack!==undefined||faithfulPlayback()?{ampVelTrack:velTrack}:adaptiveVelocity);
- const peak=.75*velocity*(gesture?.gain??1)*10**((r.volume||0)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1);
+ const importedBank=!!sampleMeta(name)?.pack||String(name).startsWith('pk_ext_');
+ const sameBusVoices=!faithfulPlayback()&&v.polyphony?.list?v.polyphony.list.filter(x=>!x.cancelled&&x.busId===v.busId&&(x.end??Infinity)>start).length:1;
+ const polyTrim=faithfulPlayback()?1:polyDensityGain(sameBusVoices,importedBank);
+ const peak=.75*velocity*(gesture?.gain??1)*10**((r.volume||0)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1)*polyTrim;
  const wasAutoTrimmed=keepTrim&&!!(r.autoTrimmed||s.autoTrimmed||autoTrimSec>0);
  const velAttackOffset=(r.vel2attack||0)*Math.max(0,Math.min(1,vel));
  const regRel=!faithfulPlayback()&&!isPerc&&!opts._releaseSample&&!(r.authorAdsr&8)&&!r.ctl?.some(q=>q.p==='ENV_RELEASE')?registerReleaseFactor(midi):1;
@@ -4644,7 +4649,8 @@ function trySample(v, instId, midi, t, dur, vel, opts, fallback = null) {
       if(pe.pack){
         const weights=selected.map(r=>{
           const c=r.ctl?regionControls(r,v.busId,opts.ctlCurve):null;
-          return c?.layerOn<.5?0:(c?.gain??1)*10**((r.volume||0)/20);
+          const bg=r.behavior?behaviorGain(r.behavior,midi,vel/(opts.velK||1),trackControls[v.busId]):1;
+          return c?.layerOn<.5?0:(c?.gain??1)*bg*10**((r.volume||0)/20);
         });
         opts={...opts,importTrim:layerTrim(weights)};
         if(opts.importTrim<1)stats.importLayerTrims=(stats.importLayerTrims||0)+1;

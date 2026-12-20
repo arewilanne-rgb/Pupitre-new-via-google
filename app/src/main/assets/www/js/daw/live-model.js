@@ -1,6 +1,6 @@
 // Data-only live routing. No invented layers, effects, pitch motion or source replacement.
 export const unit=x=>Math.max(0,Math.min(1,Number.isFinite(+x)?+x:0));
-export const liveState=t=>t.live?.inst===t.inst?t.live:{inst:t.inst,gain:1,velocity:null,routes:{},slots:[]};
+export const liveState=t=>t.live?.inst===t.inst?t.live:{inst:t.inst,gain:1,velocity:null,emotion:0,scene:'richter',frisson:true,frissonBass:true,emotionBypass:false,routes:{},slots:[]};
 const targetPlans=new WeakMap(),emptyInstrument={},emptyMeta={};
 export function liveTargets(I,m,{color=true}={}){
  const instrument=I||emptyInstrument,meta=m||emptyMeta;let per=targetPlans.get(instrument);if(!per){per=new WeakMap();targetPlans.set(instrument,per);}let slots=per.get(meta);if(!slots){slots=new Map();per.set(meta,slots);}const old=slots.get(color);if(old&&old.regions===meta.regions&&old.count===meta.regions?.length&&old.controls===instrument.controls&&old.controlCount===instrument.controls?.length)return old.targets;
@@ -9,7 +9,7 @@ export function liveTargets(I,m,{color=true}={}){
 export function invalidateLiveTargets(I){targetPlans.delete(I);}
 function buildLiveTargets(I,m,{color=true}={}){
  const rs=(m?.regions||[]).filter(r=>r.art!=='__ir'&&(!r.trigger||r.trigger==='attack')),list=(I?.controls||[]).filter(c=>!c.options&&/^c\d{1,2}$/.test(c.id));
- const authored=[{id:'$gain',label:'Expression · gain',d:1,held:true,record:true},{id:'$velocity',label:'Force des prochaines notes',d:.75,held:false,record:false},...list.map(c=>{
+ const authored=[{id:'$gain',label:'Expression · gain',d:1,held:true,record:true},{id:'$emotion',label:'Émotion',d:0,held:true,record:true},{id:'$velocity',label:'Force des prochaines notes',d:.75,held:false,record:false},...list.map(c=>{
   const links=rs.flatMap(r=>(r.ctl||[]).filter(q=>q.c===c.id));
   const behavior=rs.some(r=>r.behavior?.ops?.some(q=>q.c===c.id&&['gain','controlFade'].includes(q.op)));
   const recorded=links.length>0&&links.every(q=>q.p==='AMP_VOLUME'||q.p==='AMP_DB')||behavior;
@@ -38,7 +38,7 @@ export function timbreAbsence(I,m){
  if(!(I?.controls||[]).length)return m?.reader?.format==='decent'||m?.reader?.format==='sfz'?'Aucune commande de couleur traduite dans cet import. Un filtre fixe ne constitue pas une commande live.':'Aucune commande de couleur déclarée pour cet instrument dans les données intégrées. L’expression et la vélocité restent disponibles.';
  return 'Les commandes disponibles pilotent le volume, les enveloppes ou l’espace, sans commande de couleur reconnue. Aucun filtre supplémentaire n’est ajouté.';
 }
-export function liveValue(t,id,targets){const c=targets.find(c=>c.id===id),s=liveState(t);return unit(id==='$gain'?s.gain??1:id==='$velocity'?s.velocity??.75:id==='$color'?.5:t.instCtl?.inst===t.inst?t.instCtl.v?.[id]??c?.d:c?.d);}
+export function liveValue(t,id,targets){const c=targets.find(c=>c.id===id),s=liveState(t);return unit(id==='$gain'?s.gain??1:id==='$emotion'?s.emotion??0:id==='$velocity'?s.velocity??.75:id==='$color'?.5:t.instCtl?.inst===t.inst?t.instCtl.v?.[id]??c?.d:c?.d);}
 const recordCache=new WeakMap();
 export function recordedControlIds(I,m){if(!m)return[];let per=recordCache.get(m);if(!per){per=new Map();recordCache.set(m,per);}if(!per.has(I.id))per.set(I.id,liveTargets(I,m,{color:false}).filter(c=>c.record&&c.id[0]!=='$').map(c=>c.id));return per.get(I.id);}
 export function mergeLiveTake(t,moves){

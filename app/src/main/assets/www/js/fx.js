@@ -322,14 +322,17 @@ export function createChain(ctx) {
     setTempo(bpm);
     const r = fx.reverb;
     set(n.rSend.gain, r.on ? 1 : 0);
-    set(n.rWet.gain, r.on ? r.mix * 0.9 : 0);
-    set(n.dry.gain, r.on ? 1 - r.mix * 0.35 : 1);
+    set(n.rWet.gain, r.on ? r.mix * 0.78 : 0);
+    set(n.dry.gain, r.on ? 1 - r.mix * 0.38 : 1);
     set(n.rPre.delayTime, r.on ? r.predelay / 1000 : 0);
     if (r.on) setIR(immediate);
     const c = fx.comp.on ? fx.comp.amount : 0;
-    set(n.comp.threshold, fx.comp.on ? -6 - 24 * c : 0);
-    set(n.comp.ratio, fx.comp.on ? 1.5 + 4.5 * c : 1);
-    set(n.makeup.gain, fx.comp.on ? 1 + 0.55 * c : 1);
+    const th = fx.comp.on ? -6 - 24 * c : 0;
+    const ra = fx.comp.on ? 1.5 + 4.5 * c : 1;
+    const autoMakeupCancel = fx.comp.on ? Math.pow(10, (0.6 * th * (1 - 1 / Math.max(1, ra))) / 20) : 1;
+    set(n.comp.threshold, th);
+    set(n.comp.ratio, ra);
+    set(n.makeup.gain, fx.comp.on ? autoMakeupCancel * (1 + 0.22 * c) : 1);
     rewire(fx, immediate);
   }
 

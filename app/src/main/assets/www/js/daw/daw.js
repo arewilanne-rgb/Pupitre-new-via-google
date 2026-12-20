@@ -38,7 +38,7 @@ import { tempoCurveSection } from './tempo-curve-ui.js';
 import { bankArtsBlock } from './bank-arts-ui.js';
 import { state, update, updateQuiet, onChange, undo, redo, canUndo, canRedo, saveToCarnet, updateSettings, recoveryStatus, recoveryCopies, restoreRecovery, save as saveState } from '../state.js';
 import { encodeWavBlob } from '../wav.js';
-import { setTrackControls, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing } from '../audio.js';
+import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing } from '../audio.js';
 import { getKey, keyShort, chordsOf, chordById, suggestChords, noteName, scaleNotes, isChordTone, mapProgression, scaleChords, chordFitsScale, FN_LABEL } from '../theory.js';
 import { inst, variantsOf, variantOf, gmOf, hitLabel, ART_INFO } from '../instruments.js';
 import { buildMidi, toBase64, parseMidi } from '../midi.js';
@@ -197,6 +197,8 @@ export function renderDaw(root, { go }) {
   let keyboardEl = null;
   let lastKeyboardChord = null;
   let keyboardOptionsOpen = false;
+  let keyboardLiveOpen = false;
+  let keyboardLivePane = 0;
   let armed = false;
   let recNotes = [];
   let recLive = [];
@@ -1263,12 +1265,18 @@ export function renderDaw(root, { go }) {
     const commit=()=>{if(!dirty||trackById(id)?.inst!==I.id)return;dirty=false;updateQuiet(pr=>{const t=pr.song.tracks.find(t=>t.id===id);if(t){t.live=JSON.parse(JSON.stringify(live));t.instCtl={inst:t.inst,v:{...values}};}});};
     const write=(key,v)=>{previous=liveValue(current(),key,targets);dirty=true;ensureAudio();
       if(key==='$gain'){if(armed&&transport.playing)beginControllerTouch(id,'expr');live.gain=v;setBusExpression(id,v);expressionLive[id]=v;}
+      else if(key==='$emotion'){if(armed&&transport.playing)beginControllerTouch(id,'emotion');live.emotion=v;setEmotionTrack(current(),true);}
+      else if(key==='$scene'){live.scene=v;setEmotionTrack(current(),true);}
+      else if(key==='$frisson'){live.frisson=!!v;setEmotionTrack(current(),true);}
+      else if(key==='$frissonBass'){live.frissonBass=!!v;setEmotionTrack(current(),true);}
+      else if(key==='$emotionBypass'){live.emotionBypass=!!v;setEmotionTrack(current(),true);}
       else if(key==='$velocity')live.velocity=v;
       else if(key==='$expression')live.expression=v;else if(key==='$profile')live.profile=v;else if(key==='$pad')live.pad=v;else if(key==='$timbre')live.timbre=v;else if(key==='$routes')live.routes=v;else if(key==='$axes')live.axes=v;else if(key==='$slots')live.slots=v;
       else{values[key]=v;setTrackControls(id,values);}
     };
     const gesture=(key,v,recordable)=>{if(!(armed&&transport.playing)||!recordable)return;
       if(key==='$gain'){recMod.push({trackId:id,param:'expr',b:songPosition(),v});return;}
+      if(key==='$emotion'){recMod.push({trackId:id,param:'emotion',b:songPosition(),v,initial:previous});return;}
       const b=songPosition(),last=recLive.findLast(p=>p.trackId===id&&p.control===key);if(!last||b-last.b>=.04||Math.abs(last.v-v)>.015)recLive.push({trackId:id,inst:I.id,control:key,b,v,initial:last?.initial??previous});
     };
     const panel=livePanel({...liveOpts,track:current,instrument:I,meta,write,gesture,commit,onArt:art=>{const x=trackById(id);if(!x)return;update(pr=>{pr.song.tracks.find(t=>t.id===id).art=art;});warmKeyboardTrack();},onRecord:()=>recBtn.click(),isRecording:()=>armed});
@@ -1353,7 +1361,7 @@ export function renderDaw(root, { go }) {
       const chord=chordAt(song(),state.project.keyId,Math.max(0,transport.playing?songPosition():cursor));
       const highlight=m=>keyClasses(view,m,chord);
       lastKeyboardChord=chord?.name||'';
-      keyboardEl=keyboardPanel({liveFactory:opts=>createKeyboardLive(t,opts),liveConfigured:t.live?.inst===t.inst&&typeof t.live.expression==='string',prefs:keyboardPrefs(state.settings.keyboard),key,trackName:t.name,full:keyboardFull,highlight,
+      keyboardEl=keyboardPanel({liveFactory:opts=>createKeyboardLive(t,opts),liveConfigured:t.live?.inst===t.inst&&(typeof t.live.expression==='string'||t.live.emotion>0),liveOpen:keyboardLiveOpen,onLiveOpen:v=>{keyboardLiveOpen=!!v;},livePane:keyboardLivePane,onLivePane:p=>{keyboardLivePane=p;},prefs:keyboardPrefs(state.settings.keyboard),key,trackName:t.name,full:keyboardFull,highlight,
         modName:sampleMeta(inst(t.inst)?.sample)?.mark?'Experimental':null,
         modValue:modLive[t.id]??(sampleMeta(inst(t.inst)?.sample)?.mark?(t.external?.mix??0):((t.modMode||'nuance')==='vibrato'?0:1)),modMode:t.modMode||'nuance',
         onMod:(v,mode)=>modWheel(v,mode),
@@ -1403,7 +1411,7 @@ export function renderDaw(root, { go }) {
     if (!tr || tr.type==='audio') return () => {};
     const playingTrack=keyboardEl?.liveTrack?.()||tr;
     vel=liveState(playingTrack).velocity??vel;
-    if(playingTrack.live?.inst===tr.inst&&!transport.playing){ensureAudio();setBusExpression(tr.id,playingTrack.live.gain??1);}
+    if(playingTrack.live?.inst===tr.inst&&!transport.playing){ensureAudio();setBusExpression(tr.id,playingTrack.live.gain??1);if(playingTrack.live.emotion>0||tr.auto?.emotion?.length)setEmotionTrack(playingTrack,true);}
     const rel = holdNote(tr.inst, m, vel, { bus: tr.id, ...(tr.art?{art:tr.art,[tr.art]:true}:{}), ...(tr.variant ? { variant: tr.variant } : {}), ...(tr.legato ? { legato: tr.legato } : {}), ...(expressive(tr) ? { expr: true } : {}), ...liveAmbOpts(song(), tr, m) });
     const start = transport.playing ? songPosition() : -1;
     const elapsed = transport.absolutePosition();
