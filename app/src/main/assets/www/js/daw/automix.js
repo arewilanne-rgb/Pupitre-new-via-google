@@ -422,9 +422,25 @@ export function applyMix(song, per, { eq = true } = {}) {
     if (p.depth !== undefined) t.stageDepth = p.depth;
     if (p.ride?.length) t.mixRide = p.ride; else delete t.mixRide;
     if (eq && p.melodyCut?.length) t.mixMelodyCut = p.melodyCut; else delete t.mixMelodyCut;
-    // égaliseur du mixage automatique : remplacé à chaque passage, tes effets restent à leur place
+    // égaliseur du mixage automatique : remplacé à chaque passage, tes effets manuels restent à leur place.
+    // 5.5.1 : fusionne avec l'EQ automatique « ip_relief » (Relief & Présence) pour éviter deux PEQ dynamiques empilés.
     const keep = (t.fx || []).filter(f => !isAutoMixFx(f));
-    if ((p.makeup || eq && (p.lowcut || p.eq?.length)) && keep.length < 32) { const prm = { ...defaultParams('peq'), lowcut:eq?p.lowcut||0:0, output:p.makeup||0 }; (eq?p.eq:[]).slice(0, 3).forEach((e, i) => { prm['f' + (i + 1)] = e.f; prm['g' + (i + 1)] = e.g; prm['q' + (i + 1)] = e.q; }); t.fx = [...keep, { id: uid('am_'), type: 'peq', on: true, params: prm }]; }
+    const needsAmEq = p.makeup || (eq && (p.lowcut || p.eq?.length));
+    if (needsAmEq && keep.length < 32) {
+      const reliefIdx = keep.findIndex(f => f && f.id === 'ip_relief' && f.type === 'peq' && f.on !== false);
+      const bands = eq ? (p.eq || []).slice(0, 3) : [];
+      const prm = { ...defaultParams('peq'), lowcut: eq ? p.lowcut || 0 : 0, output: p.makeup || 0 };
+      if (reliefIdx >= 0 && bands.length <= 1) {
+        const rp = keep[reliefIdx].params || {};
+        for (const k of ['f1', 'g1', 'q1', 'f2', 'g2', 'q2', 'f3', 'g3', 'q3']) if (rp[k] != null) prm[k] = rp[k];
+        if (bands[0]) { prm.f4 = bands[0].f; prm.g4 = bands[0].g; prm.q4 = bands[0].q; }
+        keep.splice(reliefIdx, 1);
+      } else {
+        bands.forEach((e, i) => { prm['f' + (i + 1)] = e.f; prm['g' + (i + 1)] = e.g; prm['q' + (i + 1)] = e.q; });
+        if (reliefIdx >= 0) keep.splice(reliefIdx, 1);
+      }
+      t.fx = [...keep, { id: uid('am_'), type: 'peq', on: true, params: prm }];
+    }
     else t.fx = keep;
   });
 }

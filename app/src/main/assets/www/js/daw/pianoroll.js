@@ -12,6 +12,7 @@ import { onMidi } from './midiin.js';
 import { scaleView, degreeOf, snapPitch, scaleTitle, openScaleSheet } from './scaleview.js';
 import { mappedArts } from './bank-arts.js';
 import { expressivePhrase, restoreOriginalPhrase, PHRASE_STYLES } from './phrasing.js';
+import { autoOrchestrateArticulations } from './expression-gestures.js';
 
 const LO = 0, HI = 127;
 const ROWS = HI - LO + 1;
@@ -609,6 +610,23 @@ export function openPianoRoll(trackId, clipId) {
         h('span', { class: 'art-sym mono' }, sym), h('span', {}, h('b', {}, nom), h('small', {}, aide)));
       body.append(h('div', { class: 'art-list' },
         opt(null, strings ? 'Arco (normal)' : 'Normal', strings ? 'Archet tiré, son tenu' : 'Le son habituel de l\'instrument', '—')));
+      // 5.6 : orchestration intelligente des articulations (lyrique, intime, épique) sur les notes visées
+      const applyAutoArt = (styleId, label) => {
+        const arr = targets();
+        const res = autoOrchestrateArticulations(arr, { instId: track()?.inst, availableArts: arts, beatsPerBar: BEATS_PER_BAR, style: styleId });
+        arr.forEach((n, idx) => { if (res.notes[idx]?.art) n.art = res.notes[idx].art; else delete n.art; });
+        const summary = Object.entries(res.counts).map(([k, v]) => `${v} ${(ART_INFO[k]?.nom || k).toLowerCase()}`).join(', ');
+        toast(`Articulations ${label}${summary ? ' : ' + summary : ' appliquées'}`);
+        commit();
+        close();
+      };
+      body.append(
+        h('p', { class: 'sheet-label' }, 'Orchestration automatique des articulations'),
+        h('div', { class: 'row-gap wrap' },
+          h('button', { class: 'chip', onclick: () => { haptic('select'); applyAutoArt('lyrique', 'lyriques'); } }, '⌒ Lyrique'),
+          h('button', { class: 'chip', onclick: () => { haptic('select'); applyAutoArt('intime', 'intimes'); } }, '○ Intime'),
+          h('button', { class: 'chip', onclick: () => { haptic('select'); applyAutoArt('epique', 'épiques'); } }, '⚡ Épique'),
+          h('button', { class: 'chip', onclick: () => { haptic('tap'); setArt(null); close(); } }, 'Réinitialiser')));
       // rangés par catégorie : longueur, attaque, ornements, couleur du son, glissés
       ART_CATS.forEach(c => {
         const list = arts.filter(a => ART_INFO[a] && ART_INFO[a].cat === c.id);

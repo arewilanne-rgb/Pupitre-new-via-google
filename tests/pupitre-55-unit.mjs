@@ -37,6 +37,12 @@ const { trackAnalysisEvents, findAttackMasking, proposeMix, isAutoMixFx } = awai
 const { verifyFullMaster } = await import(root + 'daw/automaster.js');
 const { resolveChord, chordVoicings, voiceLeadingCost, HARMONIC_COLORS, applyHarmonicColor } = await import(root + 'daw/harmony.js');
 const {
+  EXPRESSION_GESTURES, supportsLinkedMod, gestureTargetRange, applyGestureToCurve,
+  simplifyFreehandPoints, mergeFreehandStroke, autoOrchestrateArticulations,
+} = await import(root + 'daw/expression-gestures.js');
+const { ART_INFO, artsOf } = await import(root + 'instruments.js');
+const { EXPR_ARTS, AUTO_PARAMS } = await import(root + 'daw/song.js');
+const {
   THEMATIC_FORMS, thematicDevelopmentPlan, counterMelodyPlan,
   EVOLVING_SECTIONS, evolvingOrchestrationPlan, harmonicColorPlan, expressivePhrasePlan
 } = await import(root + 'daw/composition.js');
@@ -512,4 +518,241 @@ test('5.5 One-click cutoff repair & diagnostics summary: fixShortenedNotes clear
   assert.equal(sum.reports.length, 1);
   clearNoteHistory();
 });
+
+test('5.6 Orchestral expression gestures: cresc, swell, sfz, arch, breathe & smooth preserve outside points', () => {
+  assert.equal(EXPRESSION_GESTURES.length, 8);
+  const track = {
+    id: 't_vln', inst: 'vln1',
+    clips: [{
+      id: 'c1', start: 4, len: 8, name: 'Thème',
+      notes: [
+        { t: 0, d: 1, m: 64, v: 0.7 },
+        { t: 1, d: 1, m: 67, v: 0.75 },
+        { t: 2, d: 2, m: 74, v: 0.85 },
+        { t: 5, d: 1, m: 69, v: 0.72 },
+        { t: 6, d: 2, m: 72, v: 0.78 },
+      ],
+    }],
+  };
+  assert.equal(supportsLinkedMod(track), true);
+  assert.equal(supportsLinkedMod({ inst: 'piano' }), false);
+
+  const range = gestureTargetRange({ bars: 16, loop: { on: false } }, track, { selClipId: 'c1' });
+  assert.deepEqual({ from: range.from, to: range.to }, { from: 4, to: 12 });
+
+  const outside = [{ b: 0, v: 0.6 }, { b: 14, v: 0.5 }];
+  const cresc = applyGestureToCurve(outside, 'cresc', { from: 4, to: 12, param: 'expr', meta: AUTO_PARAMS.expr, track });
+  assert.equal(cresc[0].b, 0);
+  assert.equal(cresc[cresc.length - 1].b, 14);
+  const inCresc = cresc.filter(p => p.b >= 4 && p.b <= 12);
+  assert.ok(inCresc[inCresc.length - 1].v > inCresc[0].v + 0.4, 'Crescendo should rise substantially');
+
+  const swell = applyGestureToCurve([], 'swell', { from: 0, to: 8, param: 'expr', meta: AUTO_PARAMS.expr, track });
+  const mid = swell.reduce((a, b) => (b.v > a.v ? b : a));
+  assert.ok(mid.b > 2 && mid.b < 6.5 && mid.v > swell[0].v + 0.3 && mid.v > swell[swell.length - 1].v + 0.3);
+
+  const sfz = applyGestureToCurve([], 'sfz', { from: 0, to: 4, param: 'expr', meta: AUTO_PARAMS.expr, track });
+  assert.ok(sfz[0].v > 0.9 && sfz[1].v < 0.5 && sfz[sfz.length - 1].v > 0.85);
+
+  const arch = applyGestureToCurve([], 'arch', { from: 4, to: 12, param: 'expr', meta: AUTO_PARAMS.expr, track });
+  assert.ok(arch.length >= 5, 'Phrase arch should generate sculpted points over track phrases');
+
+  const breathed = applyGestureToCurve([{ b: 4, v: 0.8 }, { b: 12, v: 0.8 }], 'breathe', { from: 4, to: 12, param: 'expr', meta: AUTO_PARAMS.expr, track });
+  assert.ok(breathed.some(p => p.v < 0.72), 'Breath gesture should carve subtle dips before phrase / leap');
+});
+
+test('5.6 Freehand curve sculpting simplifies noisy strokes and merges cleanly', () => {
+  const raw = [];
+  for (let i = 0; i <= 64; i++) {
+    const b = 2 + (i / 64) * 4;
+    const v = 0.3 + 0.55 * Math.sin((i / 64) * Math.PI) + ((i % 2) ? 0.004 : -0.004);
+    raw.push({ b, v });
+  }
+  const simple = simplifyFreehandPoints(raw, { min: 0, max: 1, step: 0.125 });
+  assert.ok(simple.length >= 4 && simple.length < raw.length / 2, `Expected compact simplified curve, got ${simple.length} pts`);
+  const merged = mergeFreehandStroke([{ b: 0, v: 0.5 }, { b: 3, v: 0.9 }, { b: 8, v: 0.4 }], raw, { min: 0, max: 1, step: 0.125 });
+  assert.equal(merged[0].b, 0);
+  assert.equal(merged[merged.length - 1].b, 8);
+  assert.ok(merged.every(p => p.v >= 0 && p.v <= 1));
+});
+
+test('5.6 Advanced orchestral articulations & auto-orchestration cover ten, portato, flaut, cuivre', () => {
+  for (const a of ['ten', 'portato', 'flaut', 'cuivre']) {
+    assert.ok(ART_INFO[a], `Missing ART_INFO.${a}`);
+    assert.ok(EXPR_ARTS.includes(a), `Missing ${a} in EXPR_ARTS`);
+  }
+  const vlnArts = artsOf('vln1');
+  assert.ok(vlnArts.includes('ten') && vlnArts.includes('portato') && vlnArts.includes('flaut'));
+  const hornArts = artsOf('cor');
+  assert.ok(hornArts.includes('cuivre') && hornArts.includes('ten'));
+
+  const notes = [
+    { t: 0, d: 3.5, m: 69, v: 0.8 },
+    { t: 4, d: 0.5, m: 71, v: 0.76 },
+    { t: 4.5, d: 0.5, m: 72, v: 0.78 },
+    { t: 5.5, d: 0.25, m: 74, v: 0.75 },
+    { t: 6, d: 1.5, m: 76, v: 0.86 },
+  ];
+  const lyr = autoOrchestrateArticulations(notes, { instId: 'vln1', availableArts: vlnArts, style: 'lyrique' });
+  assert.equal(lyr.notes[0].art, 'swell');
+  assert.equal(lyr.notes[1].art, 'leg');
+  assert.equal(lyr.notes[3].art, 'spic');
+  assert.equal(lyr.notes[4].art, 'vib');
+
+  const epBrass = autoOrchestrateArticulations([{ t: 0, d: 2.5, m: 60, v: 0.9 }], { instId: 'cor', availableArts: hornArts, style: 'epique' });
+  assert.equal(epBrass.notes[0].art, 'cuivre');
+});
+
+test('5.5.1 Diagnostic fixes: liveHeld voice protection, noteOff >= scheduledStart clamp, AutoMix PEQ dedup, idle track DSP bypass', async () => {
+  const { victimScore } = await import(root + 'musical-phrasing.js');
+  const { recordNoteEnd, clearNoteHistory } = await import(root + 'note-lifecycle.js');
+  const { applyMix } = await import(root + 'daw/automix.js');
+  const { isTrackDspIdle } = await import(root + 'daw/engine.js');
+
+  // 1) liveHeld voice must outscore score voices so live tablet keys are never stolen by backing tracks
+  const scoreVoice = { scheduledStart: 1.0, noteOff: 3.0, end: 4.0, midi: 60, vel: 0.8 };
+  const liveVoice = { scheduledStart: 1.0, noteOff: 3.0, end: 4.0, midi: 60, vel: 0.8, liveHeld: true };
+  assert.ok(victimScore(liveVoice, 1.5) > victimScore(scoreVoice, 1.5) + 1.5);
+
+  // 2) recordNoteEnd never emits noteOff < scheduledStart
+  clearNoteHistory();
+  const entry = recordNoteEnd({ busId: 't1', instId: 'vc', midi: 48, scheduledStart: 94.73, noteOff: 94.72, end: 95.1 }, 'release', { at: 94.72 });
+  assert.ok(entry && entry.noteOff >= entry.scheduledStart, `Expected noteOff >= scheduledStart, got ${entry?.noteOff} < ${entry?.scheduledStart}`);
+
+  // 3) AutoMix folds automatic ip_relief PEQ into a single am_ PEQ instead of stacking ["peq", "peq"]
+  const song = {
+    tracks: [
+      {
+        id: 't_vln', name: 'Violon', inst: 'vln1', vol: 0.8, pan: 0, clips: [{ id: 'c1', start: 0, len: 4, notes: [{ t: 0, d: 2, m: 69, v: 0.8 }] }],
+        fx: [{ id: 'ip_relief', type: 'peq', on: true, params: { f1: 220, g1: 1.5, q1: 0.9, f2: 480, g2: -1.2, q2: 1.4, f3: 3500, g3: 2.2, q3: 1.1 } }],
+      },
+      {
+        id: 't_empty', name: 'Piano (copie)', inst: 'piano', vol: 0.8, pan: 0, clips: [],
+        fx: [{ id: 'f1', type: 'spaceverb', on: true, params: {} }],
+      },
+      {
+        id: 't_mute', name: 'Muted', inst: 'vc', vol: 0.8, pan: 0, mute: true,
+        clips: [{ id: 'c2', start: 0, len: 4, notes: [{ t: 0, d: 2, m: 48, v: 0.8 }] }],
+      },
+    ],
+  };
+  applyMix(song, { t_vln: { vol: 0.75, pan: -0.2, rev: 0.16, makeup: 1.5, lowcut: 90, eq: [{ f: 500, g: -3, q: 1.1 }] } });
+  const peqs = song.tracks[0].fx.filter(f => f.type === 'peq');
+  assert.equal(peqs.length, 1, `Expected 1 merged PEQ instead of duplicate PEQs, got ${peqs.length}`);
+  assert.equal(peqs[0].params.f1, 220);
+  assert.equal(peqs[0].params.f4, 500);
+  assert.equal(peqs[0].params.output, 1.5);
+
+  // 4) Idle/empty non-selected tracks and muted tracks are flagged DSP-idle; selected empty track stays active
+  assert.equal(isTrackDspIdle(song, song.tracks[0], 't_vln'), false);
+  assert.equal(isTrackDspIdle(song, song.tracks[1], 't_vln'), true);
+  assert.equal(isTrackDspIdle(song, song.tracks[1], 't_empty'), false);
+  assert.equal(isTrackDspIdle(song, song.tracks[2], 't_vln'), true);
+});
+
+test('5.5.1 Tablet Live Play console: 3-zone deck layout, layout switch, settings drawer, and fader/MIDI interaction', async () => {
+  class StubEl extends EventTarget {
+    constructor(tag) {
+      super();
+      this.tag = tag;
+      this.children = [];
+      this.style = {};
+      this.dataset = {};
+      this.hidden = false;
+      this.attrs = {};
+      this._classes = new Set();
+      this.classList = {
+        add: (...c) => c.forEach(x => this._classes.add(x)),
+        remove: (...c) => c.forEach(x => this._classes.delete(x)),
+        toggle: (x, force) => (force === undefined ? (this._classes.has(x) ? this._classes.delete(x) : this._classes.add(x)) : (force ? this._classes.add(x) : this._classes.delete(x))),
+        contains: x => this._classes.has(x),
+      };
+    }
+    get className() { return [...this._classes].join(' '); }
+    set className(v) { this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean)); }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+      this[k] = (k === 'checked' || k === 'hidden') ? true : v;
+      if (k === 'class') this.className = v;
+      if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v);
+    }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    append(...c) { for (const x of c) if (x) this.children.push(x); }
+    prepend(...c) { for (const x of c.reverse()) if (x) this.children.unshift(x); }
+    replaceChildren(...c) { this.children = c.filter(Boolean); }
+    querySelector(sel) {
+      const m = sel.match(/\[aria-label="(.+)"\]/);
+      if (m) return this.walk().find(n => n['aria-label'] === m[1]) || null;
+      return null;
+    }
+    walk() { return [this, ...this.children.flatMap(n => (typeof n.walk === 'function' ? n.walk() : []))]; }
+  }
+  const prevDoc = global.document;
+  const prevNode = global.Node;
+  const prevCaf = global.cancelAnimationFrame;
+  global.Node = StubEl;
+  global.cancelAnimationFrame = () => {};
+  global.document = {
+    createElement: tag => new StubEl(tag),
+    createTextNode: text => Object.assign(new StubEl('#text'), { textContent: String(text) }),
+    addEventListener: () => {},
+  };
+  try {
+    const { livePanel } = await import(root + 'daw/live-ui.js');
+    const { inst } = await import(root + 'instruments.js');
+    const t = { id: 'tr1', inst: 'vln1', art: 'leg', live: { inst: 'vln1' } };
+    const moves = [];
+    let layoutCalls = 0;
+    const panel = livePanel({
+      track: () => t,
+      instrument: inst(t.inst),
+      meta: null,
+      write: (k, v) => { t.live[k.slice(1)] = v; },
+      gesture: (...m) => moves.push(m),
+      commit: () => {},
+      onArt: a => { t.art = a; },
+      onRecord: () => {},
+      layout: 'deck',
+      onLayout: () => { layoutCalls++; },
+    });
+    const all = panel.walk();
+    assert.equal(panel.getAttribute('data-layout'), 'deck');
+    assert.ok(all.some(n => n.classList?.contains('live-zone-xy')));
+    assert.ok(all.some(n => n.classList?.contains('live-zone-faders')));
+    assert.ok(all.some(n => n.classList?.contains('live-zone-stage')));
+    // Settings drawer hidden by default so playing deck stays uncluttered
+    const drawer = all.find(n => n.classList?.contains('live-settings'));
+    assert.equal(drawer.hidden, true);
+    const settingsBtn = all.find(n => n['aria-label'] === 'Réglages du jeu live');
+    settingsBtn.dispatchEvent(new Event('click'));
+    assert.equal(drawer.hidden, false);
+    // Expression range input still wired & synced
+    const exprInput = all.find(n => n['aria-label'] === 'Live · Expression');
+    assert.ok(exprInput);
+    exprInput.value = '0.72';
+    exprInput.dispatchEvent(new Event('input'));
+    assert.equal(t.live.gain, 0.72);
+    assert.equal(moves.at(-1)[1], 0.72);
+    // Layout toggle works
+    const layoutBtn = all.find(n => n['aria-label'] === 'Changer la disposition du jeu live');
+    layoutBtn.dispatchEvent(new Event('click'));
+    assert.equal(layoutCalls, 1);
+    panel.setLayout('side');
+    assert.equal(panel.getAttribute('data-layout'), 'side');
+    // MIDI CC11 routes cleanly to expression (soft pickup prevents jump until crossing 0.72)
+    assert.equal(panel.midi({ type: 'cc', cc: 11, val: 0.64 }), true);
+    assert.equal(t.live.gain, 0.72);
+    assert.equal(panel.midi({ type: 'cc', cc: 11, val: 0.74 }), true);
+    assert.equal(t.live.gain, 0.74);
+    assert.equal(panel.midi({ type: 'cc', cc: 11, val: 0.64 }), true);
+    assert.equal(t.live.gain, 0.64);
+    panel.destroy();
+  } finally {
+    global.document = prevDoc;
+    global.Node = prevNode;
+    global.cancelAnimationFrame = prevCaf;
+  }
+});
+
+
 

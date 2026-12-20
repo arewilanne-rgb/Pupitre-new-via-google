@@ -41,17 +41,20 @@ export function recordNoteEnd(v,cause='natural_end',detail={}){
  if(!v||v._endLogged)return null;
  v._endLogged=true;
  const safeCause=NOTE_END_CAUSES.includes(cause)?cause:'natural_end';
- const entry={
-  noteId:nextNoteId(v),
-  noteGroup:groupIdOf(v),
-  track:v.busId||null,
-  bank:v.bankId||v.instId||null,
-  region:v.regionId||null,
-  midi:Number.isFinite(v.midi)?v.midi:null,
-  playMode:v.legMode||(v.liveHeld?'live':'score'),
-  scheduledStart:Number.isFinite(v.scheduledStart)?v.scheduledStart:null,
-  actualStart:Number.isFinite(v.startedAt)?v.startedAt:(Number.isFinite(v.scheduledStart)?v.scheduledStart:null),
-  noteOff:Number.isFinite(v.noteOff)?v.noteOff:(Number.isFinite(v.releasedAt)?v.releasedAt:null),
+  const schedStart=Number.isFinite(v.scheduledStart)?v.scheduledStart:null;
+  const rawOff=Number.isFinite(v.noteOff)?v.noteOff:(Number.isFinite(v.releasedAt)?v.releasedAt:null);
+  const safeOff=rawOff!=null&&schedStart!=null?Math.max(schedStart,rawOff):rawOff;
+  const entry={
+   noteId:nextNoteId(v),
+   noteGroup:groupIdOf(v),
+   track:v.busId||null,
+   bank:v.bankId||v.instId||null,
+   region:v.regionId||null,
+   midi:Number.isFinite(v.midi)?v.midi:null,
+   playMode:v.legMode||(v.liveHeld?'live':'score'),
+   scheduledStart:schedStart,
+   actualStart:Number.isFinite(v.startedAt)?v.startedAt:schedStart,
+   noteOff:safeOff,
   pedal:!!detail.pedal,
   availableDuration:Number.isFinite(detail.availableDuration)?detail.availableDuration:(Number.isFinite(v.end)&&Number.isFinite(v.scheduledStart)?Math.max(0,v.end-v.scheduledStart):null),
   loopMode:detail.loopMode??v.loopMode??null,

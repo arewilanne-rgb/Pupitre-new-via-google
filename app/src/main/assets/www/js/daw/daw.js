@@ -49,9 +49,10 @@ import {
   songFromProject, emptySong, newTrack, newClip, songLength, songEvents, findClip, BEATS_PER_BAR, uid, COLORS, r6,
   AUTO_PARAMS, autoPoints, autoValue, autoEvents, songFromMidi, chordAt, syncMeter, meterOf, METERS, currentMeter, meterGrid, clipLayers,
  expressive } from './song.js';
+import { EXPRESSION_GESTURES, supportsLinkedMod, gestureTargetRange, applyGestureToCurve, mergeFreehandStroke } from './expression-gestures.js';
 import { tempoPoints, timeMap, tempoAt, hasTempoChanges } from './tempo.js';
 import { openScoreView, musicXmlOf } from './scoreview.js';
-import { playSong, stopSong, songPosition, songPositionAhead, heardPosition, refreshScore, syncBuses, mergeRecorded, songTimeMap, setRecordReach, liveAmbOpts, setPreparedCheck, preparedState } from './engine.js';
+import { playSong, stopSong, songPosition, songPositionAhead, heardPosition, refreshScore, syncBuses, setActiveTrackId, mergeRecorded, songTimeMap, setRecordReach, liveAmbOpts, setPreparedCheck, preparedState } from './engine.js';
 import { generateFromChords, STYLES } from './generate.js';
 import { openRhythmSheet } from './rhythmui.js';
 import { isPitched } from './rhythm.js';
@@ -207,6 +208,9 @@ export function renderDaw(root, { go }) {
   let composerClose = null;
   let lastTap = { t: 0, x: 0, lane: null };
   const autoOpen = {}; // piste → paramètre d'automation affiché
+  let autoDrawMode = false; // dessin libre au doigt sur les lanes d'automation
+  let autoLinkMod = true;   // coupler Mod (CC1) lors d'un geste sur Expr (CC11) pour les pupitres tenus
+  let autoBarActive = false; // barre rapide de gestes d'expression ouverte
   let multi = null; // sélection de plusieurs pistes (Set d'identifiants) ou null
   let selSection = null; // section choisie dans la piste des sections
   let barSel = null;     // mesures choisies sur la règle : { from, to } (to exclue), toutes pistes
@@ -569,7 +573,7 @@ export function renderDaw(root, { go }) {
     const sv = scaleView();
     return JSON.stringify([ppb(), songLength(s), s.bars, meterOf(s).id, s.loop, s.tempo || null, state.project.bpm, s.sections || null, s.chords,
       state.project.keyId, sv.id, sv.root, state.settings.guided !== false, state.settings.notation || '', selSection, multi ? [...multi] : null,
-      autoSel ? [autoSel.trackId, autoSel.param, [...autoSel.bs]] : null,
+      autoSel ? [autoSel.trackId, autoSel.param, [...autoSel.bs]] : null, autoDrawMode,
       s.tracks.map(t => [t.id, t.name, t.inst, t.variant || '', t.color, t.type || '', presetLabel(t) || '', autoOpen[t.id] || '',
         autoOpen[t.id] ? JSON.stringify(t.auto || null) : Object.keys(AUTO_PARAMS).some(k => autoPoints(t, k).length)])]);
   }
@@ -676,7 +680,7 @@ export function renderDaw(root, { go }) {
         h('div', { class: 'th-btns' },
           h('button', { class: 'th-b th-m' + (t.mute ? ' on' : ''), 'aria-label': 'Couper ' + t.name, 'aria-pressed': t.mute ? 'true' : 'false', onclick: () => { haptic('tap'); quick(pr => { const x = pr.song.tracks.find(y => y.id === t.id); x.mute = !x.mute; }); } }, 'M'),
           h('button', { class: 'th-b th-s' + (t.solo ? ' on solo' : ''), 'aria-label': 'Solo ' + t.name, 'aria-pressed': t.solo ? 'true' : 'false', onclick: () => { haptic('tap'); quick(pr => { const x = pr.song.tracks.find(y => y.id === t.id); x.solo = !x.solo; }); } }, 'S'),
-          h('button', { class: 'th-b auto-b' + (autoOpen[t.id] ? ' on' : '') + (Object.keys(AUTO_PARAMS).some(k => autoPoints(t, k).length) ? ' has' : ''), 'aria-label': 'Automation de ' + t.name, 'aria-pressed': autoOpen[t.id] ? 'true' : 'false', onclick: () => { haptic('tap'); autoOpen[t.id] = autoOpen[t.id] ? null : (Object.keys(AUTO_PARAMS).find(k => autoPoints(t, k).length) || 'vol'); render(); } }, 'A'),
+          h('button', { class: 'th-b auto-b' + (autoOpen[t.id] ? ' on' : '') + (Object.keys(AUTO_PARAMS).some(k => autoPoints(t, k).length) ? ' has' : ''), 'aria-label': 'Automation de ' + t.name, 'aria-pressed': autoOpen[t.id] ? 'true' : 'false', onclick: () => { haptic('tap'); if (autoOpen[t.id]) { autoOpen[t.id] = null; if (selTrack === t.id) autoBarActive = false; } else { autoOpen[t.id] = Object.keys(AUTO_PARAMS).find(k => autoPoints(t, k).length) || (expressive(t) ? 'expr' : 'vol'); selTrack = t.id; autoBarActive = true; } render(); } }, 'A'),
           h('button', { class: 'th-b', 'aria-label': 'Réglages de ' + t.name, onclick: () => openTrackSheet(t.id) }, '⋯')));
       hdrRefs.set(t.id, { hdr, lane });
       frag.append(h('div', { class: 'daw-row track-row' }, hdr, lane));
@@ -996,8 +1000,60 @@ export function renderDaw(root, { go }) {
       h('button', { class: 'btn small', 'aria-label': 'Plus tard d\'un quart de temps', onclick: () => nudgeB(0.25) }, '▶'),
       n > 1 ? h('button', { class: 'btn small', title: 'Met tous les points choisis à la valeur du premier', onclick: () => edit(sel => sel.forEach(p => { p.v = sel[0].v; })) }, 'Aligner') : null,
       h('button', { class: 'btn small', onclick: () => { autoSel = { trackId: t.id, param, bs: new Set(pts.map(p => p.b)) }; render(); } }, 'Tout choisir'),
+      h('button', { class: 'btn small', title: 'Gestes rapides d\'expression pour cette piste', onclick: () => { autoSel = null; selTrack = t.id; autoBarActive = true; render(); } }, 'Gestes'),
       h('button', { class: 'icon-btn small', 'aria-label': 'Supprimer les points choisis', onclick: () => { const bs = autoSel.bs; update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); x.auto[param] = x.auto[param].filter(p => !bs.has(p.b)); }); autoSel = null; haptic('tap'); render(); } }, svg(ICONS.trash)),
       h('button', { class: 'btn small ghost', onclick: () => { autoSel = null; render(); } }, 'Terminé'));
+    return true;
+  }
+
+  // ---------- Gestes rapides d'expression orchestrale sur la timeline (5.6) ----------
+  function autoGestureTools(tools) {
+    const t = trackById(selTrack) || song().tracks.find(x => autoOpen[x.id]);
+    if (!t || !autoOpen[t.id]) { autoBarActive = false; return false; }
+    const param = autoOpen[t.id], meta = AUTO_PARAMS[param];
+    if (!meta) return false;
+    const s = song();
+    const selForTrack = selClip && findClip(s, selClip)?.track.id === t.id ? selClip : null;
+    const range = gestureTargetRange(s, t, { selClipId: selForTrack, barSel, cursor });
+    const canLinkMod = param === 'expr' && supportsLinkedMod(t);
+    const applyGesture = g => {
+      haptic('select');
+      update(pr => {
+        const x = pr.song.tracks.find(y => y.id === t.id);
+        if (!x) return;
+        x.auto = x.auto || {};
+        x.auto[param] = applyGestureToCurve(x.auto[param] || [], g.id, {
+          from: range.from, to: range.to, param, meta, track: x,
+        });
+        if (canLinkMod && autoLinkMod && g.id !== 'smooth') {
+          x.auto.mod = applyGestureToCurve(x.auto.mod || [], g.id, {
+            from: range.from, to: range.to, param: 'mod', meta: AUTO_PARAMS.mod, track: x, intensity: 0.85,
+          });
+        }
+      });
+      toast(`${g.name} appliqué · ${meta.nom}${canLinkMod && autoLinkMod && g.id !== 'smooth' ? ' + Mod' : ''} (${range.label})`);
+    };
+    tools.append(
+      h('span', { class: 'tool-title' }, h('b', {}, meta.nom), ` · ${range.label}`),
+      h('button', {
+        class: 'btn small' + (autoDrawMode ? ' primary' : ''),
+        'aria-pressed': String(autoDrawMode),
+        title: 'Glisser le doigt sur la courbe pour sculpter l\'expression librement',
+        onclick: () => { haptic('select'); autoDrawMode = !autoDrawMode; toast(autoDrawMode ? 'Dessin libre activé : glisse sur la piste d\'automation' : 'Mode points rétabli'); render(); },
+      }, autoDrawMode ? '✎ Libre actif' : '✎ Libre'),
+      canLinkMod ? h('button', {
+        class: 'btn small' + (autoLinkMod ? ' on' : ''),
+        'aria-pressed': String(autoLinkMod),
+        title: 'Sculpte aussi la modulation (timbre CC1) en même temps que l\'expression (CC11)',
+        onclick: () => { haptic('tap'); autoLinkMod = !autoLinkMod; drawBottom(); },
+      }, '+ Mod') : null,
+      ...EXPRESSION_GESTURES.map(g => h('button', {
+        class: 'btn small auto-gest-btn',
+        title: g.help,
+        onclick: () => applyGesture(g),
+      }, h('span', { class: 'auto-gest-sym mono' }, g.sym), ' ', g.name)),
+      h('button', { class: 'btn small ghost', onclick: () => { autoBarActive = false; drawBottom(); } }, selForTrack ? '← Clip' : 'Fermer'),
+    );
     return true;
   }
 
@@ -1200,7 +1256,7 @@ export function renderDaw(root, { go }) {
       preloadKeyboard(tr.inst, tr.variant, prefs, {bus:tr.id,...(tr.art?{art:tr.art,[tr.art]:true}:{})}).then(info=>{if(info?.state==='incomplete'&&keyboardWarmSignature===sig)keyboardWarmSignature='';}).catch(()=>{if(keyboardWarmSignature===sig)keyboardWarmSignature='';});
     }
   }
-  function createKeyboardLive(original){
+  function createKeyboardLive(original, liveOpts = {}){
     const id=original.id,I=inst(original.inst),meta=sampleMeta(I?.sample),targets=liveTargets(I,meta);
     let live=JSON.parse(JSON.stringify(liveState(original))),values={...(original.instCtl?.inst===original.inst?original.instCtl.v:{})},dirty=false,previous=0;
     const current=()=>({...trackById(id),live,instCtl:{inst:I.id,v:values}});
@@ -1215,10 +1271,11 @@ export function renderDaw(root, { go }) {
       if(key==='$gain'){recMod.push({trackId:id,param:'expr',b:songPosition(),v});return;}
       const b=songPosition(),last=recLive.findLast(p=>p.trackId===id&&p.control===key);if(!last||b-last.b>=.04||Math.abs(last.v-v)>.015)recLive.push({trackId:id,inst:I.id,control:key,b,v,initial:last?.initial??previous});
     };
-    const panel=livePanel({track:current,instrument:I,meta,write,gesture,commit,onArt:art=>{const x=trackById(id);if(!x)return;update(pr=>{pr.song.tracks.find(t=>t.id===id).art=art;});warmKeyboardTrack();},onRecord:()=>recBtn.click(),isRecording:()=>armed});
+    const panel=livePanel({...liveOpts,track:current,instrument:I,meta,write,gesture,commit,onArt:art=>{const x=trackById(id);if(!x)return;update(pr=>{pr.song.tracks.find(t=>t.id===id).art=art;});warmKeyboardTrack();},onRecord:()=>recBtn.click(),isRecording:()=>armed});
     const destroy=panel.destroy;panel.destroy=()=>{commit();destroy();};panel.currentTrack=current;return panel;
   }
   function drawBottom() {
+    setActiveTrackId(selTrack);
     syncKeyboardOutput();
     if (mixerEl) { mixerEl.destroy(); mixerEl = null; }
     // le clavier n'est reconstruit que si la piste, la tonalité, la gamme ou le plein écran changent
@@ -1245,6 +1302,7 @@ export function renderDaw(root, { go }) {
     else if (barSel) barTools(tools);
     else if (clipMulti && clipMultiTools(tools)) { /* plusieurs clips */ }
     else if (secSel) sectionTools(tools, secSel);
+    else if (autoBarActive && autoGestureTools(tools)) { /* gestes rapides d'expression */ }
     else if (sel) {
       const { clip } = sel;
       const L = clipLayers(sel.track.clips).get(clip.id) || { row: 0, rows: 1 };
@@ -1252,6 +1310,7 @@ export function renderDaw(root, { go }) {
       tools.append(
         h('span', { class: 'tool-title' }, h('b', {}, clip.name || 'Clip'), clip.audio?` · ${clip.audio.duration.toFixed(1)} s`:` · ${fmtLen(clip.len)} · ${clip.notes.length} notes`, L.rows > 1 ? ` · couche ${L.row + 1}/${L.rows}` : ''),
         h('button', { class: 'btn small primary', onclick: () => editClip(sel.track.id, clip.id) }, svg(ICONS.edit), 'Éditer'),
+        !clip.audio ? h('button', { class: 'btn small', title: 'Sculpter crescendo, soufflet, phrasé et respirations sur ce clip', onclick: () => { haptic('select'); selTrack = sel.track.id; if (!autoOpen[sel.track.id]) autoOpen[sel.track.id] = expressive(sel.track) ? 'expr' : 'vol'; autoBarActive = true; render(); } }, '∿ Nuances') : null,
         h('button', { class: 'btn small', onclick: duplicateClip }, 'Dupliquer'),
         !clip.audio && clip.notes.length && isPitched(sel.track.inst) ? h('button', { class: 'btn small', title: 'Copie ces notes sur un autre instrument, à l\'unisson ou à l\'octave', onclick: () => openDoubleSheet(sel.track.id, clip.id) }, 'Doubler sur…') : null,
         !clip.audio ? h('button', { class: 'btn small', title: 'Ajoute un clip vide par-dessus, aux mêmes mesures, pour écrire une autre partie sur la même piste', onclick: () => layerClip(false) }, svg(ICONS.plus), 'Superposer') : null,
@@ -1294,7 +1353,7 @@ export function renderDaw(root, { go }) {
       const chord=chordAt(song(),state.project.keyId,Math.max(0,transport.playing?songPosition():cursor));
       const highlight=m=>keyClasses(view,m,chord);
       lastKeyboardChord=chord?.name||'';
-      keyboardEl=keyboardPanel({liveFactory:()=>createKeyboardLive(t),liveConfigured:t.live?.inst===t.inst&&typeof t.live.expression==='string',prefs:keyboardPrefs(state.settings.keyboard),key,trackName:t.name,full:keyboardFull,highlight,
+      keyboardEl=keyboardPanel({liveFactory:opts=>createKeyboardLive(t,opts),liveConfigured:t.live?.inst===t.inst&&typeof t.live.expression==='string',prefs:keyboardPrefs(state.settings.keyboard),key,trackName:t.name,full:keyboardFull,highlight,
         modName:sampleMeta(inst(t.inst)?.sample)?.mark?'Experimental':null,
         modValue:modLive[t.id]??(sampleMeta(inst(t.inst)?.sample)?.mark?(t.external?.mix??0):((t.modMode||'nuance')==='vibrato'?0:1)),modMode:t.modMode||'nuance',
         onMod:(v,mode)=>modWheel(v,mode),
@@ -1325,7 +1384,7 @@ export function renderDaw(root, { go }) {
         onPlay:()=>togglePlay(),onRecord:()=>recBtn.click(),onFull:value=>{keyboardFull=value;render();},onClose:()=>openPanel(null),
         onPanic:()=>{held.forEach(r=>r());held.clear();deferred.clear();sustain.clear();silence(.05);},
         availableHeight:()=>keyboardFull?wrap.clientHeight:wrap.clientHeight-top.offsetHeight-
-          [...bottom.children].filter(el=>el!==keyboardEl).reduce((sum,el)=>sum+el.getBoundingClientRect().height,0)-80,
+          [...bottom.children].filter(el=>el!==keyboardEl).reduce((sum,el)=>sum+el.getBoundingClientRect().height,0)-36,
       });
       keyboardEl._sig = kbSig;
       bottom.append(keyboardEl);
@@ -1407,23 +1466,28 @@ export function renderDaw(root, { go }) {
   });
 
   // ---------- Automation ----------
+  const AUTO_SHORT = { vol: 'Vol', expr: 'Expr', emotion: 'Émo', pan: 'Pan', pressure: 'Press', mod: 'Mod', sustain: 'Péd', pitch: 'Pitch' };
   function autoRow(t, W) {
     const param = autoOpen[t.id];
     const meta = AUTO_PARAMS[param];
     const pts = autoPoints(t, param);
-    const lane = h('div', { class: 'lane auto-lane', style: { width: W + 'px', height: AUTO_H + 'px', '--tc': t.color } });
+    const lane = h('div', { class: 'lane auto-lane' + (autoDrawMode ? ' draw-mode' : ''), style: { width: W + 'px', height: AUTO_H + 'px', '--tc': t.color } });
     const H = AUTO_H - 8;
     const yOf = v => 4 + (1 - (v - meta.min) / (meta.max - meta.min)) * H;
     const vOf = y => Math.max(meta.min, Math.min(meta.max, meta.min + (1 - (y - 4) / H) * (meta.max - meta.min)));
     const selSet = () => (autoSel && autoSel.trackId === t.id && autoSel.param === param ? autoSel.bs : null);
-    const draw = (list, chosen = selSet(), band = null) => {
-      const base = param === 'vol' ? t.vol : param === 'pan' ? (t.pan || 0) : 1;
+    const draw = (list, chosen = selSet(), band = null, stroke = null) => {
+      const base = param === 'vol' ? t.vol : param === 'pan' ? (t.pan || 0) : (meta.def ?? 1);
       const path = list.length
         ? [`M0 ${yOf(list[0].v).toFixed(1)}`, ...list.map(p => `L${(p.b * ppb()).toFixed(1)} ${yOf(p.v).toFixed(1)}`), `L${W} ${yOf(list[list.length - 1].v).toFixed(1)}`].join(' ')
         : `M0 ${yOf(base).toFixed(1)} L${W} ${yOf(base).toFixed(1)}`;
+      const area = list.length ? `${path} L${W} ${AUTO_H} L0 ${AUTO_H} Z` : '';
+      const strokePath = stroke && stroke.length > 1
+        ? `M${stroke.map(p => `${(p.b * ppb()).toFixed(1)} ${yOf(p.v).toFixed(1)}`).join(' L')}`
+        : '';
       const isSel = p => (chosen instanceof Set ? chosen.has(p.b) : chosen && chosen.includes(p));
-      lane.innerHTML = `<svg class="auto-svg" width="${W}" height="${AUTO_H}" aria-hidden="true">${band ? `<rect class="auto-band" x="${band[0]}" y="0" width="${band[1] - band[0]}" height="${AUTO_H}"/>` : ''}<path d="${path}" class="${list.length ? 'on' : 'off'}"/>${list.map(p => `<circle cx="${(p.b * ppb()).toFixed(1)}" cy="${yOf(p.v).toFixed(1)}" r="${isSel(p) ? 7 : 5}"${isSel(p) ? ' class="sel"' : ''}/>`).join('')}</svg>`;
-      if (!list.length) lane.append(h('span', { class: 'auto-empty' }, 'Touche pour poser un point · appui long et glisser pour en choisir plusieurs'));
+      lane.innerHTML = `<svg class="auto-svg" width="${W}" height="${AUTO_H}" aria-hidden="true">${band ? `<rect class="auto-band" x="${band[0]}" y="0" width="${band[1] - band[0]}" height="${AUTO_H}"/>` : ''}${area ? `<path d="${area}" class="auto-area"/>` : ''}<path d="${path}" class="${list.length ? 'on' : 'off'}"/>${strokePath ? `<path d="${strokePath}" class="auto-stroke"/>` : ''}${list.map(p => `<circle cx="${(p.b * ppb()).toFixed(1)}" cy="${yOf(p.v).toFixed(1)}" r="${isSel(p) ? 7 : 5}"${isSel(p) ? ' class="sel"' : ''}/>`).join('')}</svg>`;
+      if (!list.length && !strokePath) lane.append(h('span', { class: 'auto-empty' }, autoDrawMode ? 'Glisse ton doigt pour sculpter la courbe librement' : 'Touche pour poser un point · ou choisis un geste en bas'));
     };
     draw(pts);
     const save = (list, chosen) => {
@@ -1437,6 +1501,39 @@ export function renderDaw(root, { go }) {
       try { lane.setPointerCapture(e.pointerId); } catch (_) { /* ok */ }
       const r = lane.getBoundingClientRect();
       const list = autoPoints(t, param).map(p => ({ ...p }));
+      if (autoDrawMode) {
+        const raw = [];
+        const pushRaw = ev => {
+          const b = Math.max(0, (ev.clientX - r.left) / ppb());
+          let v = vOf(ev.clientY - r.top);
+          if (param === 'pan' && Math.abs(v) < 0.04) v = 0;
+          if (meta.step) v = v >= (meta.min + meta.max) / 2 ? meta.max : meta.min;
+          raw.push({ b, v });
+        };
+        pushRaw(e);
+        const tip = h('span', { class: 'auto-tip mono' }, meta.fmt(raw[0].v));
+        const showRaw = p => { tip.textContent = `${fmtPos(r6(p.b))} · ${meta.fmt(p.v)}`; tip.style.left = p.b * ppb() + 'px'; tip.style.top = Math.max(0, yOf(p.v) - 26) + 'px'; };
+        draw(list, null, null, raw); lane.append(tip); showRaw(raw[0]);
+        const move = ev => {
+          pushRaw(ev);
+          const last = raw[raw.length - 1];
+          draw(list, null, null, raw); lane.append(tip); showRaw(last);
+        };
+        const up = () => {
+          lane.removeEventListener('pointermove', move);
+          lane.removeEventListener('pointerup', up);
+          lane.removeEventListener('pointercancel', up);
+          tip.remove();
+          const merged = mergeFreehandStroke(list, raw, { min: meta.min, max: meta.max, step: 0.125 });
+          selTrack = t.id; autoBarActive = true;
+          save(merged, null);
+          haptic('tap');
+        };
+        lane.addEventListener('pointermove', move);
+        lane.addEventListener('pointerup', up);
+        lane.addEventListener('pointercancel', up);
+        return;
+      }
       const step = 0.25; // un quart de temps
       const bOf = x => Math.max(0, r6(Math.round((x - r.left) / ppb() / step) * step));
       const x0 = e.clientX - r.left, y0 = e.clientY - r.top;
@@ -1526,9 +1623,13 @@ export function renderDaw(root, { go }) {
     const hdr = h('div', { class: 'hdr auto-hdr', style: { '--tc': t.color } },
       h('div', { class: 'auto-params' }, Object.entries(AUTO_PARAMS).map(([k, m]) => h('button', {
         class: 'ap-btn' + (k === param ? ' on' : '') + (autoPoints(t, k).length ? ' has' : ''),
-        onclick: () => { haptic('select'); autoOpen[t.id] = k; render(); },
-      }, k === 'vol' ? 'Vol' : k === 'pan' ? 'Pan' : k === 'mod' ? 'Mod' : 'Expr'))),
+        title: m.nom,
+        'aria-label': m.nom,
+        onclick: () => { haptic('select'); autoOpen[t.id] = k; selTrack = t.id; autoBarActive = true; render(); },
+      }, AUTO_SHORT[k] || m.nom.slice(0, 4)))),
       h('div', { class: 'ap-zoom' },
+        h('button', { class: 'ap-z' + (autoDrawMode ? ' on' : ''), 'aria-label': 'Sculpter au doigt (dessin libre)', 'aria-pressed': String(autoDrawMode), title: 'Dessin libre sur la courbe', onclick: () => { haptic('select'); autoDrawMode = !autoDrawMode; selTrack = t.id; autoBarActive = true; render(); } }, '✎'),
+        h('button', { class: 'ap-z' + (autoBarActive && selTrack === t.id ? ' on' : ''), 'aria-label': 'Gestes d\'expression rapides', title: 'Gestes d\'expression (crescendo, soufflet, phrasé…)', onclick: () => { haptic('select'); selTrack = t.id; autoSel = null; autoBarActive = !autoBarActive; drawBottom(); } }, '∿'),
         h('button', { class: 'ap-z', 'aria-label': 'Dézoomer la timeline', onclick: () => zoomBy(1 / 1.5) }, '−'),
         h('button', { class: 'ap-z', 'aria-label': 'Zoomer la timeline', onclick: () => zoomBy(1.5) }, '+'),
         h('button', { class: 'ap-z', 'aria-label': 'Hauteur de l\'automation', title: 'Agrandir la zone d\'automation', onclick: () => { haptic('select'); updateSettings(x => { x.autoHeight = ((x.autoHeight || 1) % 3) + 1; }); dimensions(); render(); } }, '⇕'),

@@ -278,6 +278,8 @@ export const ART_INFO = {
   rleg:{nom:'Legato enregistré',aide:'Notes liées : transition réellement enregistrée si disponible ; sinon attaque ordinaire. Voir la couverture dans Source · qualité.',sym:'Lr',cat:'duree',long:true},
   // longueur et liaison
   leg: { nom: 'Legato', aide: 'Notes liées sans attaque marquée : une phrase chantée d\'un seul souffle', sym: '⁀', cat: 'duree', long: true },
+  ten: { nom: 'Tenuto', aide: 'Note tenue sur toute sa durée avec poids chaleureux et attaque ronde', sym: '—', cat: 'duree', long: true },
+  portato: { nom: 'Portato (louré)', aide: 'Notes liées mais délicatement pulsées dans le même coup d\'archet ou souffle', sym: '⁀·', cat: 'duree', long: true },
   stac: { nom: 'Staccato', aide: 'Notes courtes et piquées (vraies attaques enregistrées)', sym: '•', cat: 'duree' },
   spic: { nom: 'Spiccato', aide: 'Très court et léger, rebondi : course, pizzicato d\'archet, nervosité', sym: '‧', cat: 'duree' },
   // attaque et nuance
@@ -296,6 +298,8 @@ export const ART_INFO = {
   trem: { nom: 'Trémolo', aide: 'Archet frotté très vite : tension, frisson', sym: '≋', cat: 'son', long: true },
   pont: { nom: 'Sul ponticello', aide: 'Archet près du chevalet : son métallique et fantomatique, idéal pour l\'angoisse', sym: 'pont', cat: 'son', long: true },
   tasto: { nom: 'Sul tasto', aide: 'Archet sur la touche : son doux et voilé, comme une flûte lointaine', sym: 'tasto', cat: 'son', long: true },
+  flaut: { nom: 'Flautando', aide: 'Archet très léger et rapide : timbre aérien, cristallin et intime', sym: '○', cat: 'son', long: true },
+  cuivre: { nom: 'Cuivré', aide: 'Son métallique et héroïque des cuivres forcés : éclat cinématographique', sym: '⚡', cat: 'son', long: true },
   vib: { nom: 'Vibrato expressif', aide: 'La note ondule doucement après l\'attaque : solo lyrique, émotion', sym: '∿', cat: 'son', long: true },
   flutter: { nom: 'Frullato', aide: 'Langue roulée dans l\'instrument : son grondant, sauvage, bourdon d\'insecte', sym: '✻', cat: 'son', long: true },
   mute: { nom: 'Étouffé', aide: 'Note courte et sourde, la main posée sur les cordes (palm mute) : rythmique rock', sym: 'pm', cat: 'son' },
@@ -324,12 +328,13 @@ export function artsOf(id,variant=null) {
   if (I.hits || I.stack && I.preview === 'coup') arts.push('accent', 'marc');
   else if (['claviers', 'pincees', 'percu'].includes(I.fam) && !['orgue', 'harmonium'].includes(id)) arts.push('accent', 'marc', 'spic', 'trill', 'grace');
   else {
-    arts.push('leg', 'spic', 'accent', 'marc', 'fp', 'cresc', 'swell', 'sfz', 'trill', 'grace', 'vib');
+    arts.push('leg', 'ten', 'portato', 'spic', 'accent', 'marc', 'fp', 'cresc', 'swell', 'sfz', 'trill', 'grace', 'vib');
     if (GLIDE_FAMS.includes(I.fam)) arts.push('scoop', 'fall');
   }
   if (winds) arts.push('flutter');
-  if (I.fam === 'cuivres' || /^sax/.test(id)) arts.push('doit');
-  if (I.fam === 'cordes' && id !== 'fiddle' && !I.pack) arts.push('pizz', 'trem', 'pont', 'tasto');
+  if (I.fam === 'cuivres' || /^sax/.test(id)) arts.push('doit', 'cuivre');
+  if (I.fam === 'cordes' && id !== 'fiddle' && !I.pack) arts.push('pizz', 'trem', 'pont', 'tasto', 'flaut');
+  if (I.fam === 'bois' || I.fam === 'voix') arts.push('flaut');
   if (GUITAR(id)) arts.push('mute', 'bend', 'vib', 'scoop', 'fall');
   if (STAC_IDS.includes(id) || I.stacSample) arts.push('stac');
   const ORDER = Object.keys(ART_INFO);

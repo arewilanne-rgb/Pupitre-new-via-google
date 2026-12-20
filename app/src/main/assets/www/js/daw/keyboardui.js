@@ -25,7 +25,38 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,prefs,saveP
   const modeChords=h('button',{class:'seg-btn','aria-pressed':'false',onclick:()=>setMode('chords')},'Accords');
   const modeSeg=chordPads?h('div',{class:'seg tiny kb-mode'},modeKeys,modeChords):null;
   let live=null,liveOn=false;
-  const liveButton=liveFactory?h('button',{class:'btn small','aria-label':'Ouvrir Jeu live','aria-pressed':'false',onclick:()=>{liveOn=!liveOn;liveOn?(live||(live=liveFactory(),playRow.append(live)),live.hidden=false):(live.hidden=true,live.cancel());liveButton.setAttribute('aria-pressed',String(liveOn));root.classList.toggle('live-enabled',liveOn);scheduleSize();}},'Jeu live'):null;
+  const savedLiveLayout=(()=>{try{return localStorage.getItem('pupitre_live_layout');}catch(_){return null;}})();
+  let liveLayout=savedLiveLayout==='side'||savedLiveLayout==='deck'?savedLiveLayout:(typeof innerWidth==='number'&&innerWidth>=720?'deck':'side');
+  const liveDock=h('div',{class:'kb-live-dock',hidden:true});
+  function mountLive(){
+    if(!live)return;
+    live.setLayout?.(liveLayout);
+    root.classList.toggle('live-deck',liveOn&&liveLayout==='deck');
+    root.classList.toggle('live-side',liveOn&&liveLayout==='side');
+    if(liveOn&&liveLayout==='deck'){
+      liveDock.hidden=false;
+      if(live.parentNode!==liveDock)liveDock.append(live);
+    } else {
+      liveDock.hidden=true;
+      if(live.parentNode!==playRow)playRow.append(live);
+    }
+    live.hidden=!liveOn;
+    sizebar.style.display=(kbMode==='keys'&&!liveOn)?'':'none';
+    options.style.display=liveOn?'none':'';
+    if(liveOn&&options.open)options.open=false;
+    scheduleSize();
+  }
+  function toggleLiveLayout(){
+    liveLayout=liveLayout==='deck'?'side':'deck';
+    try{localStorage.setItem('pupitre_live_layout',liveLayout);}catch(_){}
+    haptic('select');
+    mountLive();
+  }
+  function ensureLive(){
+    if(!live&&liveFactory)live=liveFactory({layout:liveLayout,onLayout:toggleLiveLayout,full,onFull});
+    return live;
+  }
+  const liveButton=liveFactory?h('button',{class:'btn small kb-live-btn','aria-label':'Ouvrir Jeu live','aria-pressed':'false',onclick:()=>{liveOn=!liveOn;if(liveOn){ensureLive();}else{live?.cancel();}liveButton.setAttribute('aria-pressed',String(liveOn));liveButton.classList.toggle('on',liveOn);root.classList.toggle('live-enabled',liveOn);mountLive();}},'Jeu live'):null;
   const toolbar=h('div',{class:'kb-toolbar'},title,modeSeg,liveButton,scaleBtn,onInstrument?h('button',{class:'btn small','aria-label':'Changer le son du clavier',onclick:onInstrument},'Changer le son'):null,h('div',{class:'kb-octaves'},octaveDown,octaveText,octaveUp),center,play,rec,fullBtn,panicBtn,h('button',{class:'icon-btn small','aria-label':'Fermer le clavier',onclick:onClose},svg(ICONS.close)));
   const span=h('select',{class:'kb-select','aria-label':'Nombre de touches'},[1,2,3,4,88].map(v=>h('option',{value:String(v),selected:settings.span===v?true:null},v===88?'Piano · 88 touches':v+' octave'+(v>1?'s':'')+' · '+(12*v+1)+' touches')));
   span.addEventListener('change',()=>change({span:+span.value,...(settings.span===88?{base:48}:{})}));
@@ -86,7 +117,7 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,prefs,saveP
     modeKeys.classList.toggle('on',m==='keys');modeChords.classList.toggle('on',m==='chords');
     modeKeys.setAttribute('aria-pressed',String(m==='keys'));modeChords.setAttribute('aria-pressed',String(m==='chords'));
     viewport.style.display=m==='keys'?'':'none';padsBox.style.display=m==='chords'?'':'none';nav.style.display=m==='keys'?'':'none';
-    sizebar.style.display=m==='keys'?'':'none'; // taille des touches : inutile en mode Accords
+    sizebar.style.display=(m==='keys'&&!liveOn)?'':'none'; // taille des touches : inutile en mode Accords ou Console Live
     if(m==='chords'&&!pads){
       pads=chordPadsView({...chordPads,onDown:(n,v)=>onDown(n,v),velocity:()=>settings.velocity,center:()=>Math.max(48,Math.min(72,settings.span===88?60:settings.base+Math.floor(settings.span/2)*12))});
       padsBox.append(pads);
@@ -94,8 +125,8 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,prefs,saveP
     chordPads&&chordPads.onPrefs&&chordPads.onPrefs({mode:m});
     scheduleSize();
   }
-  root.append(handle,toolbar,sizebar,options,playRow,nav);
-  root.liveMidi=msg=>{if(!live&&liveConfigured&&liveFactory&&msg.type==='cc'&&msg.cc!==64){live=liveFactory();live.hidden=true;playRow.append(live);}return live?.midi(msg)||false;};root.liveTrack=()=>live?.currentTrack?.();
+  root.append(handle,toolbar,sizebar,options,liveDock,playRow,nav);
+  root.liveMidi=msg=>{if(!live&&liveConfigured&&liveFactory&&msg.type==='cc'&&msg.cc!==64){ensureLive();live.hidden=true;playRow.append(live);}return live?.midi(msg)||false;};root.liveTrack=()=>live?.currentTrack?.();
   root.setMod=v=>{modV=Math.max(0,Math.min(1,v));drawWheel();};
   const keyVelocity=(m,v)=>onDown(m,settings.dynamics?v:settings.velocity);
   function drawKeys() {
@@ -117,9 +148,25 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,prefs,saveP
   function chromeHeight(){return handle.offsetHeight+toolbar.offsetHeight+sizebar.offsetHeight+options.offsetHeight+nav.offsetHeight;}
   function size() {
     if(destroyed||!root.isConnected||!piano)return;
-    const max=Math.max(64,availableHeight()-chromeHeight()-2);
-    const height=full?max:Math.min(settings.height,max);
-    if(live)live.style.height=Math.round(height)+'px';
+    const totalAvail=Math.max(180,availableHeight()-chromeHeight()-2);
+    let height;
+    if(live&&liveOn&&liveLayout==='deck'){
+      // Toujours privilégier la hauteur du clavier (~60–70 % de l'espace disponible)
+      const minKeysH=full?Math.round(Math.max(220,totalAvail*0.62)):Math.round(Math.min(200,Math.max(145,totalAvail*0.58)));
+      const maxDeckH=Math.max(118,totalAvail-minKeysH-4);
+      const targetDeckH=full?Math.min(230,Math.round(totalAvail*0.34)):Math.min(185,Math.round(totalAvail*0.40));
+      const deckH=Math.round(Math.min(maxDeckH,Math.max(118,targetDeckH)));
+      liveDock.style.height=deckH+'px';
+      live.style.height='100%';
+      live.classList.toggle('live-compact',deckH<168);
+      height=Math.max(minKeysH,totalAvail-deckH-4);
+    } else {
+      liveDock.style.height='';
+      live?.classList.remove('live-compact');
+      const wanted=live&&liveOn?Math.max(settings.height,240):settings.height;
+      height=full?totalAvail:Math.min(wanted,totalAvail);
+      if(live)live.style.height=Math.round(height)+'px';
+    }
     viewport.style.height=Math.round(height)+'px';padsBox.style.height=Math.round(height)+'px';
     const canvas=settings.fit?Math.max(viewport.clientWidth,piano.whiteCount*40):piano.whiteCount*settings.width;
     piano.style.width=Math.round(canvas)+'px';piano.style.height='100%';piano.style.minWidth='0';

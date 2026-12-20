@@ -308,7 +308,7 @@ export function songEvents(song, { from = 0, to = Infinity } = {}) {
         if (art === 'roll') { opts.roll = true; opts.cresc = true; }
         if (EXPR_ARTS.includes(art)) opts.art = art;
         // legato de jeu de la piste : 'leg' (liaison) ou 'port' (portamento) ; les notes détachées ne glissent pas
-        if (t.legato && (!art || art === 'leg' || art === 'vib')) opts.legato = t.legato;
+        if (t.legato && (!art || art === 'leg' || art === 'vib' || art === 'ten' || art === 'flaut')) opts.legato = t.legato;
         let vel = n.v ?? 0.75;
         if (expr) { opts.expr = true; const ph = shape.get(n); if (ph) { const v0 = vel; vel = Math.max(0.03, Math.min(1, vel * ph.k)); if (vel !== v0) opts.velK = vel / v0; if (ph.taper && end === b + n.d) opts.taper = true; } }
         // 3.26.14 : instrument importé dont une couche suit la molette (CC1, ex. « Wicked » de The Spellsinger) : la courbe
@@ -352,7 +352,7 @@ export function songEvents(song, { from = 0, to = Infinity } = {}) {
 }
 
 // Articulations jouées par le moteur (enveloppe, trille, glissé) : valables pour tous les instruments
-export const EXPR_ARTS = ['rleg','detach','accent', 'cresc', 'swell', 'sfz', 'trill', 'fall', 'scoop', 'leg', 'spic', 'marc', 'fp', 'grace', 'vib', 'flutter', 'pont', 'tasto', 'mute', 'doit', 'bend'];
+export const EXPR_ARTS = ['rleg','detach','ten','portato','flaut','cuivre','accent', 'cresc', 'swell', 'sfz', 'trill', 'fall', 'scoop', 'leg', 'spic', 'marc', 'fp', 'grace', 'vib', 'flutter', 'pont', 'tasto', 'mute', 'doit', 'bend'];
 
 export function metronomeEvents(from, to) {
   const ev = [], p = METER.pulse;

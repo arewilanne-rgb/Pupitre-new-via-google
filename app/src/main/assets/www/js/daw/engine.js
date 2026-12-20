@@ -35,7 +35,27 @@ export function preparedState(song){const c=song.tracks.find(t=>t.prepared);if(!
 // 3.26.30 : accompagnement préparé automatiquement (daw/autoprep.js) : fourni par le studio, sinon rien
 let backingProvider=null;export function setBackingProvider(fn){backingProvider=fn;}
 export function listenSong(song){if(!song||song.__listen)return song;const st=preparedState(song);if(!st){if(backingProvider&&!focus){let b=null;try{b=backingProvider(song);}catch(_){b=null;}if(b)return b;}return song;}if(st.valid&&!focus&&!st.carrier.mute)return{...song,tracks:[st.carrier],__listen:'prepared'};return{...song,tracks:song.tracks.filter(t=>!t.prepared),__listen:'live'};}
-export function syncBuses(song){song=listenSong(song);const generation=++busGeneration,plans=new Map(),rooms=[];for(const t of song.tracks){const plan=trackPlan(song,t,BEATS_PER_BAR);plans.set(t.id,plan);rooms.push(...(plan.shape?.spaces||[]));}const pending=prepareAmbianceRooms(rooms);if(pending)return pending.then(()=>{if(generation===busGeneration)applyBuses(song,plans);});applyBuses(song,plans);}
+let activeTrackId = null;
+export function setActiveTrackId(id) { activeTrackId = id || null; }
+export function isTrackDspIdle(song, t, activeId = activeTrackId, focusObj = focus) {
+  if (!t || !song) return false;
+  if (activeId && t.id === activeId) return false;
+  if (focusObj && focusObj.only === t.id) return false;
+  if (t.mute || trackGain(song, t) <= 0) return true;
+  const hasPlayable = (t.clips || []).some(c => c && (c.audio || (c.notes && c.notes.length > 0)));
+  return !hasPlayable;
+}
+export function syncBuses(song){
+  song=listenSong(song);
+  const generation=++busGeneration,plans=new Map(),rooms=[];
+  for(const t of song.tracks){
+    if(isTrackDspIdle(song,t))continue;
+    const plan=trackPlan(song,t,BEATS_PER_BAR);plans.set(t.id,plan);rooms.push(...(plan.shape?.spaces||[]));
+  }
+  const pending=prepareAmbianceRooms(rooms);
+  if(pending)return pending.then(()=>{if(generation===busGeneration)applyBuses(song,plans);});
+  applyBuses(song,plans);
+}
 function applyBuses(song,plans) {
   const currentIds=new Set(song.tracks.map(t=>t.id));for(const id of frozenBuses.keys())if(!currentIds.has(id))frozenBuses.delete(id);
   retainTrackBuses(song.tracks.map(t=>t.id));
@@ -47,9 +67,19 @@ function applyBuses(song,plans) {
     const vol = hasAuto(t, 'vol') ? 1 : t.vol;
     const g = focus && focus.only ? (t.id === focus.only ? vol : 0) : (trackGain(song, t) > 0 ? vol : 0);
     setBusParams(t.id, { gain: g, pan: t.pan || 0,frozen:!!t.freeze });
+    if (isTrackDspIdle(song, t)) {
+      setTrackAmbiance(t.id, null);
+      setTrackTone(t.id, null);
+      setTrackFx(t.id, []);
+      setTrackControls(t.id, null);
+      setTrackExternal(t.id, null, {});
+      setTrackStage(t.id, null, null);
+      setTrackSection(t.id, false);
+      return;
+    }
     // 3.19.0 : ambiance de la piste (salle propre, effets du preset après le panoramique, place sur la scène, résonance,
     // intensité, A/B) ; pendant la lecture, celle de la section où se trouve la tête de lecture
-    const plan = plans.get(t.id), seg = transport.playing ? segmentAt(plan, Math.max(0, songPosition())) : plan.segs[0];
+    const plan = plans.get(t.id) || trackPlan(song, t, BEATS_PER_BAR), seg = transport.playing ? segmentAt(plan, Math.max(0, songPosition())) : plan.segs[0];
     setTrackAmbiance(t.id, plan.shape ? { x: { space: seg.x.space, reso: seg.x.reso || 0, stageD: seg.x.stageD, trim: seg.x.trim || 0 }, shape: plan.shape, fx: seg.fx } : null);
     setTrackTone(t.id, plan.shape ? seg.tone : t.tone || null);
     setTrackFx(t.id, t.fx || []);

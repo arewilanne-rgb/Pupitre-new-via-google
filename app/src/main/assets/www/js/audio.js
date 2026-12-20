@@ -1168,8 +1168,11 @@ export function sharedReverbStats(){
   return{buses:pool.size,refs};
 }
 function buildRack(list, from, to, allowSharedReverb = false) {
-  const fxs = list.filter(f => f.on !== false).map(f => {
-    const useShared = allowSharedReverb && !faithfulPlayback() && SHARED_REVERB_TYPES.has(f.type);
+  const activeList = list.filter(f => f.on !== false);
+  const fxs = activeList.map((f, idx) => {
+    // 5.5.1 : convolution is linear (conv(A)+conv(B)=conv(A+B)) — sharing an identical tail reverb bus is bit-identical even in faithful mode.
+    const isTail = idx === activeList.length - 1;
+    const useShared = allowSharedReverb && !offline && SHARED_REVERB_TYPES.has(f.type) && (!faithfulPlayback() || isTail);
     const fx = useShared
       ? createSharedReverbWrapper(ctx, f.type, f.params)
       : createEffect(ctx, f.type, f.params, {...fxEnv,id:f.id});
@@ -2406,17 +2409,18 @@ function stealFaintest(hint = null) {
   fadeOutStolenVoice(victim, now);
   return true;
 }
-// 3.31.0 : Polyphonie adaptative pilotée par la charge DSP (évite la surcharge sur les gros tuttis)
+// 3.31.0 / 5.5.1 : Polyphonie adaptative progressive pilotée par la charge DSP (évite les chutes brutales et protège les notes tenues)
 function updateAdaptivePolyphony(load) {
   if (offline || !Number.isFinite(load)) return;
-  if (load >= 0.80) {
-    adaptiveVoiceCap = Math.max(24, Math.min(adaptiveVoiceCap, Math.round(MAX_VOICES * 0.45)));
-    if (ctx && active.size > 16) { for (let i = 0; i < 4 && active.size > 16; i++) if (!stealFaintest()) break; }
-  } else if (load >= 0.70) {
-    adaptiveVoiceCap = Math.max(28, Math.min(adaptiveVoiceCap, Math.round(MAX_VOICES * 0.65)));
-    if (ctx && active.size > 20) { for (let i = 0; i < 2 && active.size > 20; i++) if (!stealFaintest()) break; }
-  } else if (load < 0.55 && adaptiveVoiceCap < MAX_VOICES) {
-    adaptiveVoiceCap = Math.min(MAX_VOICES, adaptiveVoiceCap + 6);
+  const minCap = Math.max(32, Math.round(MAX_VOICES * 0.5));
+  if (load >= 0.85) {
+    adaptiveVoiceCap = Math.max(minCap, adaptiveVoiceCap - 12);
+    if (ctx && active.size > minCap) { for (let i = 0; i < 2 && active.size > minCap; i++) if (!stealFaintest()) break; }
+  } else if (load >= 0.72) {
+    adaptiveVoiceCap = Math.max(Math.round(MAX_VOICES * 0.65), adaptiveVoiceCap - 6);
+    if (ctx && active.size > adaptiveVoiceCap) { if (!stealFaintest()) {} }
+  } else if (load < 0.62 && adaptiveVoiceCap < MAX_VOICES) {
+    adaptiveVoiceCap = Math.min(MAX_VOICES, adaptiveVoiceCap + 8);
   }
 }
 // nombre de voix qui sonnent encore (tests, diagnostic des notes bloquées)
@@ -2427,7 +2431,7 @@ const stats = { late: 0, stolen: 0 };
 // 3.29.5 : garde de charge du moteur natif. Son horloge ne dérive pas quand il manque de temps : il coupe le son,
 // puis, après des coupures répétées, il est abandonné pour WebAudio (tout le moteur recréé, bien plus lent). La garde
 // agit avant : charge mesurée ≥ 80 % pendant 1,5 s avec des notes en cours, ou coupure mesurée → lecture légère
-// automatique (écoute allégée, export intact). Lecture légère désactivée : un seul avertissement.
+// automatique (écoute allégée, export intact). Lecture légère désactivée : délestage doux des queues + avertissement.
 let nativeGuard={ctx:null,since:0,xruns:null,notified:false,trips:0,load:0};
 function nativeLoadGuard(c){
  if(!c.__native)return;
@@ -2436,6 +2440,8 @@ function nativeLoadGuard(c){
  const dx=x!=null&&nativeGuard.xruns!=null?Math.max(0,x-nativeGuard.xruns):0,load=Number(s.load)||0;nativeGuard.xruns=x;nativeGuard.load=load;
  if(!(transport.playing||active.size>0)){nativeGuard.since=0;updateAdaptivePolyphony(0);return;}
  updateAdaptivePolyphony(load);
+ // 5.5.1 : en mode fidèle, si le flux natif subit de vrais xruns ou une charge > 92 %, délester en priorité les queues relâchées pour éviter la bascule vers WebAudio (500+ ms).
+ if((dx>=2||load>=.92)&&active.size>24){for(let i=0;i<3&&active.size>24;i++)if(!stealFaintest())break;}
  if(load>=.8){if(!nativeGuard.since)nativeGuard.since=now;}else nativeGuard.since=0;
  const sustained=!!nativeGuard.since&&now-nativeGuard.since>=1500;
  if(!sustained&&dx<4)return;
@@ -2531,7 +2537,7 @@ function holdGain(param, t) {
 // s'éteint en douceur au début de la nouvelle. Valable en direct et à l'export (où il n'y avait aucune limite :
 // des notes rapides de piano, de timbales ou de célesta empilaient des dizaines de résonances et rendaient
 // l'export très lent).
-const POLY = 24;
+const POLY = 36;
 let busVoices = new Map();
 // Capture the owning map/list: offline rendering temporarily replaces the live
 // map, and old-context ended callbacks may arrive after a new output is built.
@@ -2570,7 +2576,10 @@ function voiceOut(instrument, when, busId = null, polyKey = null, noteGroup = nu
   const trackId = busId || instrument.id;
   const stealHint = hint ? { ...hint, busId: trackId } : { busId: trackId };
   if (!offline && active.size >= voiceCap()) reapStaleVoices(ctx.currentTime);
-  if (!offline && active.size >= voiceCap()) { if (lightActive()) { while (active.size >= voiceCap() && stealFaintest(stealHint)) { /* fins de notes, la plus faible d'abord */ } if (active.size >= voiceCap()) stealVoice(stealHint,when); } else stealVoice(stealHint,when); }
+  if (!offline && active.size >= voiceCap()) {
+    while (active.size >= voiceCap() && stealFaintest(stealHint)) { /* toujours libérer d'abord les queues déjà relâchées */ }
+    if (active.size >= voiceCap()) stealVoice(stealHint, when);
+  }
   const key=polyKey || busId || instrument.id;
   const polyList = limitPolyphony(key, Math.max(when, ctx.currentTime), noteGroup, stealHint);
   // 3.29.25 : moteur natif : la sortie de la voix est une voix fusionnée (un GainNode qui peut aussi porter la source
@@ -3551,7 +3560,7 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
  if(loop){src.loop=true;src.loopStart=prepStart/sr;src.loopEnd=prepEnd/sr;}
  if(!fusedMapped)src.connect(output);
  v.mappedSources=[src];
- const shape=opts.shape||{},start=startNote+chordSpread,oneShot=oneShotNote,off=offNote+chordSpread;v.scheduledStart=start;
+ const shape=opts.shape||{},start=startNote+chordSpread,oneShot=oneShotNote,off=offNote+chordSpread;v.scheduledStart=start;if(!Number.isFinite(v.noteOff)||v.noteOff<start)v.noteOff=Math.max(start,off);
  // 3.29.27 : glissement de l'auteur en jeu monophonique : départ à la hauteur de la note encore tenue sur la piste
  if(ctlv?.glide>.001&&r.decentChoke){let prev=null;for(const x of v.polyphony?.list||[])if(x!==v&&x.busId===v.busId&&x.instId===v.instId&&Number.isFinite(x.midi)&&x.midi!==midi&&(x.scheduledStart??Infinity)<start&&(x.releasedAt!=null?x.releasedAt>=start-.03:(x.noteOff??x.end)>=start-.06)&&(!prev||x.scheduledStart>prev.scheduledStart))prev=x;
   if(prev){const cents=(prev.midi-midi)*100,g=Math.min(10,ctlv.glide);src.detune.setValueAtTime(cents,start);src.detune.linearRampToValueAtTime(0,start+g);v.glideEnd=start+g;v.vibAnchor=prev.vibAnchor??prev.scheduledStart;stats.authorGlides=(stats.authorGlides||0)+1;
@@ -3682,7 +3691,7 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
  v.cleanup=cleanup;v.ignoreNoteOff=oneShot;
  v.liveRelease=(now, force=false)=>{
   if((v.supersededByLegato&&!force)||(oneShot&&!force)||now>=amplitude.gate||now>=amplitude.end)return;
-  const pos=positionAt(now);v.mappedReleasedAt=now;v.noteOff=Math.min(v.noteOff??now,now);liveFilter?.release(now);
+  const pos=positionAt(now);v.mappedReleasedAt=now;const minOff=Number.isFinite(v.scheduledStart)?v.scheduledStart:0;v.noteOff=Math.max(minOff,Math.min(v.noteOff??now,now));liveFilter?.release(now);
   for(const egH of filterEnvReleases)egH.release(now);
   if(opts.liveHeld&&gesture&&r.authorAdsr!=null&&!(r.authorAdsr&8)&&!r.ctl?.some(q=>q.p.startsWith('ENV_'))){
    // The keyboard uses a long provisional gate. Use the actual held duration at key-up.
@@ -4088,7 +4097,7 @@ function playSampleVoice(v, s, name, midi, key, t, dur, vel, opts) {
   // 3.29.25 : nuance continue. Sur une piste dont la modulation (CC1) dessine la nuance, ou au clavier quand la roue de
   // modulation agit en « nuance », la note joue ses deux couches enregistrées (douce et forte, même note) en fondu à
   // puissance constante : un crescendo passe vraiment du timbre doux au timbre fort au lieu de seulement monter le volume.
-  const xfArt = ['fall', 'scoop', 'doit', 'bend', 'vib', 'flutter', 'pont'].includes(opts.art) || (va === 'epique' && P.kind === 'strings');
+  const xfArt = ['fall', 'scoop', 'doit', 'bend', 'vib', 'flutter', 'pont', 'flaut', 'cuivre'].includes(opts.art) || (va === 'epique' && P.kind === 'strings');
   const xfLive = !!opts.liveHeld && busMod[opts.bus]?.mode === 'nuance';
   const xfName = !region && !legFrom && !opts.reverse && !s.stream && !xfArt && !opts.legato && P.kind !== 'ring' && P.kind !== 'drum' && !isDecaying(name) && (opts.layerCurve || xfLive) && !isFixed(name) && hitShift(name, midi) === null ? layerPartner(name, key) : null;
   const xfS = xfName ? getSample(xfName, key, offline) : null;
@@ -4146,9 +4155,11 @@ function playSampleVoice(v, s, name, midi, key, t, dur, vel, opts) {
   if (sh && sh.bright) cutoff = sustained ? cutoff * Math.pow(2, sh.bright * 2.2) : (sh.bright < 0 ? 20000 * Math.pow(2, sh.bright * 4) : 20000);
   const art = opts.art;
   if (art === 'tasto') cutoff = Math.min(cutoff, 1300);
+  if (art === 'flaut') cutoff = Math.min(cutoff, 3800);
   if (art === 'mute') cutoff = Math.min(cutoff, 1100);
+  const dynTimbreArt = ['cresc', 'swell', 'sfz', 'fp'].includes(art) && P.kind !== 'ring' && P.kind !== 'drum';
   const clampedCutoff = Math.max(200, Math.min(20000, cutoff));
-  const tone = cutoff < 16000 || (va === 'epique' && P.kind === 'strings') ? (fused ? v.out.lowpass(clampedCutoff, BUTTERWORTH_LP_Q_DB) : voiceLowpass(clampedCutoff)) : null;
+  const tone = cutoff < 16000 || dynTimbreArt || (va === 'epique' && P.kind === 'strings') ? (fused ? v.out.lowpass(clampedCutoff, BUTTERWORTH_LP_Q_DB) : voiceLowpass(clampedCutoff)) : null;
   if (tone && !fused) v.cleanup = (v.cleanup || []).concat(tone);
   // l'enveloppe est portée directement par la sortie de la voix : un nœud de moins par note (export ~2× plus rapide)
   const g = v.out;
@@ -4160,12 +4171,19 @@ function playSampleVoice(v, s, name, midi, key, t, dur, vel, opts) {
   if (sh) lvl *= sh.gain;
   if (!faithfulPlayback() && variation && !region) lvl *= Math.pow(10, noteHash(midi, t, 2) * (P.kind === 'drum' ? 0.9 : 0.5) / 20); // ±0,5 dB (±0,9 dB percussions)
   if (art === 'tasto') lvl *= 0.85;
+  if (art === 'flaut') lvl *= 0.78;
   if (art === 'pont') lvl *= 1.15;
+  if (art === 'cuivre') lvl *= 1.18;
+  if (art === 'ten') lvl *= 1.04;
   let att = !faithfulPlayback() && !region && P.kind === 'strings' ? P.att + (1 - vel) * 0.12 : P.att;
   if (region || P.kind !== 'strings') att = velocityAttackSeconds(att, vel, { isPercussion: isPerc, semitoneDelta });
   if (sh && P.kind !== 'ring' && P.kind !== 'drum') att = Math.min(2.5, Math.max(0.002, att * sh.att * (sh.att > 1.05 ? 3 : 1)));
   if (art === 'leg'&&!faithfulPlayback()) att = Math.max(att, 0.06);
+  if (art === 'ten') att = Math.max(att, 0.035);
+  if (art === 'portato') att = Math.max(att, 0.045);
   if (art === 'tasto') att *= 1.4;
+  if (art === 'flaut') att = Math.max(att * 1.6, 0.09);
+  if (art === 'cuivre') att = Math.min(att, 0.018);
   const held = P.kind !== 'ring' && P.kind !== 'drum';
   // 3.17.5 : ligne jouée « Lié » ou « Portamento » : niveaux des échantillons rendus homogènes (levelNorm) et
   // volume propre de l'échantillon aplani (flattenProfile)
@@ -4209,13 +4227,18 @@ function playSampleVoice(v, s, name, midi, key, t, dur, vel, opts) {
   if (vib && vib.to - vib.from > 0.1) { const n = Math.ceil((vib.to - vib.from) * 100) + 1; src.playbackRate.setValueAtTime(rate, vib.from); src.playbackRate.setValueCurveAtTime(curveOf(n, x => rate * vib.mult(vib.from + x * (vib.to - vib.from))), vib.from + 0.0002, vib.to - vib.from - 0.0002); stats.vibrato = (stats.vibrato || 0) + 1; }
   else if (vib) vib.to = 0;
   if (xf && vib && vib.to) { const n = Math.ceil((vib.to - vib.from) * 100) + 1; xf.src.playbackRate.setValueAtTime(xf.rate, vib.from); xf.src.playbackRate.setValueCurveAtTime(curveOf(n, x => xf.rate * vib.mult(vib.from + x * (vib.to - vib.from))), vib.from + 0.0002, vib.to - vib.from - 0.0002); }
+  if (dynTimbreArt && tone && tone.frequency && typeof tone.frequency.exponentialRampToValueAtTime === 'function') {
+    shapeFilter(tone.frequency, art, t, t + dur, Math.min(14000, clampedCutoff));
+  }
   let rel = P.rel;
   if (opts.taper) rel *= 1.35; // fin de phrase : on laisse sonner
   if (va === 'cinema') rel = 1.6;
   if (sh) rel = Math.min(5, rel * sh.rel);
   if (art === 'spic' || art === 'mute') rel = Math.min(rel, 0.08);
   if (art === 'marc') rel = Math.min(rel, 0.25);
-  if (art === 'leg') rel *= 1.3;
+  if (art === 'leg' || art === 'ten') rel *= 1.3;
+  if (art === 'portato') rel = Math.min(rel, 0.22);
+  if (art === 'flaut') rel *= 1.4;
   const end = t + dur;
   let stopAt;
   if (P.kind === 'ring' || P.kind === 'drum') {
@@ -4264,6 +4287,20 @@ function playSampleVoice(v, s, name, midi, key, t, dur, vel, opts) {
     const pk = ctx.createBiquadFilter(); pk.type = 'peaking'; pk.frequency.value = 3200; pk.Q.value = 1.2; pk.gain.value = 7;
     hp.connect(pk); pk.connect(dest); dest = hp;
     v.cleanup = (v.cleanup || []).concat(hp, pk);
+  }
+  if (art === 'flaut') {
+    // Flautando : grave allégé + souffle cristallin vers 3,4 kHz
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 320; hp.Q.value = BUTTERWORTH_LP_Q_DB;
+    const air = ctx.createBiquadFilter(); air.type = 'peaking'; air.frequency.value = 3400; air.Q.value = 0.9; air.gain.value = 3.5;
+    hp.connect(air); air.connect(dest); dest = hp;
+    v.cleanup = (v.cleanup || []).concat(hp, air);
+  }
+  if (art === 'cuivre') {
+    // Cuivré orchestral : formant métallique vers 1,9 kHz + légère brillance d'harmoniques supérieures
+    const brassPk = ctx.createBiquadFilter(); brassPk.type = 'peaking'; brassPk.frequency.value = 1900; brassPk.Q.value = 1.6; brassPk.gain.value = 5.5;
+    const edge = ctx.createBiquadFilter(); edge.type = 'highshelf'; edge.frequency.value = 3800; edge.gain.value = 3.5;
+    brassPk.connect(edge); edge.connect(dest); dest = brassPk;
+    v.cleanup = (v.cleanup || []).concat(brassPk, edge);
   }
   if (art === 'vib') {
     // vibrato qui s'installe après l'attaque (environ ±20 centièmes de ton)
@@ -4341,7 +4378,8 @@ function playSampleVoice(v, s, name, midi, key, t, dur, vel, opts) {
     v.liveRelease = now => {
       if (v.supersededByLegato || v.sampleReleasedAt != null || now >= v.end) return;
       v.sampleReleasedAt = now;
-      v.noteOff = Math.min(v.noteOff ?? now, now);
+      const minOff = Number.isFinite(v.scheduledStart) ? v.scheduledStart : 0;
+      v.noteOff = Math.max(minOff, Math.min(v.noteOff ?? now, now));
       v.endCause = 'release';
       const cur = v.levelAt ? v.levelAt(now) : endLvl;
       try { holdGain(g.gain, now); g.gain.setValueAtTime(cur, now); g.gain.setTargetAtTime(0, now, relT); } catch (_) {}
@@ -4818,7 +4856,48 @@ function shapeEnvelope(param, art, t, end, lvl) {
   if (art === 'spic') { param.linearRampToValueAtTime(lvl * 1.1, t + 0.005); param.linearRampToValueAtTime(lvl * 0.5, end); return lvl * 0.5; }
   if (art === 'mute') { param.linearRampToValueAtTime(lvl, t + 0.004); param.linearRampToValueAtTime(lvl * 0.25, end); return lvl * 0.25; }
   if (art === 'leg') { param.linearRampToValueAtTime(lvl * 0.85, t + 0.07); param.linearRampToValueAtTime(lvl, t + Math.min(0.25, dur)); return lvl; }
+  if (art === 'ten') { param.linearRampToValueAtTime(lvl * 1.05, t + Math.min(0.06, dur * 0.25)); param.linearRampToValueAtTime(lvl * 0.96, end); return lvl * 0.96; }
+  if (art === 'portato') {
+    // Louré : entrée douce, cœur soutenu, légère retombée respirante en fin de note
+    const mid = t + dur * 0.45;
+    param.linearRampToValueAtTime(lvl * 0.65, t + Math.min(0.05, dur * 0.2));
+    param.linearRampToValueAtTime(lvl * 1.04, mid);
+    param.linearRampToValueAtTime(lvl * 0.45, end);
+    return lvl * 0.45;
+  }
+  if (art === 'flaut') {
+    param.linearRampToValueAtTime(lvl * 0.9, t + Math.min(0.18, dur * 0.35));
+    param.linearRampToValueAtTime(lvl * 0.72, end);
+    return lvl * 0.72;
+  }
+  if (art === 'cuivre') {
+    param.linearRampToValueAtTime(lvl * 1.28, t + Math.min(0.025, dur * 0.15));
+    param.linearRampToValueAtTime(lvl * 1.02, t + Math.min(0.18, dur * 0.5));
+    param.linearRampToValueAtTime(lvl * 1.12, end);
+    return lvl * 1.12;
+  }
   return null;
+}
+// 5.6 : ouverture/fermeture du filtre couplée à la dynamique (crescendo, soufflet, sfz, fp) pour un vrai souffle orchestral
+function shapeFilter(freqParam, art, t, end, peakHz) {
+  const dur = Math.max(0.06, end - t);
+  const hi = Math.max(900, Math.min(18000, peakHz));
+  const lo = Math.max(380, Math.min(hi * 0.42, 1600));
+  if (art === 'cresc') {
+    freqParam.setValueAtTime(lo, t);
+    freqParam.exponentialRampToValueAtTime(hi, end);
+  } else if (art === 'swell') {
+    freqParam.setValueAtTime(lo, t);
+    freqParam.exponentialRampToValueAtTime(hi, t + dur * 0.55);
+    freqParam.exponentialRampToValueAtTime(Math.max(360, lo * 0.9), end);
+  } else if (art === 'sfz') {
+    freqParam.setValueAtTime(Math.min(18000, hi * 1.15), t);
+    freqParam.exponentialRampToValueAtTime(lo, t + Math.min(0.32, dur * 0.5));
+    if (dur > 0.7) freqParam.exponentialRampToValueAtTime(hi, end);
+  } else if (art === 'fp') {
+    freqParam.setValueAtTime(Math.min(18000, hi * 1.1), t);
+    freqParam.exponentialRampToValueAtTime(lo, t + Math.min(0.22, dur * 0.45));
+  }
 }
 
 export function playNote(instId, midi, when = 0, dur = 0.5, vel = 0.7, opts = {}) {

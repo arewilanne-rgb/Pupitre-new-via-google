@@ -739,7 +739,7 @@ export class NativeAudioContext extends EventTarget {
     this._buffers = new WeakMap(); this._nextBuf = 1; this._stats = {};
     this._preparingBuffers=new WeakMap();this._chunkFloats=PREPARE_PART;
     this._transferStats={preparedBuffers:0,synchronousBuffers:0,synchronousCompletions:0,encodedBytes:0,pending:0,maxPrepareChunkMs:0};
-    this._convolutionFaults = new RepeatedNativeFaults(3);this._xrunFaults = new RepeatedNativeFaults(10);
+    this._convolutionFaults = new RepeatedNativeFaults(3);this._xrunFaults = new RepeatedNativeFaults(16);
     this._convolutionFaults.reset(info.convolutionLate||0,this._lastFrameProgress);
     this._xrunFaults.reset(Number.isFinite(info.xruns)&&info.xruns>=0?info.xruns:null,this._lastFrameProgress);
     this._registry = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry(id => this._release(id)) : null;

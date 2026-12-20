@@ -37,7 +37,8 @@ export function victimScore(v,now,sameNote=false){
   if(v.end<=now+.012)return -10+energy;
   if(v.isReleaseSample&&age<.09)return 4+energy;
   if(tail||v.isReleaseSample)return Math.min(1,energy)+(tail&&now-off<.06 ? .5 : 0);
-  return 2+Math.min(1,energy)+(v.midi<48 ? .35 : 0)-(sameNote ? .3 : 0)-Math.min(.4,age*.1);
+  const liveBonus = v.liveHeld ? 2.0 : 0;
+  return 2+liveBonus+Math.min(1,energy)+(v.midi<48 ? .35 : 0)-(sameNote ? .3 : 0)-Math.min(.4,age*.1);
 }
 
 export function roomRecorded(meta){
