@@ -1,7 +1,7 @@
 import {emotionConfig,joinShape,nuance} from './emotion.js';
 import {makeEmotionBus} from './emotion-bus.js';
 import {watch,unwatch,peakReport} from './peak-watch.js';
-import {layerTrim,polyDensityGain,protectionStats,downstreamGain} from './import-safety.js';
+import {layerTrim,polyDensityGain,pruneNoteLayers,protectionStats,downstreamGain} from './import-safety.js';
 import {routeStrip,unlinkStrip} from './studio-bus.js';
 import {slidePlan,slideSource,joinDuration,retireTake,usableOverlap} from './connected-notes.js';
 import {heldEnvelopeAt} from './mapped-envelope.js';
@@ -171,7 +171,7 @@ function bankDestination(busId,sample,instrument=null){
   if(prof?.length){
    if(!b.presenceEq){
     const nodes=prof.map(band=>{const f=ctx.createBiquadFilter();f.type=band.type||'peaking';f.frequency.value=band.frequency;f.Q.value=band.Q;f.gain.value=band.gain;return f;});
-    if(!lightActive()&&ctx.createWaveShaper&&!sampleMeta(sample)?.dfx&&!sampleMeta(sample)?.mark)nodes.push(...acousticDensity(ctx));
+    if(!lightActive()&&ctx.createWaveShaper&&!sampleMeta(sample)?.mark)nodes.push(...acousticDensity(ctx));
     for(let i=0;i<nodes.length-1;i++)nodes[i].connect(nodes[i+1]);
     nodes[nodes.length-1].connect(target);
     b.presenceEq={input:nodes[0],nodes,prof};
@@ -182,29 +182,27 @@ function bankDestination(busId,sample,instrument=null){
  if(!bankBoost(sample))return target;
  if(b.boost)return b.boost.input;
  if(imported&&ctx.supports?.('studio45')){
-  // Keep the boost's expressive compression, without two automatic
-  // compressor makeup stages and a fixed waveshaper on the same signal.
+  // Smooth expressive reinforcement before the per-track True-Peak Limiter so quiet banks bloom cleanly.
   const input=ctx.createGain(),comp=ctx.studioProcessor('pro'),pre=ctx.createGain();
-  comp.threshold.value=-16;comp.ratio.value=2.5;comp.hpf.value=95;
-  comp.attackMs.value=20;comp.releaseMs.value=250;
-  pre.gain.value=10**(2/20);
+  comp.threshold.value=-18;comp.ratio.value=2.2;comp.hpf.value=90;
+  comp.attackMs.value=18;comp.releaseMs.value=220;
+  pre.gain.value=10**(3.5/20);
   input.connect(comp);comp.connect(pre);pre.connect(target);
   b.boost={input,comp,pre};stats.bankBoosts=(stats.bankBoosts||0)+1;
   return input;
  }
  const input=ctx.createGain(),comp=ctx.createDynamicsCompressor(),lim=ctx.createDynamicsCompressor();
- comp.threshold.value=-16;comp.knee.value=10;comp.ratio.value=2.5;comp.attack.value=.02;comp.release.value=.25;
- lim.threshold.value=-3;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.1;
- // écrêtage doux final : les attaques plus rapides que le limiteur (feutre, marteau) restent sous 0 dBFS
- // sur Chromium WebAudio, le DynamicsCompressor applique un auto-makeup interne (~+2.5 dB ici) qu'on compense.
- const pre=ctx.createGain(),clip=ctx.createWaveShaper();pre.gain.value=ctx.__native?.5:.38;clip.curve=boostCurve();try{clip.oversample='2x';}catch(_){}
+ comp.threshold.value=-18;comp.knee.value=12;comp.ratio.value=2.4;comp.attack.value=.018;comp.release.value=.22;
+ lim.threshold.value=-2.5;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.1;
+ // écrêtage doux final : compense seulement l'auto-makeup interne (~+2,5 dB) sans étouffer le renfort
+ const pre=ctx.createGain(),clip=ctx.createWaveShaper();pre.gain.value=ctx.__native?.85:.72;clip.curve=boostCurve();try{clip.oversample='2x';}catch(_){}
  input.connect(comp);comp.connect(lim);lim.connect(pre);pre.connect(clip);clip.connect(target);b.boost={input,comp,lim,pre,clip};stats.bankBoosts=(stats.bankBoosts||0)+1;return input;
 }
 let presenceProfileOn=true;
 export function setPresenceProfile(on){
  const v=!!on;if(v===presenceProfileOn)return;presenceProfileOn=v;
  if(!ctx)return;const t=ctx.currentTime;
- for(const b of Object.values(buses))if(b.presenceEq){b.presenceEq.nodes.forEach((n,i)=>{n.gain.setTargetAtTime(v?b.presenceEq.prof[i].gain:0,t,.03);});}
+ for(const b of Object.values(buses))if(b.presenceEq){b.presenceEq.nodes.forEach((n,i)=>{if(b.presenceEq.prof[i]&&n.gain)n.gain.setTargetAtTime(v?b.presenceEq.prof[i].gain:0,t,.03);});}
 }
 export const presenceProfileActive=()=>presenceProfileOn;
 function dfxGraphFor(instrument,busId){const meta=sampleMeta(instrument?.sample);if(!meta?.dfx)return null;const b=busFor(busId),key=instrument.sample;if(b.dfx&&b.dfxKey===key&&!!b.dfx.boost===bankBoost(key))return b.dfx;
@@ -336,12 +334,22 @@ const hallBytes = {}, hallSets = new Map();
 let hallMeta = null;
 function hallFetch(name) { return hallBytes[name] || (hallBytes[name] = fetch('halls/stpauls/' + name).then(r => { if (!r.ok) throw Error('Salle mesurée absente : ' + name); return r.arrayBuffer(); }).catch(e => { delete hallBytes[name]; throw e; })); }
 export function prepareHall(c = ctx) {
-  if (stageMode !== 'measured' || !c) return Promise.resolve(null);
+  if (stageMode !== 'measured' || !c || c.state === 'closed') return Promise.resolve(null);
   const sr = c.sampleRate, have = hallSets.get(sr);
   if (have) return have instanceof Promise ? have : Promise.resolve(have);
   const p = (async () => {
     if (!hallMeta) hallMeta = await fetch('halls/stpauls/hall.json').then(r => { if (!r.ok) throw Error('Salle mesurée absente'); return r.json(); });
-    const dec = b => c.decodeAudioData(b.slice(0));
+    const decodeWith = () => {
+      if (c && c.state !== 'closed') return c;
+      if (ctx && ctx.state !== 'closed') return ctx;
+      const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      return OAC ? new OAC(2, 128, sr || 48000) : null;
+    };
+    const dec = b => {
+      const target = decodeWith();
+      if (!target) throw Error('Décodeur audio indisponible');
+      return target.decodeAudioData(b.slice(0));
+    };
     const zones = await Promise.all(hallMeta.zones.map(z => hallFetch(z.file).then(dec)));
     const room = await hallFetch(hallMeta.room.file).then(dec);
     const set = { zones, room, meta: hallMeta };
@@ -1388,7 +1396,7 @@ let nativeDsp = false;
 export function setNativeDsp(on) { const v = !!on; if (v === nativeDsp) return; nativeDsp = v; if (ctx && !offline && !rec) resetContext(); }
 export const nativeDspActive = () => nativeDsp;
 export function loadDsp(c) {
-  if (!c || !c.audioWorklet || typeof AudioWorkletNode === 'undefined') return Promise.resolve(false);
+  if (!c || c.state === 'closed' || !c.audioWorklet || typeof AudioWorkletNode === 'undefined') return Promise.resolve(false);
   if (nativeDsp && !(c instanceof OfflineAudioContext)) return Promise.resolve(false);
   if (!c.__dsp) c.__dsp = c.audioWorklet.addModule(DSP_URL).then(() => { c.__dspReady = true; return true; }, () => false);
   return c.__dsp;
@@ -2203,6 +2211,10 @@ export function outputInfo() {
   return { keyboard:keyboardOutputInfo(),latencyScope:'engine estimate; physical key-to-sound latency and Bluetooth codec delay not measured',nativeGraph:nativeGraphInfo(),nativeStats:ctx?.__native?ctx.engineStats():null,contextId:contextId(ctx),needsRouteReset:routeResetPending,clock:clockHealth.snapshot(),playback:ctx&&!offline?readPlaybackStats(ctx):{supported:false},timestamp:ctx&&!offline?readOutputTimestamp(ctx):null,recoveries:recoveryLog.map(event=>({...event})),mode: outMode, autoStable: stableAuto, route: outRoute, stable: isStableHint(ctxHint),requestedLatencyHint:ctxHint,light:lightPlayback(),dspEngine:nativeDsp?'native':'worklet',platform:androidOut?'android':'other',requestedBufferMs:typeof ctxHint==='number'?Math.round(ctxHint*1000):null,baseLatencyMs:ctx?Math.round((ctx.baseLatency||0)*1000):0,renderLoad:renderLoad(),deviceProfile:tabletProfile?'tab-s8-ultra':'generic',latency: ctx ? Math.round(((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000) : 0, rate: ctx ? ctx.sampleRate : 0 };
 }
 // Recrée le moteur avec un autre tampon (les échantillons déjà chargés sont conservés)
+function safeCloseContext(c) {
+  if (!c || c.state === 'closed') return;
+  try { Promise.resolve(c.close?.()).catch(() => {}); } catch (_) { /* déjà fermé */ }
+}
 function resetContext() {
   cancelKeyboardPreload();
   if(ctx)disposeMarkContext(ctx);
@@ -2211,7 +2223,7 @@ function resetContext() {
   active.clear();
   const old = ctx;
   ctx = null;routeResetPending=false;
-  try { old.close(); } catch (_) { /* déjà fermé */ }
+  safeCloseContext(old);
   ensureAudio();
   document.dispatchEvent(new CustomEvent('audio-reset'));
 }
@@ -2221,17 +2233,17 @@ function resetContext() {
 // contexte). Au départ, le contexte est mis en pause proprement ; au retour, il est recréé (les sons chargés restent).
 let hiddenAt = 0;
 export function audioSuspend() {
-  if (!ctx || offline || rec) return;
+  if (!ctx || offline || rec || ctx.state === 'closed') return;
   hiddenAt = Date.now();
-  try { ctx.suspend(); } catch (_) { /* déjà en pause */ }
+  try { Promise.resolve(ctx.suspend?.()).catch(() => {}); } catch (_) { /* déjà en pause ou fermé */ }
 }
 export function audioResume() {
   if (!ctx || offline || rec || !hiddenAt) return false;
   hiddenAt = 0;
   // 3.29.5 : moteur natif : simple reprise (le flux Android n'a pas été rendu ; la saturation au retour concernait
   // WebAudio). Recréer le moteur renvoyait tous les sons au retour de chaque passage en arrière-plan.
-  if (ctx.__native && !routeResetPending) {
-    try { ctx.resume(); const s = ctx.healthStats(); if (!s.failed && ctx.state === 'running') { stats.nativeResumes = (stats.nativeResumes || 0) + 1; return false; } } catch (_) { /* moteur perdu : recréé ci-dessous */ }
+  if (ctx.__native && !routeResetPending && ctx.state !== 'closed') {
+    try { Promise.resolve(ctx.resume?.()).catch(() => {}); const s = ctx.healthStats(); if (!s.failed && ctx.state === 'running') { stats.nativeResumes = (stats.nativeResumes || 0) + 1; return false; } } catch (_) { /* moteur perdu : recréé ci-dessous */ }
   }
   resetContext();
   stats.resumes = (stats.resumes || 0) + 1;
@@ -2239,8 +2251,9 @@ export function audioResume() {
 }
 export function ensureAudio() {
   if (offline) return ctx;
-  if (!ctx) {
+  if (!ctx || ctx.state === 'closed') {
     const AC = window.AudioContext || window.webkitAudioContext;
+    ctx = null;
     ctxHint = wantedHint();
     const options={latencyHint:ctxHint,...(tabletProfile?{sampleRate:48000}:{})};
     if(nativeGraph&&!nativeGraphFailed&&nativeEngineAvailable()){
@@ -2251,12 +2264,14 @@ export function ensureAudio() {
     if(native.__native)native.addEventListener('enginefailure',e=>queueMicrotask(()=>graphFailure(native,e.detail)));
     clockHealth.reset(contextId(ctx));
     try{build();}catch(e){
-      if(!ctx.__native)throw e;const broken=ctx;ctx=null;nativeGraphFailed=true;nativeGraphError=String(e.message||e);broken.close();return ensureAudio();
+      if(!ctx.__native)throw e;const broken=ctx;ctx=null;nativeGraphFailed=true;nativeGraphError=String(e.message||e);safeCloseContext(broken);return ensureAudio();
     }
     const c = ctx;
-    loadDsp(c).then(ok => { if (ok && ctx === c && !offline) upgradeOutput(); });
+    loadDsp(c).then(ok => { if (ok && ctx === c && c.state !== 'closed' && !offline) upgradeOutput(); });
   }
-  if (ctx.state === 'suspended'&&!hiddenAt) ctx.resume();
+  if (ctx.state === 'suspended' && !hiddenAt) {
+    try { Promise.resolve(ctx.resume?.()).catch(() => {}); } catch (_) { /* contexte fermé entre-temps */ }
+  }
   return ctx;
 }
 
@@ -2403,26 +2418,30 @@ function fadeOutStolenVoice(victim, now) {
   (victim.nodes || []).forEach(n => { try { n.stop(now + STEAL_STOP_PAD); } catch (_) { /* déjà arrêtée */ } });
   try { holdGain(victim.out.gain, now); victim.out.gain.linearRampToValueAtTime(0, now + STEAL_FADE_SEC); } catch (_) { /* voix terminée */ }
 }
-function stealFaintest(hint = null) {
+function stealFaintest(hint = null, allowActive = false) {
   const now = ctx.currentTime;
-  const victim = pickMusicalVictim(active, now, { ...(hint || {}), releasedOnly: true });
+  let victim = pickMusicalVictim(active, now, { ...(hint || {}), releasedOnly: true });
+  if ((!victim || !victim.nodes) && allowActive) victim = pickMusicalVictim(active, now, { ...(hint || {}), releasedOnly: false });
   if (!victim || !victim.nodes) return false;
   stats.stolen++; stats.lightStolen = (stats.lightStolen || 0) + 1; active.delete(victim);
   fadeOutStolenVoice(victim, now);
   return true;
 }
-// 3.31.0 / 5.5.1 : Polyphonie adaptative progressive pilotée par la charge DSP (évite les chutes brutales et protège les notes tenues)
+// 3.31.0 / 5.5.5 : Polyphonie adaptative progressive pilotée par la charge DSP (évite les spirales xruns > 100 % et protège les notes tenues)
 function updateAdaptivePolyphony(load) {
   if (offline || !Number.isFinite(load)) return;
-  const minCap = Math.max(32, Math.round(MAX_VOICES * 0.5));
-  if (load >= 0.85) {
+  const minCap = Math.max(24, Math.round(MAX_VOICES * 0.3));
+  if (load >= 1.0) {
+    adaptiveVoiceCap = Math.max(minCap, adaptiveVoiceCap - 18);
+    if (ctx && active.size > minCap) { for (let i = 0; i < 6 && active.size > minCap; i++) if (!stealFaintest(null, active.size > minCap + 8)) break; }
+  } else if (load >= 0.85) {
     adaptiveVoiceCap = Math.max(minCap, adaptiveVoiceCap - 12);
-    if (ctx && active.size > minCap) { for (let i = 0; i < 2 && active.size > minCap; i++) if (!stealFaintest()) break; }
+    if (ctx && active.size > minCap) { for (let i = 0; i < 4 && active.size > minCap; i++) if (!stealFaintest()) break; }
   } else if (load >= 0.72) {
-    adaptiveVoiceCap = Math.max(Math.round(MAX_VOICES * 0.65), adaptiveVoiceCap - 6);
-    if (ctx && active.size > adaptiveVoiceCap) { if (!stealFaintest()) {} }
-  } else if (load < 0.62 && adaptiveVoiceCap < MAX_VOICES) {
-    adaptiveVoiceCap = Math.min(MAX_VOICES, adaptiveVoiceCap + 8);
+    adaptiveVoiceCap = Math.max(Math.round(MAX_VOICES * 0.55), adaptiveVoiceCap - 6);
+    if (ctx && active.size > adaptiveVoiceCap) { for (let i = 0; i < 2 && active.size > adaptiveVoiceCap; i++) if (!stealFaintest()) break; }
+  } else if (load < 0.58 && adaptiveVoiceCap < MAX_VOICES) {
+    adaptiveVoiceCap = Math.min(MAX_VOICES, adaptiveVoiceCap + 6);
   }
 }
 // nombre de voix qui sonnent encore (tests, diagnostic des notes bloquées)
@@ -2442,8 +2461,11 @@ function nativeLoadGuard(c){
  const dx=x!=null&&nativeGuard.xruns!=null?Math.max(0,x-nativeGuard.xruns):0,load=Number(s.load)||0;nativeGuard.xruns=x;nativeGuard.load=load;
  if(!(transport.playing||active.size>0)){nativeGuard.since=0;updateAdaptivePolyphony(0);return;}
  updateAdaptivePolyphony(load);
- // 5.5.1 : en mode fidèle, si le flux natif subit de vrais xruns ou une charge > 92 %, délester en priorité les queues relâchées pour éviter la bascule vers WebAudio (500+ ms).
- if((dx>=2||load>=.92)&&active.size>24){for(let i=0;i<3&&active.size>24;i++)if(!stealFaintest())break;}
+ // 5.5.5 : si le flux natif subit de vrais xruns ou une charge >= 92 %, délester immédiatement queues puis voix faibles pour éviter les pics 4x et la dérive d'horloge.
+ if((dx>=1||load>=.92)&&active.size>24){
+  const allowActive=load>=1.05||dx>=2;
+  for(let i=0;i<6&&active.size>24;i++)if(!stealFaintest(null,allowActive))break;
+ }
  if(load>=.8){if(!nativeGuard.since)nativeGuard.since=now;}else nativeGuard.since=0;
  const sustained=!!nativeGuard.since&&now-nativeGuard.since>=1500;
  if(!sustained&&dx<4)return;
@@ -3318,7 +3340,8 @@ function applyVoicePan(v, deltaPan) {
 function fadeVoiceEnd(param,start,end,valueAt){if(end<=start){param.cancelScheduledValues(start);param.setValueAtTime(0,start);return;}const at=Math.max(start,end-.008);if(param.cancelAndHoldAtTime)param.cancelAndHoldAtTime(at);else{param.cancelScheduledValues(at);param.setValueAtTime(Math.max(0,valueAt(at)),at);}param.linearRampToValueAtTime(0,end);}
 function voiceBankGain(name,v){
  const id=v.busId||v.instId;
- return bankGain(name,{external:!!sampleMeta(name)?.pack&&!!sampleMeta(name)?.mapped,track:id,...downstreamGain(trackRack[id],activeMastering())});
+ const hasLimiter=!!(buses[id]?.guard||buses[id]?.boost||bankBoost(name)||ctx?.supports?.('tplimiter'));
+ return bankGain(name,{external:!!sampleMeta(name)?.pack&&!!sampleMeta(name)?.mapped,track:id,hasLimiter,...downstreamGain(trackRack[id],activeMastering())});
 }
 function playRecordedTransition(v,s,name,midi,t,dur,vel,opts){
  const r=s.region,tail=getSample(name,r.tailId,true);if(!tail)throw Error('Tenue du legato non préchargée');
@@ -3371,9 +3394,12 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
   }
  }
  if(r.micBus!==undefined&&v.graph?.inputFor){const micIn=v.graph.inputFor(r.micBus),outlet=v.pan||v.out;outlet.disconnect();outlet.connect(micIn);v.destination=micIn;}
- const ctlv=r.ctl?regionControls(r,v.busId,opts.ctlCurve):null,liveMicGain=r.ctl?.some(q=>q.p==='AMP_VOLUME'||q.p==='AMP_DB');if(ctlv&&ctlv.gain<=1e-4&&!liveMicGain){dropVoice(v);return;}
- // Keep initially muted layers available on sustained notes, subject to the live CPU limit.
- const liveSwitch=ctlv?.layerOn!==undefined&&!lightActive()&&r.loopMode!=='one_shot'&&(opts.liveHeld||dur>.15);
+ const ctlv=r.ctl?regionControls(r,v.busId,opts.ctlCurve):null,liveMicGain=r.ctl?.some(q=>q.p==='AMP_VOLUME'||q.p==='AMP_DB');
+ const largeGroup=(v.noteGroup?.length||1)>4;
+ const keepSilentLive=!offline&&!lightActive()&&!largeGroup&&nativeGuard.load<.75&&(opts.liveHeld||dur>.15);
+ if(ctlv&&ctlv.gain<=1e-4&&!ctlv.curved.length&&(!liveMicGain||!keepSilentLive)){dropVoice(v);return;}
+ // Keep initially muted layers available on modest sustained notes, but never spawn silent zombies on massive multi-mic/multi-layer banks or under DSP load.
+ const liveSwitch=ctlv?.layerOn!==undefined&&keepSilentLive&&r.loopMode!=='one_shot';
  if(!liveSwitch&&ctlv?.layerOn<.5){dropVoice(v);return;}
  const instrumentObj=v.instId?inst(v.instId):null;
  const voicing=!faithfulPlayback()&&!opts._releaseSample?importedVoicing(sampleMeta(name)):null;
@@ -3538,8 +3564,11 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
   }
  }
  else if(!authoredFilter&&!faithfulPlayback()&&!opts._releaseSample&&r.art!=='__ir'&&!isPerc&&!r.extraFilters?.length&&!r.filterHz&&!r.filterCc&&!r.filterLfo&&!r.fenv&&r.filVelTrack===undefined){
-  // 3.29.41 (Lot 3) + 3.30.3 : filtre passe-bas 12 dB/oct dynamique + compensation de transposition haute dans VoiceNode fusionné
-  const fc=Math.max(200,Math.min(ctx.sampleRate*.49,velocityFilterCutoff(vel,{fMin:voicing?.minHz??2400})));
+  // 3.29.41 (Lot 3) + 5.5.5 : filtre passe-bas doux à la vélocité ; sur une banque multi-couches déjà enregistrée
+  // par nuances (pp/mp/mf/ff), garder un plancher ouvert (6,2 kHz) pour ne pas ternir deux fois les nuances moyennes.
+  const velLayers=mappedVelocityLayers(sampleMeta(name),r);
+  const fMin=velLayers>1?Math.max(voicing?.minHz??2400,6200):(voicing?.minHz??2400);
+  const fc=Math.max(200,Math.min(ctx.sampleRate*.49,velocityFilterCutoff(vel,{fMin})));
   const needDiscreteFilter=!!r.filterLfo||!!r.filterCc||wantSustainLfo;
   if(fc<16000||needDiscreteFilter){
    if(!needDiscreteFilter&&output===v.out&&!!v.out.isPupitreVoice&&!r.vibrato&&!r.ampLfo&&!v.out.sourceUsed){
@@ -3570,14 +3599,25 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
    // lieu de battre l'une contre l'autre (creux et petit accroc à chaque liaison)
    for(const x of v.polyphony?.list||[])if(x!==v&&x.busId===v.busId&&x.instId===v.instId&&x.midi===prev.midi&&x.scheduledStart===prev.scheduledStart&&x.mappedSources&&x.legatoFollowAt!==start&&!((x.glideEnd??0)>start)){x.legatoFollowAt=start;for(const s0 of x.mappedSources)try{s0.detune.setValueAtTime(0,start);s0.detune.linearRampToValueAtTime(-cents,start+g);}catch(_){/* prise déjà arrêtée */}stats.legatoFollows=(stats.legatoFollows||0)+1;}}}
  if(!oneShot&&start>=off){dropVoice(v);return;}
- // 3.29.41 (Lot 2) : courbe de vélocité exponentielle musicale (-34 dB, gamma 0.75) respectant amp_veltrack
+ // 3.29.41 (Lot 2) + 5.5.5 : courbe de vélocité musicale adaptée au nombre de couches ; Decent Sampler met
+ // ampVelTrack=1 par défaut sur toutes les régions, ne pas écraser la courbe adaptative (-16 dB multi-couches / -24 dB mono)
  const velTrack=ctlv?.ampVelTrack??r.ampVelTrack;
  const layers=mappedVelocityLayers(sampleMeta(name),r);
- const adaptiveVelocity=layers>1?{dynamicRangeDb:18,gamma:.68}:{dynamicRangeDb:26,gamma:.72};
- const velocity=r.velocityMode==='linear'&&r.ctl?.some(q=>q.p==='AMP_VEL_TRACK')?1:velocityGain(vel,velTrack!==undefined||faithfulPlayback()?{ampVelTrack:velTrack}:adaptiveVelocity);
+ const adaptiveVelocity=layers>1?{dynamicRangeDb:16,gamma:.65}:{dynamicRangeDb:24,gamma:.7};
+ const velOpts=faithfulPlayback()?{ampVelTrack:velTrack}:(velTrack!==undefined?{...adaptiveVelocity,ampVelTrack:velTrack}:adaptiveVelocity);
+ const velocity=r.velocityMode==='linear'&&r.ctl?.some(q=>q.p==='AMP_VEL_TRACK')?1:velocityGain(vel,velOpts);
  const importedBank=!!sampleMeta(name)?.pack||String(name).startsWith('pk_ext_');
- const sameBusVoices=!faithfulPlayback()&&v.polyphony?.list?v.polyphony.list.filter(x=>!x.cancelled&&x.busId===v.busId&&(x.end??Infinity)>start).length:1;
- const polyTrim=faithfulPlayback()?1:polyDensityGain(sameBusVoices,importedBank);
+ // Compter les notes musicales distinctes (pas les couches micro d'une même note) pour ne pas écraser une banque multi-micros
+ let sameBusNotes=1;
+ if(!faithfulPlayback()&&v.polyphony?.list){
+  const seen=new Set();
+  for(const x of v.polyphony.list){
+   if(x.cancelled||x.busId!==v.busId||(x.end??Infinity)<=start)continue;
+   seen.add(x.joinParent||x);
+  }
+  sameBusNotes=Math.max(1,seen.size);
+ }
+ const polyTrim=faithfulPlayback()?1:polyDensityGain(sameBusNotes,importedBank);
  const peak=.75*velocity*(gesture?.gain??1)*10**((r.volume||0)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1)*polyTrim;
  const wasAutoTrimmed=keepTrim&&!!(r.autoTrimmed||s.autoTrimmed||autoTrimSec>0);
  const velAttackOffset=(r.vel2attack||0)*Math.max(0,Math.min(1,vel));
@@ -4646,17 +4686,33 @@ function trySample(v, instId, midi, t, dur, vel, opts, fallback = null) {
     }
     const event=selected.some(r=>r.decentChoke)?decentNoteEvent(selected,t):null;v.decentEvent=event;
     if(selected.length>1){
-      if(pe.pack){
-        const weights=selected.map(r=>{
-          const c=r.ctl?regionControls(r,v.busId,opts.ctlCurve):null;
-          const bg=r.behavior?behaviorGain(r.behavior,midi,vel/(opts.velK||1),trackControls[v.busId]):1;
-          return c?.layerOn<.5?0:(c?.gain??1)*bg*10**((r.volume||0)/20);
-        });
-        opts={...opts,importTrim:layerTrim(weights)};
+      const entries=selected.map((r,index)=>{
+        const c=r.ctl?regionControls(r,v.busId,opts.ctlCurve):null;
+        const bg=r.behavior?behaviorGain(r.behavior,midi,vel/(opts.velK||1),trackControls[v.busId]):1;
+        const hasCurve=!!(c?.curved?.length||(r.behavior&&opts.ctlCurve&&Object.keys(opts.ctlCurve).length));
+        const weight=c?.layerOn<.5?0:(c?.gain??1)*bg*10**((r.volume||0)/20);
+        const ready=!offline&&!!getPlaybackSample(ctx,name,r.id,true);
+        return {r,index,weight,hasCurve,ready,micBus:r.micBus??null,pan:r.pan||0};
+      });
+      const keepSilent=offline||selected.length<=4||(!!opts.liveHeld&&selected.length<=8&&!lightActive()&&nativeGuard.load<.75);
+      const maxLayers=offline||faithfulPlayback()?Infinity:(lightActive()||active.size>=56||nativeGuard.load>=.85)?2:(active.size>=32||nativeGuard.load>=.65)?4:6;
+      const pruned=pruneNoteLayers(entries,{maxLayers,keepSilent});
+      if(pruned.silentSkipped)stats.silentLayersSkipped=(stats.silentLayersSkipped||0)+pruned.silentSkipped;
+      if(pruned.capped)stats.layerCapped=(stats.layerCapped||0)+pruned.capped;
+      const kept=pruned.kept;
+      if(!kept.length){dropVoice(v);return true;}
+      if(pe.pack&&kept.length>1){
+        const distinctMics=new Set(kept.map(x=>x.micBus).filter(m=>m!=null)).size>1;
+        const distinctPans=new Set(kept.map(x=>Math.round((x.pan||0)*10))).size>1;
+        opts={...opts,importTrim:layerTrim(kept.map(x=>x.weight),{uncorrelated:distinctMics||distinctPans})};
         if(opts.importTrim<1)stats.importLayerTrims=(stats.importLayerTrims||0)+1;
       }
-      const group=[];dropVoice(v);for(const r of selected){const child=voiceOut(inst(instId),t,opts.bus||null,null,group,{midi,vel});child.joinParent=v;child.noteRelease=v.noteRelease;child.scheduledStart=t;child.noteOff=t+dur;child.instId=instId;child.selection=r;child.decentEvent=event;trySample(child,instId,midi,t,dur,vel,opts,fallback);group.push(child);}v.group=group;return true;}
-    if(!selected.length){if(!offline&&dur>=119){const rs=sampleMeta(name).regions.filter(r=>!r.recordedInterval);document.dispatchEvent(new CustomEvent('sample-note-unmapped',{detail:'Note MIDI '+midi+' · vélocité '+Math.round(vel*127)+' sans zone dans cette banque'+(rs.length?' (notes '+Math.min(...rs.map(r=>r.lokey))+'–'+Math.max(...rs.map(r=>r.hikey))+')':'')}));}dropVoice(v);return true;}v.selection=selected[0];
+      if(kept.length===1){v.selection=kept[0].r;}
+      else{
+        const group=[];dropVoice(v);for(const {r} of kept){const child=voiceOut(inst(instId),t,opts.bus||null,null,group,{midi,vel});child.joinParent=v;child.noteRelease=v.noteRelease;child.scheduledStart=t;child.noteOff=t+dur;child.instId=instId;child.selection=r;child.decentEvent=event;trySample(child,instId,midi,t,dur,vel,opts,fallback);group.push(child);}v.group=group;return true;
+      }
+    }
+    if(!selected.length){if(!offline&&dur>=119){const rs=sampleMeta(name).regions.filter(r=>!r.recordedInterval);document.dispatchEvent(new CustomEvent('sample-note-unmapped',{detail:'Note MIDI '+midi+' · vélocité '+Math.round(vel*127)+' sans zone dans cette banque'+(rs.length?' (notes '+Math.min(...rs.map(r=>r.lokey))+'–'+Math.max(...rs.map(r=>r.hikey))+')':'')}));}dropVoice(v);return true;}if(!v.selection)v.selection=selected[0];
   }
   const selection=v.selection || selectRegion(name,midi,vel/(opts.velK||1),opts);if(selection)v.selection=selection;
   let key=selection?selection.id:nearestKey(name,midi);

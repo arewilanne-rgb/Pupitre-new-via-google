@@ -311,8 +311,9 @@ export function presetGroups(type,instrument){
  return groups;
 }
 
-// 3.29.41 (Lot 5) : profil EQ léger « Relief & Présence » pour les banques acoustiques de base
-// (cordes, piano/claviers, vents, chœurs, cordes pincées).
+// 3.29.41 (Lot 5) + 5.5.5 : profil EQ léger « Relief & Présence » pour les banques acoustiques de base
+// et contour acoustique sur mesure (chaleur du bois, désengorgement du bas-médium, clarté d'archet/marteau)
+// pour les instruments importés afin qu'ils ne sonnent plus fades ou renfermés face à l'orchestre intégré.
 export const PRESENCE_ACOUSTIC_FAMILIES=new Set(['cordes','claviers','bois','cuivres','voix','pincees']);
 export const PRESENCE_EQ_PROFILE=Object.freeze({
  id:'relief-presence',
@@ -323,9 +324,61 @@ export const PRESENCE_EQ_PROFILE=Object.freeze({
   Object.freeze({type:'peaking',frequency:3500,Q:1.1,gain:2.2}),
  ]),
 });
+const IMPORTED_PRESENCE_PROFILES=Object.freeze({
+ cordes:Object.freeze({id:'imported-strings',name:'Relief Cordes',bands:Object.freeze([
+  Object.freeze({type:'peaking',frequency:190,Q:0.85,gain:1.4}),
+  Object.freeze({type:'peaking',frequency:430,Q:1.35,gain:-1.4}),
+  Object.freeze({type:'peaking',frequency:3150,Q:1.05,gain:1.8}),
+  Object.freeze({type:'highshelf',frequency:9200,Q:0.7,gain:1.0}),
+ ])}),
+ claviers:Object.freeze({id:'imported-keys',name:'Relief Claviers',bands:Object.freeze([
+  Object.freeze({type:'peaking',frequency:160,Q:0.85,gain:1.2}),
+  Object.freeze({type:'peaking',frequency:390,Q:1.3,gain:-1.3}),
+  Object.freeze({type:'peaking',frequency:2850,Q:1.0,gain:1.6}),
+  Object.freeze({type:'highshelf',frequency:9800,Q:0.7,gain:1.0}),
+ ])}),
+ bois:Object.freeze({id:'imported-winds',name:'Relief Bois',bands:Object.freeze([
+  Object.freeze({type:'peaking',frequency:230,Q:0.9,gain:1.2}),
+  Object.freeze({type:'peaking',frequency:520,Q:1.35,gain:-1.2}),
+  Object.freeze({type:'peaking',frequency:3100,Q:1.05,gain:1.7}),
+ ])}),
+ cuivres:Object.freeze({id:'imported-brass',name:'Relief Cuivres',bands:Object.freeze([
+  Object.freeze({type:'peaking',frequency:190,Q:0.85,gain:1.4}),
+  Object.freeze({type:'peaking',frequency:460,Q:1.3,gain:-1.1}),
+  Object.freeze({type:'peaking',frequency:2650,Q:1.0,gain:1.8}),
+ ])}),
+ voix:Object.freeze({id:'imported-choir',name:'Relief Voix',bands:Object.freeze([
+  Object.freeze({type:'peaking',frequency:210,Q:0.9,gain:1.2}),
+  Object.freeze({type:'peaking',frequency:450,Q:1.4,gain:-1.5}),
+  Object.freeze({type:'peaking',frequency:3400,Q:1.05,gain:1.9}),
+  Object.freeze({type:'highshelf',frequency:9600,Q:0.7,gain:1.1}),
+ ])}),
+ pincees:Object.freeze({id:'imported-plucked',name:'Relief Cordes pincées',bands:Object.freeze([
+  Object.freeze({type:'peaking',frequency:180,Q:0.85,gain:1.2}),
+  Object.freeze({type:'peaking',frequency:420,Q:1.35,gain:-1.1}),
+  Object.freeze({type:'peaking',frequency:3550,Q:1.0,gain:1.8}),
+ ])}),
+});
+function inferImportedAcousticFamily(instrument){
+ if(PRESENCE_ACOUSTIC_FAMILIES.has(instrument.fam))return instrument.fam;
+ if(instrument.fam!=='rares')return null;
+ const s=`${instrument.nom||''} ${instrument.name||''} ${instrument.id||''}`.toLowerCase();
+ if(/\b(drum|perc|kit|kick|snare|taiko|tom|cym|gong|hit|boom|impact|sfx|fx|synth|sub|drone|pad|braam|riser)\b/.test(s))return null;
+ if(/(violin|violon|cello|violoncelle|viola|alto|bass|contrebasse|string|corde|fiddle|spurs|chamber|erhu|nyckelharpa)/.test(s))return 'cordes';
+ if(/(piano|felt|upright|grand|celesta|clav|harpsi|organ|orgue|rhodes|wurli|key)/.test(s))return 'claviers';
+ if(/(choir|choeur|chœur|vocal|voice|voix|soprano|tenor|alto|singer|spellsinger|chant)/.test(s))return 'voix';
+ if(/(horn|cor|trumpet|trompette|trombone|tuba|brass|cuivre|flugel)/.test(s))return 'cuivres';
+ if(/(flute|flûte|oboe|hautbois|clarinet|bassoon|sax|duduk|shakuhachi|whistle|ocarina|woodwind)/.test(s))return 'bois';
+ if(/(harp|harpe|guitar|guitare|lute|mandolin|koto|zither|banjo|dulcimer|kalimba|marimba|pluck)/.test(s))return 'pincees';
+ return null;
+}
 export function presenceProfileFor(instrument){
- if(!instrument||instrument.missing||instrument.hybrid||instrument.pack)return null;
+ if(!instrument||instrument.missing||instrument.hybrid||instrument.kit||instrument.drum||instrument.hits)return null;
  if(instrument.presenceEq===false)return null;
+ if(instrument.pack){
+  const fam=inferImportedAcousticFamily(instrument);
+  return fam?IMPORTED_PRESENCE_PROFILES[fam]:null;
+ }
  return PRESENCE_ACOUSTIC_FAMILIES.has(instrument.fam)?PRESENCE_EQ_PROFILE:null;
 }
 

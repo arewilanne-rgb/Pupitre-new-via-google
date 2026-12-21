@@ -20,8 +20,9 @@ export function repairDecentXml(text){
   return '<'+name+[...seen].map(([k,v])=>' '+k+'='+v).join('')+(slash?'/':'')+'>';});
 }
 export function parseDecentXml(text){
- let doc=new DOMParser().parseFromString(text,'application/xml');
- if(doc.querySelector('parsererror'))doc=new DOMParser().parseFromString(repairDecentXml(text),'application/xml');
+ const spaced=repairAttributeSpacing(text);
+ let doc=new DOMParser().parseFromString(spaced,'application/xml');
+ if(doc.querySelector('parsererror')||doc.getElementsByTagName?.('parsererror')?.length||doc.documentElement?.nodeName!=='DecentSampler')doc=new DOMParser().parseFromString(repairDecentXml(spaced),'application/xml');
  return doc;
 }
 // 3.26.10 : preset avec interface et effets → version statique fidèle à son état par défaut. Les boutons de volume
@@ -111,8 +112,8 @@ export function staticDecent(text,{variant=null}={}){
  // 3.29.26 : forme des conversions Pianobook (DK Solo Cello Spurs, Felt & Fog) : <binding level="ui" type="labeled_knob"
  // parameter="value" position=N>. Lue comme la forme standard (type control, VALUE) quand N vise bien un bouton rotatif ou
  // un curseur (CC1 → Dynamics, CC11 → Expression) ; si N vise une case ou un décor, la liaison reste ignorée.
- for(const b of root.querySelectorAll(':scope > midi > cc > binding'))if(b.getAttribute('level')==='ui'&&/^(control|labeled[_-]knob|knob|slider|labeled[_-]slider)$/i.test(b.getAttribute('type')||'')&&/^value$/i.test(b.getAttribute('parameter')||'')){
-  const target=uiControls[Number(b.getAttribute('controlIndex')??b.getAttribute('position'))];
+ for(const b of root.querySelectorAll(':scope > midi > cc > binding'))if(b.getAttribute('level')==='ui'&&/^(control|labeled[_-]knob|knob|slider|labeled[_-]slider)$/i.test(b.getAttribute('type')||'')&&(!b.hasAttribute('parameter')||/^value$/i.test(b.getAttribute('parameter')||''))){
+  const target=b.hasAttribute('tags')?uiControls.find(e=>(e.getAttribute('tags')||'').split(',').map(q=>q.trim()).some(t=>b.getAttribute('tags').split(',').includes(t))):uiControls[Number(b.getAttribute('controlIndex')??b.getAttribute('position'))];
   if(target&&/^(labeled-knob|knob|slider|labeled-slider|control)$/i.test(target.nodeName)){b.setAttribute('type','control');b.setAttribute('parameter','VALUE');}}
  const positional=[...root.querySelectorAll(':scope > midi > cc > binding')].filter(b=>b.getAttribute('parameter')==='VALUE'&&b.getAttribute('type')==='control'&&b.getAttribute('level')==='ui'&&!b.hasAttribute('tags'));
  // A few older presets (the supplied Epharus XML) point CC1 at a label.
@@ -191,7 +192,7 @@ export function staticDecent(text,{variant=null}={}){
     else if(b.hasAttribute('factor')){const f=num(b.getAttribute('factor'),1);lo*=f;hi*=f;} // 3.26.23 : « factor » (bouton en pourcentage)
     let x;
     if(cc){x=tab?invertTable(tab,e[key]):Math.max(0,Math.min(1,(e[key]-lo)/((hi-lo)||1)));}
-    else{const raw=num(control.getAttribute('value')??control.getAttribute('defaultValue'),e[key]);x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));e[key]=tab?evalTable(tab,x):lo+(hi-lo)*x;}
+    else{const raw=num(control.getAttribute('value')??control.getAttribute('defaultValue'),e[key]);x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));const val=tab?evalTable(tab,x):lo+(hi-lo)*x;e[key]=key==='hz'?Math.max(20,Math.min(22000,val)):key==='res'?Math.max(.01,Math.min(10,val)):key==='time'?Math.max(.001,Math.min(4,val)):key==='fb'?Math.max(0,Math.min(.92,val)):Math.max(0,Math.min(1,val));}
     const nm=cc?((key==='hz'?'Filtre':key==='res'?'Résonance':e.type==='delay'?'Écho':'Réverbération')+' · CC'+control.getAttribute('number')):((l=>l.length>2?l:'')(control.getAttribute('label')||'')||control.getAttribute('parameterName')||control.getAttribute('label')||'');
     const ccn=cc?Number(control.getAttribute('number')):ccOf.get(control);
     if(!controls.some(c=>c.el===control))controls.push({el:control,id:'c'+controls.length,label:(FXNAME[nm.toLowerCase()]||nm||'Effet').slice(0,40),d:+x.toFixed(4),kind:'fx',lo,hi,unit:key==='time'?'s':key==='hz'?'Hz':key==='res'?'q':'%',...(tab?{t:tab}:{}),...(Number.isInteger(ccn)&&ccn>=0&&ccn<=127?{cc:ccn}:{}),fx:{i,k:key}});
@@ -401,12 +402,23 @@ export function parseDecent(text){
   }
  }
  if(!out.length)throw Error('Decent Sampler : aucune zone active');
- const sequences=new Map();for(const r of out)if(r.decentRR){const key=[...(r.rrMode?[r.rrMode,r.decentRRGroup]:[]),r.root,r.lokey,r.hikey,r.lovel,r.hivel,r.rrLength,r.trigger||'attack'].join(':');if(!sequences.has(key))sequences.set(key,[]);sequences.get(key).push(r);}
- for(const [key,rs]of sequences){const n=rs[0].rrLength||Math.max(...rs.map(r=>r.seq));if(!Number.isInteger(n)||n<1||n>100||rs.some(r=>!Number.isInteger(r.seq)||r.seq<1||r.seq>n)||Array.from({length:n},(_,i)=>i+1).some(i=>!rs.some(r=>r.seq===i)))throw Error('Decent Sampler : séquence round-robin incomplète');for(const r of rs){r.rrLength=n;r.rrGroup='ds:'+key;}}
+ const sequences=new Map();for(const r of out)if(r.decentRR){const key=[...(r.rrMode?[r.rrMode,r.decentRRGroup]:[]),r.root,r.lokey,r.hikey,r.lovel,r.hivel,r.trigger||'attack'].join(':');if(!sequences.has(key))sequences.set(key,[]);sequences.get(key).push(r);}
+ let rrCompacted=0;
+ for(const [key,rs]of sequences){
+  if(rs.some(r=>!Number.isInteger(r.seq)||r.seq<0||r.seq>100||!Number.isInteger(r.rrLength)||r.rrLength<0||r.rrLength>100))throw Error('Decent Sampler : séquence round-robin invalide');
+  if(rs.some(r=>r.seq===0))for(const r of rs)r.seq+=1;
+  const seqs=[...new Set(rs.map(r=>r.seq))].sort((a,b)=>a-b);
+  const declared=Math.max(0,...rs.map(r=>r.rrLength));
+  const complete=seqs.length>=1&&seqs[0]===1&&seqs[seqs.length-1]===seqs.length&&(!declared||declared===seqs.length);
+  if(!complete)rrCompacted+=rs.length;
+  const n=seqs.length;
+  for(const r of rs){r.seq=seqs.indexOf(r.seq)+1;r.rrLength=n;if(n>1)r.rrGroup='ds:'+key;else{delete r.rrGroup;delete r.rrMode;}}
+ }
  for(const r of out){delete r.decentRR;delete r.decentRRGroup;}
  if(out.some(r=>r.envelopeCurves?.some(x=>x!==0)))notices.push({name:'Courbes d’enveloppe non linéaires',text:'Courbes d’attaque, de déclin et de relâchement de l’auteur reproduites (forme approchée par segments ; relâchement courbé quand il est linéaire chez l’auteur).'});
  // 3.29.26 : maintien supérieur à 1 (DK Solo Cello Spurs, converti depuis Kontakt : sustain="2") : ramené au plein niveau
  if(sustainOver)notices.push({name:'Maintien d’enveloppe',text:'Le preset indique un maintien de '+sustainOver+' (au-delà du maximum 1 de Decent) : ramené à 1, plein niveau.'});
+ if(rrCompacted)notices.push({name:'Prises alternées (round-robin)',text:rrCompacted+' zone(s) avaient une séquence round-robin incomplète dans le preset source : les prises disponibles ont été réindexées pour rester jouables.'});
  if(disabled)notices.push({name:'Zones désactivées',text:disabled+' zone(s) désactivée(s) ou muette(s) dans le preset source, non importée(s).'});
  return {name:root.getAttribute('name')||'Instrument Decent Sampler',regions:out,notices};
 }

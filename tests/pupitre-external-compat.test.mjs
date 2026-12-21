@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import { FREE_CATEGORIES, FREE_INSTRUMENTS, FREE_DISCOVERIES } from '../app/src/main/assets/www/js/free-instruments.js';
 import { EXTERNAL_INSTRUMENTS, externalInstrument } from '../app/src/main/assets/www/js/external-catalog.js';
 import { parseStaticExternalDecent, analyseExternalPreset } from '../app/src/main/assets/www/js/external-import.js';
 import { staticDecent, parseDecent } from '../app/src/main/assets/www/js/decent.js';
+import { inspectDecentPreset } from '../app/src/main/assets/www/js/decent-staged.js';
 import { validateDecentMetadata } from '../app/src/main/assets/www/js/decent-metadata.js';
 
 // Minimal XML DOMParser / XMLSerializer shim for Node.js
@@ -348,3 +350,113 @@ test('Decent mic buses with gain, chorus, and reverb effects pass validateDecent
   };
   assert.doesNotThrow(() => validateDecentMetadata(meta));
 });
+
+test('Decent Sampler round-robin handles omitted seqLength, sparse/incomplete takes, mixed seqLength, 0-based seqPosition, and CC1 without parameter=VALUE', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<DecentSampler pluginVersion="1">
+  <ui width="812" height="375">
+    <tab name="main">
+      <label x="10" y="10" width="60" height="20" text="Cutoff"/>
+      <control x="10" y="40" label="Cutoff" width="80" height="80" type="float" minValue="60" maxValue="22000" value="22000">
+        <binding type="effect" level="instrument" position="0" parameter="FX_FILTER_FREQUENCY"/>
+      </control>
+      <control x="100" y="40" label="Resonance" width="80" height="80" type="float" minValue="0" maxValue="1" value="0">
+        <binding type="effect" level="instrument" position="0" parameter="FX_FILTER_RESONANCE"/>
+      </control>
+    </tab>
+  </ui>
+  <effects>
+    <effect type="lowpass_4pl" frequency="22000"/>
+  </effects>
+  <midi>
+    <cc number="1">
+      <binding level="ui" type="control" position="1" translation="linear" translationOutputMin="60" translationOutputMax="22000"/>
+    </cc>
+  </midi>
+  <groups seqMode="round_robin">
+    <group name="Gap RR1" seqLength="3" seqPosition="1">
+      <sample path="Samples/C4_RR1.wav" rootNote="60" loNote="60" hiNote="60"/>
+    </group>
+    <group name="Gap RR3" seqPosition="3"ampVelTrack="1">
+      <sample path="Samples/C4_RR3.wav" rootNote="60" loNote="60" hiNote="60"/>
+    </group>
+    <group name="Lone RR2" seqPosition="2">
+      <sample path="Samples/C5_RR2.wav" rootNote="72" loNote="72" hiNote="72"/>
+    </group>
+    <group name="Zero0" seqPosition="0">
+      <sample path="Samples/C3_RR0.wav" rootNote="48" loNote="48" hiNote="48"/>
+    </group>
+    <group name="Zero1" seqPosition="1">
+      <sample path="Samples/C3_RR1.wav" rootNote="48" loNote="48" hiNote="48"/>
+    </group>
+  </groups>
+</DecentSampler>`;
+  const st = staticDecent(xml);
+  const parsed = parseDecent(st.text);
+
+  // CC1 without explicit parameter="VALUE" must bind to Cutoff control
+  const cutoff = st.controls.find(c => c.label === 'Cutoff');
+  assert.ok(cutoff, 'Cutoff control should be present');
+  assert.equal(cutoff.cc, 1, 'CC1 should bind to Cutoff even when parameter="VALUE" is omitted');
+
+  // Zero resonance default must be clamped > 0 so pack validation succeeds
+  assert.ok(st.fx[0].res >= 0.01, 'Filter resonance should be clamped >= 0.01');
+
+  // Gap RR1/RR3 (with mixed seqLength=3 and omitted seqLength + missing attribute space) compacts cleanly to 1..2
+  const c4 = parsed.regions.filter(r => r.root === 60);
+  assert.equal(c4.length, 2);
+  assert.deepEqual(c4.map(r => r.seq).sort(), [1, 2]);
+  assert.ok(c4.every(r => r.rrLength === 2 && r.rrGroup === c4[0].rrGroup));
+
+  // Lone RR2 degrades to single playable take without rrGroup/rrMode
+  const c5 = parsed.regions.filter(r => r.root === 72);
+  assert.equal(c5.length, 1);
+  assert.equal(c5[0].seq, 1);
+  assert.equal(c5[0].rrLength, 1);
+  assert.equal(c5[0].rrGroup, undefined);
+
+  // 0-based RR0/RR1 shifts cleanly to 1..2
+  const c3 = parsed.regions.filter(r => r.root === 48);
+  assert.equal(c3.length, 2);
+  assert.deepEqual(c3.map(r => r.seq).sort(), [1, 2]);
+  assert.ok(c3.every(r => r.rrLength === 2 && r.rrGroup === c3[0].rrGroup));
+
+  // Transparent notice emitted for compacted round-robin sequences
+  assert.ok(parsed.notices.some(n => /round-robin/i.test(n.name)));
+
+  // Passes validateDecentMetadata cleanly
+  const meta = {
+    id: 'pk_ext_rr',
+    instruments: [{ id: 'pk_ext_rr_i0', sample: 'pk_ext_rr_i0', controls: st.controls }],
+    manifest: {
+      pk_ext_rr_i0: {
+        dfx: { version: 1, chain: st.fx },
+        regions: parsed.regions.map((r, i) => ({ ...r, id: 'r' + i, file: 'pk_ext_rr_i0/r' + i + '.wav' }))
+      }
+    }
+  };
+  assert.doesNotThrow(() => validateDecentMetadata(meta));
+});
+
+test('NFO Alternative Chamber Strings presets (Longs, Low Drone, Lower Drone) inspect cleanly with CC1 Cutoff and 2x round-robin', async () => {
+  const diagPath = 'public/assets/aistudio/Pupitre-import-diagnostic__2__4c20b0ea.json';
+  if (!fs.existsSync(diagPath)) return;
+  const diag = JSON.parse(fs.readFileSync(diagPath, 'utf8'));
+  assert.equal(diag.texts.length, 3);
+  for (const entry of diag.texts) {
+    const list = await inspectDecentPreset(entry.text, entry.name);
+    assert.equal(list.length, 1, `${entry.name} should yield 1 program`);
+    const parsed = list[0].parsed;
+    assert.equal(parsed.regions.length, 96, `${entry.name} should have all 96 regions`);
+    assert.ok(parsed.regions.every(r => r.rrLength === 2 && (r.seq === 1 || r.seq === 2)), `${entry.name} should preserve 2-take RR`);
+    const cutoff = parsed.controls?.find(c => c.label === 'Cutoff');
+    assert.ok(cutoff && cutoff.cc === 1, `${entry.name} should bind CC1 to Cutoff`);
+    if (/Longs\.dspreset$/i.test(entry.name)) {
+      assert.equal(parsed.controls.length, 13, 'Longs should expose all 4 mics + ADSR + Filter + Reverb controls');
+    }
+    if (/Lower Drone\.dspreset$/i.test(entry.name)) {
+      assert.equal(parsed.regions[0].tune, -3600, 'Lower Drone should preserve -36 semitone groupTuning');
+    }
+  }
+});
+

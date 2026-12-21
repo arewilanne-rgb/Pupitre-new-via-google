@@ -1,145 +1,147 @@
 // The same musical controls feed the live bus, sequencer and native bounce.
+// 5.5.5 : Organic Acoustic Staging & Musical Expression Engine — concert-hall early reflections,
+// ribbon/Decca-tree microphone tonal sculpting, natural phrase breathing, and human-scale vibrato.
 const unit=x=>Number.isFinite(x)?Math.max(0,Math.min(1,x)):0;
 const lin=db=>10**(db/20);
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
 
 // [name, desc, vib, wide, space, air, bow, bass] — preserved tuple shape for UI and tests.
 export const SCENES=Object.freeze({
- richter:['Richter','Feutré, chambre chaude, vibrato tardif et velouté',.84,.38,.44,-.18,.78,.28],
- nord:['Épopée nordique','Grave massif, fjord sombre, ensemble ample et profond',.48,.92,.84,-.62,.52,.98],
- wonder:['Émerveillement','Soie lumineuse, halo flottant et attaques suspendues',.66,.80,.95,1,.50,.18],
- drama:['Tragédie','Archet tendu, vibrato intense immédiat et glissés chantants',1,.64,.76,.26,1,.52],
- cathedral:['Cathédrale','Nef monumentale, réflexions lointaines et longue résonance',.44,.72,1,.56,.46,.54],
- hero:['Héroïque','Poitrine franche, section large, attaque ciselée et brillante',.58,.96,.58,.86,.34,.74],
- dark:['Obscurité','Ombre dense, voile feutré bas et tension abyssale',.42,.74,.86,-1,.62,.94],
- fragile:['Fragilité','Soliste tout proche, souffle intime et frémissement délicat',.62,.16,.24,-.34,.74,.05],
- peak:['Apothéose','Scène panoramique, lumière dorée, climax et graves au sommet',.92,1,.98,.96,.68,1]
+ richter:['Richter','Chambre de bois, micro ruban proche, archet feutré et vibrato tardif',.72,.34,.36,-.18,.82,.26],
+ nord:['Épopée nordique','Grande salle nordique, assise grave profonde et réverbération veloutée',.44,.82,.78,-.45,.56,.94],
+ wonder:['Émerveillement','Salle lumineuse, soie aérienne, halo cristallin et phrasé suspendu',.58,.78,.86,.95,.54,.18],
+ drama:['Tragédie','Soliste au premier plan, présence d’archet tendue et vibrato passionné',.92,.56,.68,.30,.96,.48],
+ cathedral:['Cathédrale','Nef de pierre monumentale, pré-délai clair et longue résonance sacrée',.40,.70,1,.48,.48,.52],
+ hero:['Héroïque','Scène de film au premier rang, attaque franche, poitrine ample et éclat',.52,.86,.52,.82,.36,.72],
+ dark:['Obscurité','Clair-obscur cinématique, grave dense et timbre velouté sous tension',.38,.66,.76,-.88,.64,.90],
+ fragile:['Fragilité','Micro tout proche, souffle nu, intimité sèche et toucher délicat',.52,.14,.18,-.10,.76,.06],
+ peak:['Apothéose','Grande salle panoramique, rayonnement doré, ampleur et souffle au climax',.84,1,.92,.90,.72,1]
 });
 
-// Deep acoustic DNA per scene: EQ silhouette, felt veil filter, vibrato rate & delay,
-// early reflections, FDN tail character, stereo chorus drift, and harmonic color.
+// Acoustic DNA per scene: natural studio/concert-hall microphone silhouette, smooth air-absorption veil,
+// human-scale vibrato phrasing, early-reflection geometry, FDN hall tail, and expressive dynamic contour.
 export const SCENE_PROFILES=Object.freeze({
  richter:Object.freeze({
-  bodyMul:.94,bodyDb:2.6,bodyQ:.72,
-  focusMul:.92,focusDb:-1.6,focusQ:.90,
-  airDb:-2.1,veilHz:4700,veilLift:3600,
-  vibRate:4.35,vibDelay:.36,vibPeak:.92,
-  tapL:.018,tapR:.029,tapLp:3200,
-  fdnDecay:1.85,fdnHigh:.36,fdnMotion:.45,
-  driftHz:.16,driftMul:.85,roomGain:.28,harmonics:.11,
-  attackMul:1.22,releaseMul:1.26,duckDb:.42,glideMin:.22,
-  colorShift:-.15
+  bodyMul:.96,bodyDb:2.2,bodyQ:.72,
+  focusMul:.94,focusDb:-.8,focusQ:.85,
+  airDb:-1.8,veilHz:5800,veilLift:4400,
+  vibRate:4.35,vibDelay:.40,vibPeak:.85,
+  tapL:.015,tapR:.024,tapLp:3800,roomScale:.68,
+  fdnDecay:1.60,fdnHigh:.40,fdnMotion:.28,
+  driftHz:.14,driftMul:.42,roomGain:.22,harmonics:.024,
+  attackMul:1.28,releaseMul:1.30,duckDb:.26,glideMin:.22,
+  colorShift:-.10
  }),
  nord:Object.freeze({
-  bodyMul:.78,bodyDb:4.2,bodyQ:.65,
-  focusMul:.86,focusDb:-1.8,focusQ:.82,
-  airDb:-2.6,veilHz:3900,veilLift:3200,
-  vibRate:4.05,vibDelay:.28,vibPeak:.86,
-  tapL:.038,tapR:.062,tapLp:2700,
-  fdnDecay:3.10,fdnHigh:.28,fdnMotion:.60,
-  driftHz:.13,driftMul:1.30,roomGain:.36,harmonics:.15,
-  attackMul:1.18,releaseMul:1.34,duckDb:.56,glideMin:.28,
-  colorShift:-.25
+  bodyMul:.80,bodyDb:3.0,bodyQ:.68,
+  focusMul:.90,focusDb:-.7,focusQ:.80,
+  airDb:-1.6,veilHz:6400,veilLift:4200,
+  vibRate:4.05,vibDelay:.30,vibPeak:.78,
+  tapL:.034,tapR:.054,tapLp:3400,roomScale:1.24,
+  fdnDecay:3.25,fdnHigh:.34,fdnMotion:.36,
+  driftHz:.12,driftMul:.82,roomGain:.34,harmonics:.030,
+  attackMul:1.18,releaseMul:1.36,duckDb:.34,glideMin:.28,
+  colorShift:-.18
  }),
  wonder:Object.freeze({
-  bodyMul:1.05,bodyDb:-.5,bodyQ:.80,
-  focusMul:1.12,focusDb:2.3,focusQ:.78,
-  airDb:3.6,veilHz:14800,veilLift:3200,
-  vibRate:4.95,vibDelay:.22,vibPeak:.95,
-  tapL:.031,tapR:.052,tapLp:8200,
-  fdnDecay:2.95,fdnHigh:.78,fdnMotion:.78,
-  driftHz:.24,driftMul:1.18,roomGain:.38,harmonics:.13,
-  attackMul:1.28,releaseMul:1.32,duckDb:.38,glideMin:.26,
-  colorShift:.35
- }),
- drama:Object.freeze({
-  bodyMul:.96,bodyDb:2.2,bodyQ:.85,
-  focusMul:.98,focusDb:2.8,focusQ:1.15,
-  airDb:1.1,veilHz:9200,veilLift:4800,
-  vibRate:5.62,vibDelay:.09,vibPeak:1.22,
-  tapL:.028,tapR:.047,tapLp:4700,
-  fdnDecay:2.45,fdnHigh:.48,fdnMotion:.64,
-  driftHz:.22,driftMul:1.06,roomGain:.31,harmonics:.16,
-  attackMul:.96,releaseMul:1.18,duckDb:.48,glideMin:.16,
-  colorShift:.12
- }),
- cathedral:Object.freeze({
-  bodyMul:.90,bodyDb:2.0,bodyQ:.70,
-  focusMul:1.04,focusDb:1.1,focusQ:.78,
-  airDb:2.2,veilHz:11600,veilLift:3400,
-  vibRate:4.20,vibDelay:.34,vibPeak:.84,
-  tapL:.046,tapR:.074,tapLp:6200,
-  fdnDecay:4.90,fdnHigh:.72,fdnMotion:.58,
-  driftHz:.15,driftMul:1.12,roomGain:.46,harmonics:.10,
-  attackMul:1.24,releaseMul:1.52,duckDb:.48,glideMin:.30,
-  colorShift:.18
- }),
- hero:Object.freeze({
-  bodyMul:1.08,bodyDb:2.4,bodyQ:.82,
-  focusMul:1.02,focusDb:3.0,focusQ:.92,
-  airDb:2.8,veilHz:15600,veilLift:2400,
-  vibRate:5.15,vibDelay:.14,vibPeak:1.04,
-  tapL:.022,tapR:.037,tapLp:6600,
-  fdnDecay:2.05,fdnHigh:.66,fdnMotion:.56,
-  driftHz:.26,driftMul:1.22,roomGain:.25,harmonics:.17,
-  attackMul:.76,releaseMul:1.04,duckDb:.52,glideMin:.40,
+  bodyMul:1.04,bodyDb:.3,bodyQ:.78,
+  focusMul:1.10,focusDb:1.5,focusQ:.78,
+  airDb:3.1,veilHz:16400,veilLift:2200,
+  vibRate:4.85,vibDelay:.24,vibPeak:.84,
+  tapL:.028,tapR:.046,tapLp:8600,roomScale:1.15,
+  fdnDecay:3.05,fdnHigh:.76,fdnMotion:.44,
+  driftHz:.20,driftMul:.78,roomGain:.33,harmonics:.018,
+  attackMul:1.24,releaseMul:1.32,duckDb:.24,glideMin:.26,
   colorShift:.28
  }),
+ drama:Object.freeze({
+  bodyMul:.96,bodyDb:1.8,bodyQ:.80,
+  focusMul:1.00,focusDb:2.4,focusQ:1.02,
+  airDb:1.0,veilHz:11200,veilLift:4600,
+  vibRate:5.45,vibDelay:.09,vibPeak:1.12,
+  tapL:.025,tapR:.041,tapLp:5400,roomScale:.98,
+  fdnDecay:2.40,fdnHigh:.52,fdnMotion:.38,
+  driftHz:.18,driftMul:.64,roomGain:.27,harmonics:.028,
+  attackMul:.94,releaseMul:1.20,duckDb:.30,glideMin:.16,
+  colorShift:.14
+ }),
+ cathedral:Object.freeze({
+  bodyMul:.92,bodyDb:1.6,bodyQ:.70,
+  focusMul:1.02,focusDb:.9,focusQ:.78,
+  airDb:1.6,veilHz:12400,veilLift:3200,
+  vibRate:4.20,vibDelay:.36,vibPeak:.76,
+  tapL:.044,tapR:.068,tapLp:6200,roomScale:1.58,
+  fdnDecay:5.10,fdnHigh:.66,fdnMotion:.34,
+  driftHz:.13,driftMul:.72,roomGain:.42,harmonics:.016,
+  attackMul:1.22,releaseMul:1.54,duckDb:.32,glideMin:.30,
+  colorShift:.12
+ }),
+ hero:Object.freeze({
+  bodyMul:1.06,bodyDb:2.2,bodyQ:.78,
+  focusMul:1.02,focusDb:2.3,focusQ:.88,
+  airDb:2.1,veilHz:16000,veilLift:2400,
+  vibRate:5.05,vibDelay:.15,vibPeak:.92,
+  tapL:.021,tapR:.035,tapLp:7200,roomScale:.94,
+  fdnDecay:1.95,fdnHigh:.64,fdnMotion:.32,
+  driftHz:.22,driftMul:.76,roomGain:.23,harmonics:.026,
+  attackMul:.76,releaseMul:1.04,duckDb:.30,glideMin:.38,
+  colorShift:.22
+ }),
  dark:Object.freeze({
-  bodyMul:.74,bodyDb:4.4,bodyQ:.68,
-  focusMul:.80,focusDb:-2.5,focusQ:1.05,
-  airDb:-4.2,veilHz:2850,veilLift:3800,
-  vibRate:3.82,vibDelay:.30,vibPeak:.82,
-  tapL:.045,tapR:.073,tapLp:2100,
-  fdnDecay:3.45,fdnHigh:.22,fdnMotion:.50,
-  driftHz:.11,driftMul:1.26,roomGain:.39,harmonics:.18,
-  attackMul:1.20,releaseMul:1.36,duckDb:.58,glideMin:.26,
-  colorShift:-.42
+  bodyMul:.78,bodyDb:3.2,bodyQ:.68,
+  focusMul:.84,focusDb:-1.4,focusQ:.92,
+  airDb:-2.8,veilHz:3050,veilLift:5400,
+  vibRate:3.82,vibDelay:.32,vibPeak:.74,
+  tapL:.040,tapR:.064,tapLp:2600,roomScale:1.20,
+  fdnDecay:3.10,fdnHigh:.26,fdnMotion:.32,
+  driftHz:.10,driftMul:.70,roomGain:.33,harmonics:.032,
+  attackMul:1.18,releaseMul:1.34,duckDb:.36,glideMin:.26,
+  colorShift:-.28
  }),
  fragile:Object.freeze({
-  bodyMul:1.02,bodyDb:-.4,bodyQ:.88,
-  focusMul:.95,focusDb:-.9,focusQ:.92,
-  airDb:-1.2,veilHz:5200,veilLift:2600,
-  vibRate:4.58,vibDelay:.42,vibPeak:.70,
-  tapL:.011,tapR:.018,tapLp:3400,
-  fdnDecay:.95,fdnHigh:.38,fdnMotion:.34,
-  driftHz:.14,driftMul:.55,roomGain:.15,harmonics:.07,
-  attackMul:1.32,releaseMul:1.12,duckDb:.22,glideMin:.24,
-  colorShift:-.08
+  bodyMul:1.02,bodyDb:.2,bodyQ:.84,
+  focusMul:.98,focusDb:.4,focusQ:.88,
+  airDb:.6,veilHz:13400,veilLift:2200,
+  vibRate:4.58,vibDelay:.44,vibPeak:.62,
+  tapL:.010,tapR:.016,tapLp:4600,roomScale:.48,
+  fdnDecay:.85,fdnHigh:.44,fdnMotion:.20,
+  driftHz:.12,driftMul:.20,roomGain:.10,harmonics:.010,
+  attackMul:1.32,releaseMul:1.14,duckDb:.12,glideMin:.24,
+  colorShift:.04
  }),
  peak:Object.freeze({
-  bodyMul:.88,bodyDb:3.4,bodyQ:.72,
-  focusMul:1.04,focusDb:2.6,focusQ:.86,
-  airDb:3.5,veilHz:16600,veilLift:2000,
-  vibRate:5.45,vibDelay:.11,vibPeak:1.20,
-  tapL:.033,tapR:.057,tapLp:7200,
-  fdnDecay:3.45,fdnHigh:.74,fdnMotion:.76,
-  driftHz:.23,driftMul:1.36,roomGain:.38,harmonics:.17,
-  attackMul:.88,releaseMul:1.34,duckDb:.62,glideMin:.18,
-  colorShift:.32
+  bodyMul:.90,bodyDb:2.5,bodyQ:.72,
+  focusMul:1.04,focusDb:2.0,focusQ:.84,
+  airDb:2.6,veilHz:17000,veilLift:1600,
+  vibRate:5.35,vibDelay:.12,vibPeak:1.06,
+  tapL:.032,tapR:.052,tapLp:7800,roomScale:1.34,
+  fdnDecay:3.55,fdnHigh:.72,fdnMotion:.42,
+  driftHz:.19,driftMul:.92,roomGain:.35,harmonics:.028,
+  attackMul:.88,releaseMul:1.36,duckDb:.36,glideMin:.18,
+  colorShift:.26
  })
 });
 
 // Fine-grained acoustic archetype per instrument so Slinky Violin, Cello, Horn, Piano, Choir, etc.
-// each receive natural, idiomatic EQ centers, vibrato physics, veil ceilings, and room proportions.
+// receive natural, idiomatic EQ centers, human-scale vibrato depth, veil ceilings, and room proportions.
 const ARCHETYPES=Object.freeze({
- violin:  {bodyHz:210,focusHz:2750,airHz:9800,veilBase:6200,vibDepth:11.5,vibRateMul:1.08,warmMul:1.0,presMul:1.05,airMul:1.05,harmMul:.90,roomMul:1.0,widthMul:1.05},
- viola:   {bodyHz:175,focusHz:1950,airHz:8200,veilBase:5400,vibDepth:10.5,vibRateMul:1.00,warmMul:1.08,presMul:1.00,airMul:.95,harmMul:.95,roomMul:1.0,widthMul:1.02},
- cello:   {bodyHz:128,focusHz:1650,airHz:7600,veilBase:5000,vibDepth:10.0,vibRateMul:.92,warmMul:1.22,presMul:1.05,airMul:.90,harmMul:1.05,roomMul:1.04,widthMul:1.06},
- bass:    {bodyHz:82,focusHz:980,airHz:5800,veilBase:3600,vibDepth:5.5,vibRateMul:.80,warmMul:1.25,presMul:.85,airMul:.70,harmMul:1.10,roomMul:.76,widthMul:.58},
- flute:   {bodyHz:290,focusHz:3600,airHz:9000,veilBase:8600,vibDepth:7.2,vibRateMul:1.04,warmMul:.80,presMul:.95,airMul:1.15,harmMul:.85,roomMul:1.08,widthMul:.92},
- reed:    {bodyHz:235,focusHz:1950,airHz:7600,veilBase:6800,vibDepth:6.8,vibRateMul:.98,warmMul:.95,presMul:1.08,airMul:.95,harmMul:1.12,roomMul:1.0,widthMul:.94},
- lowwood: {bodyHz:115,focusHz:1150,airHz:5600,veilBase:4400,vibDepth:4.8,vibRateMul:.86,warmMul:1.18,presMul:.92,airMul:.78,harmMul:1.10,roomMul:.88,widthMul:.76},
- horn:    {bodyHz:265,focusHz:1650,airHz:7000,veilBase:5600,vibDepth:4.2,vibRateMul:.82,warmMul:1.18,presMul:1.06,airMul:.88,harmMul:1.15,roomMul:1.16,widthMul:1.18},
- trumpet: {bodyHz:330,focusHz:2650,airHz:8600,veilBase:7200,vibDepth:5.4,vibRateMul:.96,warmMul:.92,presMul:1.12,airMul:1.05,harmMul:1.10,roomMul:1.04,widthMul:1.06},
- lowbrass:{bodyHz:105,focusHz:1450,airHz:5400,veilBase:4800,vibDepth:2.8,vibRateMul:.76,warmMul:1.25,presMul:1.00,airMul:.72,harmMul:1.18,roomMul:.94,widthMul:.82},
- piano:   {bodyHz:185,focusHz:2350,airHz:8800,veilBase:6400,vibDepth:0,vibRateMul:1,warmMul:1.12,presMul:.96,airMul:1.00,harmMul:.82,roomMul:1.02,widthMul:.95},
- organ:   {bodyHz:140,focusHz:2200,airHz:9400,veilBase:7800,vibDepth:0,vibRateMul:1,warmMul:1.20,presMul:1.02,airMul:1.08,harmMul:.90,roomMul:1.22,widthMul:1.20},
- plucked: {bodyHz:220,focusHz:3400,airHz:10400,veilBase:8400,vibDepth:0,vibRateMul:1,warmMul:.92,presMul:1.04,airMul:1.15,harmMul:.78,roomMul:1.06,widthMul:1.00},
- voice:   {bodyHz:210,focusHz:2850,airHz:9600,veilBase:7800,vibDepth:8.8,vibRateMul:.97,warmMul:1.08,presMul:1.08,airMul:1.12,harmMul:.88,roomMul:1.24,widthMul:1.26},
- synth:   {bodyHz:160,focusHz:2600,airHz:9600,veilBase:7400,vibDepth:3.8,vibRateMul:.88,warmMul:1.05,presMul:.95,airMul:1.10,harmMul:1.05,roomMul:1.22,widthMul:1.30},
- drum:    {bodyHz:92,focusHz:3100,airHz:8800,veilBase:8800,vibDepth:0,vibRateMul:1,warmMul:1.15,presMul:1.00,airMul:.92,harmMul:.72,roomMul:.56,widthMul:.68},
- generic: {bodyHz:180,focusHz:2450,airHz:9000,veilBase:6800,vibDepth:4.0,vibRateMul:.96,warmMul:1.0,presMul:1.0,airMul:1.0,harmMul:.95,roomMul:1.0,widthMul:1.0}
+ violin:  {bodyHz:210,focusHz:2750,airHz:9800,veilBase:6400,vibDepth:5.8,vibRateMul:1.08,warmMul:.95,presMul:1.00,airMul:1.00,harmMul:.80,roomMul:1.00,widthMul:1.00},
+ viola:   {bodyHz:175,focusHz:1950,airHz:8200,veilBase:5800,vibDepth:5.4,vibRateMul:1.00,warmMul:1.04,presMul:.98,airMul:.95,harmMul:.88,roomMul:1.00,widthMul:.98},
+ cello:   {bodyHz:128,focusHz:1650,airHz:7600,veilBase:5400,vibDepth:5.2,vibRateMul:.92,warmMul:1.12,presMul:1.04,airMul:.92,harmMul:.96,roomMul:1.02,widthMul:1.00},
+ bass:    {bodyHz:82,focusHz:980,airHz:5800,veilBase:4200,vibDepth:3.0,vibRateMul:.80,warmMul:1.15,presMul:.88,airMul:.75,harmMul:1.00,roomMul:.74,widthMul:.58},
+ flute:   {bodyHz:290,focusHz:3600,airHz:9000,veilBase:8800,vibDepth:4.4,vibRateMul:1.04,warmMul:.82,presMul:.94,airMul:1.10,harmMul:.75,roomMul:1.06,widthMul:.92},
+ reed:    {bodyHz:235,focusHz:1950,airHz:7600,veilBase:7000,vibDepth:4.0,vibRateMul:.98,warmMul:.94,presMul:1.04,airMul:.95,harmMul:.92,roomMul:1.00,widthMul:.92},
+ lowwood: {bodyHz:115,focusHz:1150,airHz:5600,veilBase:4800,vibDepth:2.8,vibRateMul:.86,warmMul:1.12,presMul:.92,airMul:.80,harmMul:.96,roomMul:.86,widthMul:.74},
+ horn:    {bodyHz:265,focusHz:1650,airHz:7000,veilBase:6000,vibDepth:2.6,vibRateMul:.82,warmMul:1.12,presMul:1.02,airMul:.90,harmMul:1.00,roomMul:1.12,widthMul:1.12},
+ trumpet: {bodyHz:330,focusHz:2650,airHz:8600,veilBase:7600,vibDepth:3.2,vibRateMul:.96,warmMul:.92,presMul:1.06,airMul:1.00,harmMul:.94,roomMul:1.02,widthMul:1.02},
+ lowbrass:{bodyHz:105,focusHz:1450,airHz:5400,veilBase:5200,vibDepth:1.8,vibRateMul:.76,warmMul:1.16,presMul:.98,airMul:.76,harmMul:1.00,roomMul:.92,widthMul:.80},
+ piano:   {bodyHz:185,focusHz:2350,airHz:8800,veilBase:6800,vibDepth:0,vibRateMul:1,warmMul:1.06,presMul:.96,airMul:.98,harmMul:.70,roomMul:1.00,widthMul:.92},
+ organ:   {bodyHz:140,focusHz:2200,airHz:9400,veilBase:8000,vibDepth:0,vibRateMul:1,warmMul:1.12,presMul:1.00,airMul:1.04,harmMul:.78,roomMul:1.18,widthMul:1.14},
+ plucked: {bodyHz:220,focusHz:3400,airHz:10400,veilBase:8800,vibDepth:0,vibRateMul:1,warmMul:.92,presMul:1.02,airMul:1.08,harmMul:.68,roomMul:1.04,widthMul:.96},
+ voice:   {bodyHz:210,focusHz:2850,airHz:9600,veilBase:8200,vibDepth:4.8,vibRateMul:.97,warmMul:1.04,presMul:1.06,airMul:1.08,harmMul:.76,roomMul:1.18,widthMul:1.16},
+ synth:   {bodyHz:160,focusHz:2600,airHz:9600,veilBase:7800,vibDepth:2.4,vibRateMul:.88,warmMul:1.02,presMul:.94,airMul:1.04,harmMul:.86,roomMul:1.16,widthMul:1.18},
+ drum:    {bodyHz:92,focusHz:3100,airHz:8800,veilBase:9200,vibDepth:0,vibRateMul:1,warmMul:1.10,presMul:.98,airMul:.92,harmMul:.64,roomMul:.54,widthMul:.64},
+ generic: {bodyHz:180,focusHz:2450,airHz:9000,veilBase:7000,vibDepth:2.8,vibRateMul:.96,warmMul:1.00,presMul:1.00,airMul:1.00,harmMul:.82,roomMul:1.00,widthMul:.96}
 });
 
 export function instrumentArchetype(config={}){
@@ -203,16 +205,17 @@ export function nuance(prev,midi,at,duration,velocity,amount,scene,chord=false,e
  const lift=unit(.34*velocity+.26*long+.22*Math.max(0,dir)+.32*climax);
  return {amount:e,chord,delta,connected,ending,climax,slow,dir,
   glide:connected&&Math.abs(delta)<=4&&slow>.3&&bow*e>.29,
-  attack:Math.max(.60,1+e*(connected?.26*bow:(gap>1?(P.attackMul-1)*.75+.14-.28*bass:(P.attackMul-1)*.5-.16*velocity))),
+  attack:Math.max(.62,1+e*(connected?.24*bow:(gap>1?(P.attackMul-1)*.75+.12-.22*bass:(P.attackMul-1)*.5-.14*velocity))),
   release:1+e*(ending?.46*space+(P.releaseMul-1)*.5:connected?.18:.08),
-  level:lin(e*(.62*dir+.38*lift-.68*climax-P.duckDb*.65)),
-  shine:e*(.95*dir+lift*.98+air*.40+P.colorShift*.32),
-  swell:e*long*(.52+.60*vib),
+  // Keep direct note level lively and expressive instead of compressing/ducking away acoustic impact
+  level:lin(e*(.55*dir+.42*lift+.25*climax-P.duckDb*.45)),
+  shine:e*(.85*dir+lift*.92+air*.32+P.colorShift*.28),
+  swell:e*long*(.48+.54*vib),
   filterLift:e*P.veilLift*(.45*lift+.55*climax+.25*Math.max(0,dir)),
   vibDelay:P.vibDelay*(connected?.52:1),
-  vibPeak:P.vibPeak*(duration<.2?.18:1),
+  vibPeak:P.vibPeak*(chord?.06:duration<.24?.16:1),
   vibRate:P.vibRate,
-  depth:unit(e*(.42+.46*space+.12*wide)),
+  depth:unit(e*(.38+.46*space+.16*wide)),
   octave:e*bass*climax};
 }
 
@@ -290,20 +293,24 @@ export function colors(config,amount){
  const archKey=instrumentArchetype(config),A=ARCHETYPES[archKey];
  const x=unit(amount);
  const noVib=['claviers','pincees','percu'].includes(config.family)||A.vibDepth===0;
- // Smoothly morph felt veil filter from transparent 18 kHz down to the scene's sculpted acoustic ceiling
- const targetVeil=clamp(Math.min(P.veilHz,P.veilHz*(A.veilBase/6400)),1950,17800);
+ // Smoothly morph felt/air absorption ceiling from transparent 18.5 kHz down to the scene's sculpted acoustic ceiling
+ const targetVeil=clamp(Math.min(P.veilHz,P.veilHz*(A.veilBase/6400)),2400,17800);
  const veilHz=x<=0?18500:Math.round(18500*Math.pow(targetVeil/18500,x));
- const width=clamp(wide*x**1.2*1.12*A.widthMul*P.driftMul,0,1.45);
- const warmth=x*clamp(P.bodyDb*A.warmMul,-3.5,5.0);
- const presence=x*clamp(P.focusDb*A.presMul,-3.5,3.8);
- const airDb=x*clamp(P.airDb*A.airMul,-4.8,4.2);
- const harmonics=x*clamp(P.harmonics*A.harmMul,.04,.18);
- const room=x*clamp(Math.max(space*P.roomGain,P.roomGain*.85)*A.roomMul,.06,.52);
- const eqHeadroom=Math.max(0,warmth)*.28+Math.max(0,presence)*.24+Math.max(0,airDb)*.18;
- const wetHeadroom=1.0+1.15*width+.72*bass+.55*room;
+ // Authentic concert-hall early-reflection staging level (0..0.36) — replaces the synthetic 1.45x chorus wash
+ const width=round3(clamp(wide*x**1.12*.34*A.widthMul*P.driftMul,0,.36));
+ const warmth=x*clamp(P.bodyDb*A.warmMul,-2.5,3.8);
+ const presence=x*clamp(P.focusDb*A.presMul,-2.4,3.0);
+ const airDb=x*clamp(P.airDb*A.airMul,-3.5,3.4);
+ // Ultra-subtle wood/tape sympathetic warmth (<= 0.036) — zero harmonic buzz or chord IMD
+ const harmonics=round3(x*clamp(P.harmonics*A.harmMul,.005,.036));
+ const room=round3(x*clamp(Math.max(space*P.roomGain,P.roomGain*.82)*A.roomMul,.05,.46));
+ // Preserve a proud, present direct acoustic instrument (dry stays 0.78..0.87 at full emotion)
+ const eqHeadroom=Math.max(0,warmth)*.18+Math.max(0,presence)*.16+Math.max(0,airDb)*.12;
+ const wetHeadroom=1.18+.85*width+.32*bass+.62*room;
+ const dryDb=Math.min(2.15,x*(wetHeadroom+eqHeadroom));
  return {
   width,
-  vibrato:noVib?0:x*vib*A.vibDepth,
+  vibrato:noVib?0:round2(x*vib*A.vibDepth),
   vibRate:round2(P.vibRate*A.vibRateMul),
   vibDelay:round3(P.vibDelay),
   vibPeak:round2(P.vibPeak),
@@ -319,6 +326,7 @@ export function colors(config,amount){
   veilLift:Math.round(P.veilLift*x),
   harmonics,
   room,
+  roomScale:P.roomScale||1,
   tapL:P.tapL,
   tapR:P.tapR,
   tapLp:P.tapLp,
@@ -326,7 +334,7 @@ export function colors(config,amount){
   fdnHigh:P.fdnHigh,
   fdnMotion:P.fdnMotion,
   driftHz:P.driftHz,
-  dry:x<=0?1:lin(-x*(wetHeadroom+eqHeadroom))
+  dry:x<=0?1:lin(-dryDb)
  };
 }
 

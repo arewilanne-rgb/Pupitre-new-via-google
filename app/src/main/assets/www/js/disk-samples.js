@@ -2,7 +2,7 @@ import {PriorityTaskQueue} from './audio-jobs.js';
 
 const minimumBankBytes=15*1024*1024;
 const cacheByContext=new WeakMap();
-const queue=new PriorityTaskQueue(2,'nativeDiskSamples');
+const queue=new PriorityTaskQueue(4,'nativeDiskSamples');
 
 export function diskLoop(region) {
   if(!region.loopMode?.startsWith('loop_'))return null;
@@ -56,7 +56,7 @@ export async function loadDiskSample(ctx,id,meta,region,readBlob,priority,levels
     return entry.get={buf,region,duration:buf.duration,nativeDisk:true,mappedLoop};
   },priority).catch(()=>null).finally(()=>{
     if(!entry.get&&cache.get(id)===entry)cache.delete(id);
-    while(cache.size>256){
+    while(cache.size>384){
       const victim=[...cache.entries()].find(([,v])=>v.get);
       if(!victim)break;
       cache.delete(victim[0]);

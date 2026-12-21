@@ -1015,6 +1015,132 @@ test('5.5.4 Bank triage & batch deletion: flags low-quality/broken/duplicate unu
   assert.deepEqual(progress.at(-1), [4, 4, 'c']);
 });
 
+test('5.5.5 Diagnostic fixes: silent-head disk swells never poison gain, 20-layer notes are pruned, and preferResident evicts across banks on disk gaps', async () => {
+  const { observePeak, protectedBankDb, clearProtection, pruneNoteLayers, preferResident, noteDiskMiss, protectionStats } = await import(root + 'import-safety.js');
+
+  // 1. Silent-head DFD swell (measurement: null) + region.volume +6 dB must NOT poison maxima to +6 dBFS (-9 dB clamp)
+  const bank = 'pk_ext_swell_test';
+  clearProtection(bank);
+  observePeak(bank, { volume: 6 }, { length: 480000, numberOfChannels: 2, measurement: null }, true);
+  observePeak(bank, { volume: 6 }, { length: 480000, numberOfChannels: 2 }, true);
+  // Real full PCM decode with quiet swell peak (-20 dBFS) + 6 dB region volume -> -14 dBFS real sourcePeakDb -> +11 dB limit
+  const quietPcm = new Float32Array([0, 0.1, -0.1, 0]);
+  observePeak(bank, { volume: 6 }, { numberOfChannels: 1, getChannelData: () => quietPcm }, false);
+  const manualDb = protectedBankDb(bank, 12, { mode: 'manual', track: 'celli' });
+  assert.ok(manualDb > 8, `Expected healthy gain (>8 dB) after quiet PCM decode, got ${manualDb}`);
+  clearProtection(bank);
+
+  // 2. 20-layer bank: silent layers skipped before voice/disk allocation, active layers capped with micBus diversity
+  const twentyLayers = [];
+  for (let i = 0; i < 20; i++) {
+    twentyLayers.push({
+      r: { id: 'r' + i },
+      index: i,
+      weight: i < 12 ? 0 : 1, // 12 muted layers + 8 active layers across 4 mic buses
+      hasCurve: false,
+      ready: i % 2 === 0,
+      micBus: i % 4,
+      pan: 0,
+    });
+  }
+  const pruned = pruneNoteLayers(twentyLayers, { maxLayers: 6, keepSilent: false });
+  assert.equal(pruned.silentSkipped, 12);
+  assert.equal(pruned.capped, 2);
+  assert.equal(pruned.kept.length, 6);
+  const distinctMics = new Set(pruned.kept.map(x => x.micBus));
+  assert.equal(distinctMics.size, 4, 'Must preserve all 4 distinct mic buses when capping');
+
+  // Modest 2-layer bank with keepSilent: true preserves silent switchable layer
+  const twoLayers = [
+    { r: { id: 'r0' }, index: 0, weight: 1, hasCurve: false, ready: true, micBus: null, pan: 0 },
+    { r: { id: 'r1' }, index: 1, weight: 0, hasCurve: false, ready: true, micBus: null, pan: 0 },
+  ];
+  const keptTwo = pruneNoteLayers(twoLayers, { maxLayers: 6, keepSilent: true });
+  assert.equal(keptTwo.kept.length, 2);
+  assert.equal(keptTwo.silentSkipped, 0);
+
+  // 3. Cross-bank LRU eviction in preferResident: Bank A filling budget must NOT strand Bank B after a disk miss
+  const ctx = { state: 'running', residentBudgetBytes: 128 * 1048576, supports: () => true };
+  const bigRegion = { frames: 1800000, channels: 2 }; // ~13.73 MB (< 14 MB high-RAM cap)
+  let loadedA = 0;
+  for (let i = 0; i < 15; i++) {
+    if (preferResident(ctx, 'bankA/r' + i, bigRegion)) loadedA++;
+  }
+  assert.ok(loadedA >= 9, `Expected Bank A to fill resident budget (${loadedA})`);
+  // Also fill emergency repair margin with Bank A misses up to 1.45x (185.6 MB)
+  for (let i = 15; i < 25; i++) {
+    noteDiskMiss('bankA/r' + i);
+    preferResident(ctx, 'bankA/r' + i, bigRegion);
+  }
+  // Now Bank B suffers a real disk miss and MUST reclaim space via cross-bank LRU eviction
+  noteDiskMiss('bankB/r0');
+  assert.equal(preferResident(ctx, 'bankB/r0', bigRegion), true, 'Bank B failing region must evict older Bank A entries');
+  assert.ok(protectionStats(ctx).residentBudgetUsed <= Math.round(128 * 1048576 * 1.45));
+});
+
+test('5.5.6 Imported loudness/presence & organic acoustic Emotion engine: limiter-aware makeup, uncorrelated multi-mic trim, imported presence EQ, and zero synthetic chorus/IMD', async () => {
+  const { observePeak, protectedBankDb, layerTrim, clearProtection } = await import(root + 'import-safety.js');
+  const { presenceProfileFor } = await import(root + 'fx-presets.js');
+  const { colors, nuance, SCENES } = await import(root + 'emotion.js');
+  const { makeEmotionBus } = await import(root + 'emotion-bus.js');
+
+  // 1. Quiet high-crest imported bank (-4 dBFS peak, +12 dB requested) with True-Peak Limiter + Renfort reaches orchestra loudness cleanly
+  const bank = 'pk_ext_quiet_strings_556';
+  clearProtection(bank);
+  observePeak(bank, { volume: 0 }, { measurement: { peakDb: -4 } }, true);
+  const withLimiterAndBoost = protectedBankDb(bank, 12, { mode: 'manual', boost: true, hasLimiter: true, masterDb: 3, track: 'vln' });
+  assert.ok(withLimiterAndBoost >= 6.5, `Expected healthy boost gain (>=6.5 dB) under True-Peak Limiter, got ${withLimiterAndBoost}`);
+  const autoQuietBank = 'pk_ext_auto_quiet_556';
+  observePeak(autoQuietBank, { volume: 0 }, { measurement: { peakDb: -15 } }, true);
+  const autoDb = protectedBankDb(autoQuietBank, 11, { mode: 'auto', hasLimiter: true, track: 'vcl' });
+  assert.ok(autoDb >= 10, `Expected auto makeup to stop capping at 6 dB (got ${autoDb})`);
+  clearProtection(bank);
+  clearProtection(autoQuietBank);
+
+  // 2. Uncorrelated multi-mic summing preserves acoustic energy while default coherent layerTrim stays strict
+  assert.equal(layerTrim([1, 1, 1, 1]), 0.25);
+  const multiMicTrim = layerTrim([1, 1, 1, 1], { uncorrelated: true });
+  assert.ok(multiMicTrim > 0.35 && multiMicTrim < 0.45, `Expected power-blended multi-mic trim ~0.38, got ${multiMicTrim}`);
+
+  // 3. Imported acoustic instruments receive tailored Relief & Presence EQ (including unclassified 'rares' violins/cellos), while drums/synths stay clean
+  const impViolin = presenceProfileFor({ id: 'pk_ext_vln', nom: 'NFO Alternative Chamber Strings', fam: 'rares', pack: 'p1' });
+  assert.ok(impViolin && impViolin.bands.length >= 3, 'Imported chamber strings must get acoustic presence relief');
+  const impChoir = presenceProfileFor({ id: 'pk_ext_vox', nom: 'Spellsinger Choir', fam: 'voix', pack: 'p2' });
+  assert.ok(impChoir && impChoir.id === 'imported-choir');
+  assert.equal(presenceProfileFor({ id: 'pk_ext_kick', nom: 'Taiko Drum Hit', fam: 'rares', pack: 'p3' }), null);
+  assert.equal(presenceProfileFor({ id: 'pk_ext_vln_off', nom: 'Slinky Violin', fam: 'cordes', pack: 'p4', presenceEq: false }), null);
+
+  // 4. Organic Emotion Engine: proud direct dry core, zero synthetic chorus wash, zero harsh waveshaper IMD, human-scale vibrato, and chord vibrato suppression
+  for (const scene of Object.keys(SCENES)) {
+    const c = colors({ inst: 'pk_user_50cb', name: 'Slinky Violin', family: 'cordes', scene }, 1);
+    assert.ok(c.dry >= 0.78 && c.dry < 0.88, `Scene ${scene} must keep proud dry signal (0.78..0.88), got ${c.dry}`);
+    assert.ok(c.width <= 0.36, `Scene ${scene} early-reflection width must stay acoustic (<=0.36, never chorus wash), got ${c.width}`);
+    assert.ok(c.harmonics <= 0.036, `Scene ${scene} wood warmth must stay subtle (<=0.036, zero IMD buzz), got ${c.harmonics}`);
+    assert.ok(c.vibrato <= 6.0, `Scene ${scene} vibrato must stay human-scale (<=6 cents), got ${c.vibrato}`);
+  }
+  const soloNuance = nuance(null, 69, 0, 1.5, 0.8, 1, 'drama', false);
+  const chordNuance = nuance(null, 69, 0, 1.5, 0.8, 1, 'drama', true);
+  assert.ok(chordNuance.vibPeak < soloNuance.vibPeak * 0.15, `Chord vibrato must be strongly suppressed (${chordNuance.vibPeak} vs ${soloNuance.vibPeak})`);
+
+  // 5. Emotion bus constructs WebAudio diffused tail cleanly and suppresses vibrato on chords
+  const param = v => ({ value: v, cancelScheduledValues() {}, cancelAndHoldAtTime() {}, setValueAtTime(x) { this.value = x; }, setTargetAtTime(x) { this.value = x; }, linearRampToValueAtTime(x) { this.value = x; } });
+  const fakeCtx = {
+    currentTime: 0, supports: () => false,
+    createGain: () => ({ gain: param(1), connect() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: '', frequency: param(1000), gain: param(0), Q: param(1), connect() {}, disconnect() {} }),
+    createDelay: () => ({ delayTime: param(0.02), connect() {}, disconnect() {} }),
+    createStereoPanner: () => ({ pan: param(0), connect() {}, disconnect() {} }),
+    createWaveShaper: () => ({ curve: null, oversample: '', connect() {}, disconnect() {} }),
+    createOscillator: () => ({ frequency: param(1), connect() {}, start() {}, stop() {}, disconnect() {} }),
+  };
+  const bus = makeEmotionBus(fakeCtx, 'organic_t1', { inst: 'pk_user_50cb', name: 'Slinky Violin', family: 'cordes', scene: 'cathedral', amount: 0.9, frisson: true });
+  const chordRes = bus.perform(64, 0.5, 1.2, 0.75, null, false, true);
+  assert.equal(chordRes.chord, true);
+  assert.ok(chordRes.vibPeak < 0.1, 'Chord performance must suppress bus vibrato peak');
+  bus.stop();
+});
+
+
 
 
 

@@ -87,24 +87,23 @@ async function suggestLevelNow(I, { allowBoost = true } = {}) {
   // 3.29.32 : mesure sans réglage de l'utilisateur ; si le gain nécessaire ferait saturer les attaques, le renfort
   // (compression douce + limiteur) est proposé et le gain recalculé à travers lui, jusqu'au niveau de l'orchestre.
   const target = await orchestraTarget();
-  const measureWith = async patch => { setBankConf(withBankConf(state.settings.bankConf, I, { db: null, boost: null, ...patch })); try { return await measure(I); } finally { setBankConf(state.settings.bankConf); } };
+  const measureWith = async patch => { setBankConf(withBankConf(state.settings.bankConf, I, { db: null, boost: null, amakeup: null, ...patch })); try { return await measure(I); } finally { setBankConf(state.settings.bankConf); } };
   const m0 = await measureWith({}), own = m0.lufs, meta0 = sampleMeta(I.sample), fmt0 = meta0 ? bankProgram(meta0)?.format : null, regs0 = meta0?.regions || [];
   const quadVel = !!meta0?.mapped && (fmt0 === 'sfz' || fmt0 === 'sf2' || !regs0.some(r => r.velocityMode === 'linear'));
   const tMax = regs0.length ? Math.max(0, ...regs0.map(r => r.ampVelTrack ?? 1)) : 1;
-  const velMarginDb = meta0?.mapped ? 20 * Math.log10(1 / Math.max(0.1, 1 - tMax + tMax * (quadVel ? 0.49 : 0.7))) : 20 * Math.log10(1 / 0.7);
+  const velMarginDb = meta0?.mapped ? 20 * Math.log10(1 / Math.max(0.1, 1 - tMax + tMax * (quadVel ? 0.56 : 0.72))) : 20 * Math.log10(1 / 0.72);
   const peakAtMax = m0.peakDb + velMarginDb;
   const want = Math.max(-DB_RANGE, Math.min(DB_RANGE, Math.round((target - own) * 2) / 2));
-  const room = Math.floor((-3 - peakAtMax) * 2) / 2;
-  if (want <= room || !allowBoost) { const capped = want > room, db = capped ? Math.max(-DB_RANGE, room) : want; return withMakeup({ db, boost: false, ref: 'l’orchestre de Pupitre', own, target, capped, peakAtMax, result: own + db }, own, db, peakAtMax); }
+  const room = Math.floor((-2.5 - peakAtMax) * 2) / 2;
+  if (want <= room || !allowBoost) { const capped = want > room, db = capped ? Math.max(-DB_RANGE, room) : want; return withMakeup({ db, boost: false, ref: 'l’orchestre de Pupitre', own, target, capped, peakAtMax, result: own + db }, own + db, db, peakAtMax); }
   let db = want, level = own + db;
   for (let k = 0; k < 3; k++) { const m = await measureWith({ db, boost: true }); level = m.lufs; const step = target - level; if (Math.abs(step) < 0.5) break; db = Math.max(-DB_RANGE, Math.min(DB_RANGE, Math.round((db + step) * 2) / 2)); }
-  return withMakeup({ db, boost: true, ref: 'l’orchestre de Pupitre', own, target, capped: Math.abs(target - level) > 1.5, peakAtMax, result: level }, own, db, peakAtMax);
+  return withMakeup({ db, boost: true, ref: 'l’orchestre de Pupitre', own, target, capped: Math.abs(target - level) > 1.5, peakAtMax, result: level }, level, db, peakAtMax);
 }
-// Cahier « niveau, dynamique et relief » (lot 1) : rattrapage automatique vers −16 dBFS RMS, borné à +14 dB et
-// plafonné par les crêtes (pics sous −1 dBFS après volume et rattrapage). La mesure LUFS de l'instrument tient
-// lieu de RMS actif : c'est le niveau perçu du rendu réel, nuances hautes comprises.
-function withMakeup(result, own, db, peakAtMax) {
-  const makeup = autoMakeupGainDb(own, peakAtMax + Math.max(0, db));
+// Cahier « niveau, dynamique et relief » (lot 1) : rattrapage automatique résiduel vers −16 dBFS RMS, borné à +14 dB et
+// plafonné par les crêtes (pics sous −1 dBFS après volume et rattrapage).
+function withMakeup(result, achievedLufs, db, peakAtMax) {
+  const makeup = result.boost ? 0 : autoMakeupGainDb(achievedLufs, peakAtMax + Math.max(0, db));
   return { ...result, amakeup: makeup >= 0.05 ? Math.round(makeup * 10) / 10 : 0 };
 }
 // 3.29.26 : chaque instrument d'une banque ajoutée est mis au niveau de l'orchestre dès l'import (réglable ensuite)

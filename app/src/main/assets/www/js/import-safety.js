@@ -4,8 +4,13 @@ export function observePeak(name,region,buffer,disk){
  if(!buffer||!region||region.art==='__ir')return;
  let peak=measured.get(buffer);
  if(peak===undefined){
-  if(disk)peak=10**((buffer.measurement?.peakDb??0)/20);
-  else{
+  if(disk){
+   const peakDb=buffer.measurement?.peakDb;
+   // Silent DFD attack heads (e.g. orchestral swells) and unmeasured native-byte descriptors
+   // carry no full-file peak: never assume 0 dBFS or maxima gets poisoned with +region.volume.
+   if(!Number.isFinite(peakDb))return;
+   peak=10**(peakDb/20);
+  }else{
    peak=0;
    for(let c=0;c<buffer.numberOfChannels;c++){
     const a=buffer.getChannelData(c);
@@ -22,18 +27,24 @@ export function protectedBankDb(name,requested,options={}){
  const max=maxima.get(name);
  const external=!!(max||options.external||String(name).startsWith('pk_ext_'));
  if(!external)return requested;
- const {mode='auto',boost=false,track='',insertDb=0,masterDb=0}=options;
+ const {mode='auto',boost=false,track='',insertDb=0,masterDb=0,hasLimiter=false}=options;
  const sourcePeakDb=max?20*Math.log10(max):null;
  // A shared ceiling keeps the dynamic range between velocity layers intact.
  // Reserve only positive boosts downstream. Negative faders never invite extra gain.
- const reserve=Math.max(0,insertDb)+Math.max(0,masterDb)+(boost?2:0);
- const peakLimit=-3-(sourcePeakDb??0);
- const limit=Math.min(peakLimit,mode==='manual'?12:6)-reserve;
+ // When a dedicated per-track True-Peak Limiter (and optional soft boost comp) protects the bus,
+ // allow controlled transient crest headroom so quiet high-crest banks reach orchestra loudness cleanly.
+ const reserve=hasLimiter
+  ?Math.max(0,insertDb)+Math.max(0,masterDb)*0.5
+  :Math.max(0,insertDb)+Math.max(0,masterDb)+(boost?2:0);
+ const crestAllowance=hasLimiter?(boost?7.5:3.5):0;
+ const peakLimit=-3-(sourcePeakDb??0)+crestAllowance;
+ const capDb=hasLimiter?(boost?16:mode==='manual'?14:12):(mode==='manual'?12:11);
+ const limit=Math.min(peakLimit,capDb)-reserve;
  const applied=Math.min(Number.isFinite(requested)?requested:0,limit);
  const key=JSON.stringify([track,name]);
  const previous=history.get(key);
  if(previous?.applied!==applied||previous?.requested!==requested||previous?.sourcePeakDb!==sourcePeakDb||previous?.reserve!==reserve||previous?.mode!==mode)
-  history.set(key,{name,track,mode,boost,requested,applied,sourcePeakDb,insertDb,masterDb,reserve});
+  history.set(key,{name,track,mode,boost,requested,applied,sourcePeakDb,insertDb,masterDb,reserve,hasLimiter});
  if(history.size>96)history.delete(history.keys().next().value);
  return applied;
 }
@@ -45,10 +56,15 @@ export function downstreamGain(track,master){
   masterDb+=Math.max(0,Number(f.type==='glue'?f.params?.makeup:f.params?.gain)||0);
  return {insertDb:Math.min(18,insertDb),masterDb:Math.min(18,masterDb)};
 }
-export function layerTrim(weights){
+export function layerTrim(weights,options={}){
  // Preserve quiet, disabled and complementary crossfade layers.
- let sum=0,largest=0;
- for(const w of weights){const x=Number.isFinite(w)?Math.max(0,w):1;sum+=x;largest=Math.max(largest,x);}
+ let sum=0,sumSq=0,largest=0;
+ for(const w of weights){const x=Number.isFinite(w)?Math.max(0,w):1;sum+=x;sumSq+=x*x;largest=Math.max(largest,x);}
+ if(options?.uncorrelated){
+  // Partially uncorrelated multi-mic / stereo-spread layers sum closer to RMS power than coherent amplitude.
+  const denom=0.68*Math.sqrt(sumSq)+0.32*sum;
+  return denom>1?Math.min(1,Math.max(1,largest)/denom):1;
+ }
  return sum>1?Math.max(1,largest)/sum:1;
 }
 export function polyDensityGain(concurrentVoices,imported=false){
@@ -57,17 +73,54 @@ export function polyDensityGain(concurrentVoices,imported=false){
  const exp=imported?.38:.25,floor=imported?.45:.62;
  return Math.max(floor,Math.pow(2/n,exp));
 }
+export function pruneNoteLayers(entries,{maxLayers=Infinity,keepSilent=false}={}){
+ const list=Array.isArray(entries)?entries:[];
+ let silentSkipped=0;
+ const audible=[];
+ for(const item of list){
+  const w=Number.isFinite(item?.weight)?item.weight:1;
+  if(!keepSilent&&w<=1e-4&&!item?.hasCurve){silentSkipped++;continue;}
+  audible.push(item);
+ }
+ if(!Number.isFinite(maxLayers)||audible.length<=maxLayers){
+  return {kept:audible,silentSkipped,capped:0};
+ }
+ const limit=Math.max(1,Math.floor(maxLayers));
+ const ranked=[...audible].sort((a,b)=>{
+  const wa=Number.isFinite(a.weight)?a.weight:1,wb=Number.isFinite(b.weight)?b.weight:1;
+  const hi=Math.max(wa,wb,1e-6);
+  if(Math.abs(wb-wa)/hi>0.05)return wb-wa;
+  if(!!b.ready!==!!a.ready)return b.ready?1:-1;
+  return (a.index??0)-(b.index??0);
+ });
+ const chosen=[],used=new Set(),seenMic=new Set();
+ for(const item of ranked){
+  if(chosen.length>=limit)break;
+  const micKey=item.micBus!=null?'m:'+item.micBus:(Math.abs(item.pan||0)>0.05?'p:'+Math.sign(item.pan):null);
+  if(micKey&&!seenMic.has(micKey)){seenMic.add(micKey);chosen.push(item);used.add(item);}
+ }
+ for(const item of ranked){
+  if(chosen.length>=limit)break;
+  if(!used.has(item)){chosen.push(item);used.add(item);}
+ }
+ chosen.sort((a,b)=>(a.index??0)-(b.index??0));
+ return {kept:chosen,silentSkipped,capped:audible.length-chosen.length};
+}
 const budgets=new WeakMap(),missed=new Set();
 const repairs=new WeakMap(),badKey='pupitre.missed.samples.452';
 try{for(const id of JSON.parse(globalThis.localStorage?.getItem(badKey)||'[]').slice(-64))if(typeof id==='string')missed.add(id);}catch{}
-export function onDiskRepair(ctx,fn){repairs.set(ctx,{fn,counts:new Map(),state:new Map(),queue:Promise.resolve()});}
+const bankPrefix=id=>{const s=String(id||''),i=s.indexOf('/');return i>0?s.slice(0,i):s;};
+export function onDiskRepair(ctx,fn){repairs.set(ctx,{fn,counts:new Map(),state:new Map(),lastAt:new Map(),queue:Promise.resolve()});}
 export function noteDiskMiss(id,ctx){
  if(typeof id!=='string')return;
  if(missed.size>=256)missed.delete(missed.values().next().value);
  missed.add(id);
  const job=repairs.get(ctx);if(!job)return;
+ const now=Date.now(),prevState=job.state.get(id),lastAt=job.lastAt.get(id)||0;
  const count=(job.counts.get(id)||0)+1;job.counts.set(id,count);
- if(count!==1)return;
+ const canRetry=prevState==='disk'&&now-lastAt>=4000;
+ if(count!==1&&!canRetry)return;
+ job.lastAt.set(id,now);
  try{globalThis.localStorage?.setItem(badKey,JSON.stringify([...missed].slice(-64)));}catch{}
  job.state.set(id,'queued');
  job.queue=job.queue.then(async()=>{
@@ -80,17 +133,37 @@ export function preferResident(ctx,id,r){
  if(!ctx?.supports?.('dfd55')||!r||r.art==='__ir')return false;
  const bytes=r.frames*r.channels*4,failed=missed.has(id);
  const highRam=Number.isFinite(ctx.residentBudgetBytes)?ctx.residentBudgetBytes>=128*1048576:(typeof globalThis.navigator?.deviceMemory==='number'&&globalThis.navigator.deviceMemory>=6);
- const regionCapMB=failed?48:(highRam?14:6);
+ const regionCapMB=failed?36:(highRam?14:6);
  if(!(bytes>0)||bytes>regionCapMB*1048576)return false;
  let b=budgets.get(ctx);
- if(!b){b={ids:new Set(),bytes:0};budgets.set(ctx,b);}
- if(b.ids.has(id))return true;
- const baseBudget=Number.isFinite(ctx.residentBudgetBytes)?ctx.residentBudgetBytes:(highRam?180:80)*1048576;
+ if(!b){b={entries:new Map(),bytes:0};budgets.set(ctx,b);}
+ if(b.entries.has(id)){
+  const existing=b.entries.get(id);
+  b.entries.delete(id);b.entries.set(id,existing);
+  return true;
+ }
+ const baseBudget=Number.isFinite(ctx.residentBudgetBytes)?ctx.residentBudgetBytes:(highRam?220:80)*1048576;
  const limit=failed?Math.max(128*1048576,Math.round(baseBudget*1.45)):baseBudget;
- if(b.bytes+bytes>limit)return false;
- b.ids.add(id);b.bytes+=bytes;return true;
+ if(bytes>limit)return false;
+ if(b.bytes+bytes>limit){
+  if(!failed)return false;
+  // Evict oldest resident regions from other banks first (then oldest overall) so one giant
+  // instrument cannot permanently strand every other instrument on disk during disk-gap repair.
+  const myBank=bankPrefix(id);
+  for(const pass of [0,1]){
+   for(const [oldId,oldBytes] of [...b.entries]){
+    if(b.bytes+bytes<=limit)break;
+    if(pass===0&&bankPrefix(oldId)===myBank)continue;
+    b.entries.delete(oldId);
+    b.bytes=Math.max(0,b.bytes-oldBytes);
+   }
+   if(b.bytes+bytes<=limit)break;
+  }
+  if(b.bytes+bytes>limit)return false;
+ }
+ b.entries.set(id,bytes);b.bytes+=bytes;return true;
 }
 export function protectionStats(ctx){
  const b=budgets.get(ctx);
- return {repairs:Object.fromEntries(repairs.get(ctx)?.state||[]),banks:[...history.values()].slice(-48),residentBudgetUsed:b?.bytes||0,residentRegions:b?.ids.size||0,diskRegionsWithMisses:missed.size};
+ return {repairs:Object.fromEntries(repairs.get(ctx)?.state||[]),banks:[...history.values()].slice(-48),residentBudgetUsed:b?.bytes||0,residentRegions:b?.entries.size||0,diskRegionsWithMisses:missed.size};
 }

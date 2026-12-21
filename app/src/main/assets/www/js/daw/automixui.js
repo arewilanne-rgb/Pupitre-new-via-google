@@ -46,9 +46,9 @@ export function openAutoMix({ onApplied = () => {} } = {}) {
       };
       busy=true;draw();
       try{
-        const c=player=new AudioContext();await c.resume();
-        const x=await render(a);if(stop||c!==player){silence();return;}const y=await render(b);
-        if(stop||c!==player||!body.isConnected){silence();return;}
+        const c=player=new AudioContext();await c.resume().catch(()=>{});
+        const x=await render(a);if(stop||c!==player||c.state==='closed'){silence();return;}const y=await render(b);
+        if(stop||c!==player||c.state==='closed'||!body.isConnected){silence();return;}
         const {ga,gb}=matchLevels(analyzeBuffer(x),analyzeBuffer(y));
         const start=c.currentTime+.12;
         const gains=[x,y].map((buffer,i)=>{
@@ -56,7 +56,7 @@ export function openAutoMix({ onApplied = () => {} } = {}) {
           src.connect(g);g.connect(c.destination);g.gain.value=i?0:ga;src.start(start);return g.gain;
         });
         sheet('A/B à sonie égale',(box,end)=>{
-          const choose=i=>{gains[0].setTargetAtTime(i?0:ga,c.currentTime,.009);gains[1].setTargetAtTime(i?gb:0,c.currentTime,.009);};
+          const choose=i=>{if(c.state==='closed')return;gains[0].setTargetAtTime(i?0:ga,c.currentTime,.009);gains[1].setTargetAtTime(i?gb:0,c.currentTime,.009);};
           box.append(h('p',{class:'fine'},'Extrait en boucle · A au départ'),...['A · Avant','B · AutoMix'].map((name,i)=>h('button',{class:'btn',onclick:()=>choose(i)},name)),h('button',{class:'btn',onclick:end},'Arrêter'));
         },{onClose:silence});
       }catch(e){silence();toast(e.message);}finally{await syncBuses(song());busy=false;if(body.isConnected)draw();}

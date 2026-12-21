@@ -1,4 +1,5 @@
 import {observePeak,clearProtection,onDiskRepair,preferResident} from './import-safety.js';
+import {evalTable} from './ctl-table.js';
 import {faithfulPlayback} from './playback-fidelity.js';
 import {getDiskSample,loadDiskSample} from './disk-samples.js';
 import {inferSustainLoop} from './mapped-loop.js';
@@ -408,7 +409,7 @@ export function loadSample(ctx, name, key, full=false, priority=10,{signal=null,
     const blob=file instanceof Blob?file:new Blob([file]);transient.sourceBytesInFlight+=blob.size;transient.peakSourceBytesInFlight=Math.max(transient.peakSourceBytesInFlight,transient.sourceBytesInFlight);try{const stream=region?await openSegmented(blob,name+'/'+(region.sha256||key)):null;
     let buf;
     if(stream){if(stream.rate!==region.sampleRate||stream.channels!==region.channels||stream.bits!==region.bitDepth)throw Error('Métadonnées FLAC incohérentes');buf=await stream.load(0);}
-    else{if(region){const rate=region.sampleRate||44100;buf=await decodeNativeRegion(blob,region,rate,pcmLookupDone);const mismatch=[];if(buf.sampleRate!==rate)mismatch.push('fréquence '+buf.sampleRate+' Hz, attendue '+rate+' Hz');if(region.channels!=null&&buf.numberOfChannels!==region.channels)mismatch.push('canaux '+buf.numberOfChannels+', attendus '+region.channels);if(region.frames!=null&&buf.length!==region.frames)mismatch.push('trames '+buf.length+', attendues '+region.frames);if(mismatch.length)throw Error('Format décodé différent du manifeste : '+mismatch.join(' ; '));}else buf=await ctx.decodeAudioData(await blob.arrayBuffer());}
+    else{if(region){const rate=region.sampleRate||44100;buf=await decodeNativeRegion(blob,region,rate,pcmLookupDone);const mismatch=[];if(buf.sampleRate!==rate)mismatch.push('fréquence '+buf.sampleRate+' Hz, attendue '+rate+' Hz');if(region.channels!=null&&buf.numberOfChannels!==region.channels)mismatch.push('canaux '+buf.numberOfChannels+', attendus '+region.channels);if(region.frames!=null&&buf.length!==region.frames)mismatch.push('trames '+buf.length+', attendues '+region.frames);if(mismatch.length)throw Error('Format décodé différent du manifeste : '+mismatch.join(' ; '));}else{const raw=await blob.arrayBuffer();let decCtx=ctx;if(!decCtx||decCtx.state==='closed'){const rate=ctx?.sampleRate||48000;decCtx=nativeDecoders.get(rate);if(!decCtx&&typeof OfflineAudioContext!=='undefined'){decCtx=new OfflineAudioContext(2,128,rate);nativeDecoders.set(rate,decCtx);}}buf=await decCtx.decodeAudioData(raw);}}
 
     if((sampleRevisions.get(name)||0)!==revision)throw Error('Banque retirée');
     const extraMeta=!stream?applyDecodedEnrichment(name,meta,region,buf,key):null;
@@ -501,7 +502,27 @@ export async function preloadEvents(ctx, events, variants = {}, limitMs = 4000, 
     }
     const selVel=(ev.vel??.75)/(ev.opts?.velK||1),pool=performanceOn()&&performancePlayable(entry)&&!ev.opts?.reverse?performancePool(entry,ev.midi,ev.opts||{}):entry?.recordedLegato?legatoPreloadPool(entry,ev.midi,selVel,ev.opts||{}):regionPool(name,ev.midi,selVel,ev.opts||{});
     if(entry?.releaseTriggerVersion===1)for(const trigger of ['release','release_key'])for(const r of regionPool(name,ev.midi,selVel,{...ev.opts,trigger})||[])want.add(name+'/'+r.id);
-    if(pool){if(entry?.mapped)selectionPlan(pool);pool.forEach(r=>{want.add(name+'/'+r.id);if(r.tailId)want.add(name+'/'+r.tailId);});return;}
+    if(pool){
+      if(entry?.mapped)selectionPlan(pool);
+      let toWarm=pool;
+      if(!exporting&&entry?.mapped&&pool.length>6){
+        const activeByDefault=pool.filter(r=>{
+          if(!r.ctl?.length)return true;
+          let g=1;
+          for(const q of r.ctl){
+            const y=q.t?evalTable(q.t,q.d):q.lo+(q.hi-q.lo)*q.d;
+            if(q.p==='LAYER_ON'&&y<.5)return false;
+            if(q.p==='AMP_VOLUME')g*=Math.max(0,y);
+            else if(q.p==='AMP_DB')g*=Math.pow(10,Math.max(-120,Math.min(24,y))/20);
+          }
+          return g>1e-4;
+        });
+        if(activeByDefault.length)toWarm=activeByDefault;
+        if(toWarm.length>8)toWarm=toWarm.slice(0,8);
+      }
+      toWarm.forEach(r=>{want.add(name+'/'+r.id);if(r.tailId)want.add(name+'/'+r.tailId);});
+      return;
+    }
     const key = nearestKey(name, ev.midi);
     if (key !== null) want.add(name + '/' + key);
     // 3.29.25 : note dont la nuance suit la modulation : sa seconde couche aussi

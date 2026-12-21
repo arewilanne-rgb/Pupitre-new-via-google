@@ -111,7 +111,9 @@ export const getAutoMakeupGain = sample => {
 export const bankGainDb = (sample,options={}) => {
   if (!sample) return 0;
   const manual=gains.has(sample);
-  return protectedBankDb(sample,manual?gains.get(sample):getAutoMakeupGain(sample),
+  const overrideMakeup=autoMakeupOverrides.has(sample)?autoMakeupOverrides.get(sample):0;
+  const requested=manual?Math.max(-DB_RANGE,Math.min(DB_RANGE,gains.get(sample)+overrideMakeup)):getAutoMakeupGain(sample);
+  return protectedBankDb(sample,requested,
     {...options,mode:manual?'manual':autoMakeupOverrides.has(sample)?'override':'auto',boost:boosts.has(sample)});
 };
 // Lus par le moteur à chaque note ou à la création des effets d'une piste

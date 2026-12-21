@@ -38,7 +38,7 @@ export async function previewPerformance(mode){
  if(ticket!==previewTicket)return;
  let sum=0,peak=0;for(let c=0;c<buf.numberOfChannels;c++)for(const v of buf.getChannelData(c)){sum+=v*v;peak=Math.max(peak,Math.abs(v));}
  const rms=Math.sqrt(sum/(buf.length*buf.numberOfChannels)),gain=Math.min(.1/Math.max(.00001,rms),.7/Math.max(.00001,peak));
- const ctx=a.ensureAudio();await ctx.resume();if(ticket!==previewTicket)return;
+ let ctx=a.ensureAudio();await ctx.resume().catch(()=>{});if(ctx.state==='closed')ctx=a.ensureAudio();if(ticket!==previewTicket||ctx.state==='closed')return;
  try{preview?.stop();}catch(_){}
  const source=ctx.createBufferSource(),g=ctx.createGain();preview=source;source.buffer=buf;g.gain.value=gain;preview.connect(g);g.connect(ctx.destination);source.onended=()=>{g.disconnect();if(preview===source)preview=null;};source.start();
 }
