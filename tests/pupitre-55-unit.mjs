@@ -1140,6 +1140,88 @@ test('5.5.6 Imported loudness/presence & organic acoustic Emotion engine: limite
   bus.stop();
 });
 
+test('5.6.1 Pure Acoustic Emotion & Seamless Held-to-Fast Transitions: zero WaveShaper, zero Doppler, real IR convolver, overlap continuity >1.38s, speed-adaptive join, and context-aware vibrato/reverb', async () => {
+  const { colors, nuance, joinShape, emotionConfig, SCENES } = await import(root + 'emotion.js');
+  const { makeEmotionBus } = await import(root + 'emotion-bus.js');
+
+  // 1. Zero WaveShaper harmonics & dual equal-power chamber/hall weights across all 9 scenes
+  for (const scene of Object.keys(SCENES)) {
+    const c = colors({ inst: 'vln1', name: 'Violons I', family: 'cordes', scene }, 1);
+    assert.equal(c.harmonics, 0, `Scene ${scene} must have zero WaveShaper harmonics`);
+    assert.ok(Math.abs(c.chamberMix ** 2 + c.hallMix ** 2 - 1) < 0.01, `Scene ${scene} chamber/hall blend must be equal-power`);
+  }
+
+  // 2. Context-aware anti-double-reverb & pre-vibrated bank awareness
+  const cleanCfg = emotionConfig({ id: 't1', inst: 'vln1', name: 'Violons I', live: { inst: 'vln1', emotion: 1, scene: 'cathedral' } }, 'cordes');
+  const ambCfg = emotionConfig({ id: 't2', inst: 'vln1', name: 'Violons I', ambiance: 'sty_neoclassique', live: { inst: 'vln1', emotion: 1, scene: 'cathedral' } }, 'cordes', { hasAuthorVibrato: true });
+  assert.equal(cleanCfg.hasRoom, false);
+  assert.equal(ambCfg.hasRoom, true);
+  assert.equal(ambCfg.hasAuthorVibrato, true);
+  const cClean = colors(cleanCfg, 1), cAmb = colors(ambCfg, 1);
+  assert.ok(cAmb.room < cClean.room * 0.55, `Existing ambiance/reverb must scale back Emotion hall send (${cAmb.room} vs ${cClean.room})`);
+  assert.ok(cAmb.vibrato < cClean.vibrato * 0.3, `Author-vibrated bank must suppress extra bus vibrato (${cAmb.vibrato} vs ${cClean.vibrato})`);
+
+  // 3. Held note (2.5 s) -> Fast note (0.14 s) keeps continuity, engages agile mode, blocks portamento, and uses crisp joinShape
+  const prevHeld = { midi: 64, at: 0, end: 2.52, chord: false, cadence: 1.0 };
+  const heldToFast = nuance(prevHeld, 66, 2.50, 0.14, 0.78, 1, 'richter', false, false, 0, false);
+  assert.equal(heldToFast.connected, true, '2.5 s held note overlapping into fast note must stay connected');
+  assert.ok(heldToFast.agility > 0.85, `Expected high agility on 0.14 s incoming note, got ${heldToFast.agility}`);
+  assert.equal(heldToFast.glide, false, 'Fast incoming note after held note must NOT force portamento');
+  assert.ok(heldToFast.attack < 1.0, `Fast incoming note must tighten attack (<1.0), got ${heldToFast.attack}`);
+  const fastJoin = joinShape(heldToFast, 2.50, 0.14, 2);
+  assert.ok(fastJoin >= 0.010 && fastJoin <= 0.028, `Held-to-fast join window must be crisp (10..28 ms), got ${(fastJoin * 1000).toFixed(1)} ms`);
+
+  // 4. Live play held note (3.0 s) -> live fast note (provisional dur = 120 s) stays responsive (<= 34 ms, never 98 ms!)
+  const prevLiveHeld = { midi: 67, at: 0, end: 3.05, chord: false, cadence: 1.2 };
+  const liveHeldToFast = nuance(prevLiveHeld, 69, 3.00, 120, 0.75, 1, 'richter', false, false, 0, false);
+  assert.equal(liveHeldToFast.connected, true);
+  assert.equal(liveHeldToFast.heldToFast, true);
+  const liveJoin = joinShape(liveHeldToFast, 3.00, 120, 2);
+  assert.ok(liveJoin <= 0.034, `Live held-to-fast join window must cap <= 34 ms, got ${(liveJoin * 1000).toFixed(1)} ms`);
+
+  // 5. Cantabile slow sustain vs fast passage contrast (phrase breathing)
+  const slowNote = nuance(null, 69, 0, 1.8, 0.75, 1, 'richter', false, true, 0, false);
+  assert.ok(slowNote.cantabile > 0.8 && slowNote.swell > 0.5, 'Sustained lyrical note must breathe with cantabile swell');
+  assert.ok(heldToFast.cantabile < 0.1 && heldToFast.swell < 0.1, 'Fast note must stay agile without sluggish swell');
+
+  // 6. makeEmotionBus: ZERO WaveShaper nodes, ZERO live delayTime modulation (zero Doppler), and real dual convolver IR on WebAudio
+  let waveShapers = 0, convolvers = 0, delayParamMutations = 0;
+  const makeParam = (v, isDelay = false) => ({
+    value: v,
+    cancelScheduledValues() {},
+    cancelAndHoldAtTime() {},
+    setValueAtTime(x) { this.value = x; if (isDelay) delayParamMutations++; },
+    setTargetAtTime(x) { this.value = x; if (isDelay) delayParamMutations++; },
+    linearRampToValueAtTime(x) { this.value = x; if (isDelay) delayParamMutations++; },
+  });
+  const trackedCtx = {
+    currentTime: 0, sampleRate: 48000, supports: () => false,
+    createGain: () => ({ gain: makeParam(1), connect() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: '', frequency: makeParam(1000), gain: makeParam(0), Q: makeParam(1), connect() {}, disconnect() {} }),
+    createDelay: () => ({ delayTime: makeParam(0.02, true), connect() {}, disconnect() {} }),
+    createStereoPanner: () => ({ pan: makeParam(0), connect() {}, disconnect() {} }),
+    createWaveShaper: () => { waveShapers++; return { curve: null, oversample: '', connect() {}, disconnect() {} }; },
+    createConvolver: () => { convolvers++; return { buffer: null, normalize: true, connect() {}, disconnect() {} }; },
+    createBuffer: (ch, len) => {
+      const chans = Array.from({ length: ch }, () => new Float32Array(len));
+      return { numberOfChannels: ch, length: len, getChannelData: i => chans[i], copyToChannel: (src, i) => chans[i].set(src) };
+    },
+    createOscillator: () => ({ frequency: makeParam(1), connect() {}, start() {}, stop() {}, disconnect() {} }),
+  };
+  const bus = makeEmotionBus(trackedCtx, 'pure_acoustic_1', { inst: 'vln1', name: 'Violons I', family: 'cordes', scene: 'richter', amount: 0.9, frisson: true });
+  assert.equal(waveShapers, 0, 'Pure acoustic Emotion bus must NEVER instantiate a WaveShaperNode');
+  assert.equal(convolvers, 2, 'WebAudio Emotion bus must use dual crossfading acoustic ConvolverNodes');
+  // Rapid scene switching & held-to-fast note performance must NEVER bend delayTime (zero Doppler!)
+  bus.perform(64, 0.1, 2.5, 0.72, null, false, false);
+  bus.configure({ inst: 'vln1', name: 'Violons I', family: 'cordes', scene: 'cathedral', amount: 1.0, frisson: true }, 'live');
+  bus.configure({ inst: 'vln1', name: 'Violons I', family: 'cordes', scene: 'fragile', amount: 0.6, frisson: true }, 'live');
+  const fastAfterHeld = bus.perform(67, 2.58, 0.14, 0.80, null, false, false);
+  assert.equal(fastAfterHeld.connected, true);
+  assert.ok(fastAfterHeld.agility > 0.8);
+  assert.equal(delayParamMutations, 0, 'Scene morphing and live performance must NEVER modulate delayTime (zero Doppler)');
+  bus.stop();
+});
+
 
 
 

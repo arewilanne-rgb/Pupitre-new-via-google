@@ -561,13 +561,16 @@ const groupParams = {};
 const stripSettings=new Map();
 const emotions=new Map();
 export function setEmotionTrack(t,live=false){
- const id=t.id,cfg=emotionConfig(t,inst(t.inst)?.fam),before=emotions.get(id);
+ const id=t.id,instObj=inst(t.inst),meta=instObj?.sample?sampleMeta(instObj.sample):null;
+ const hasBankReverb=!!(meta?.dfx?.chain?.some(e=>e.type==='reverb'||e.type==='conv')&&dfxMode(instObj.sample)==='bank');
+ const hasAuthorVibrato=!!(meta?.regions?.some(r=>r.vibrato&&((r.vibrato.depthCents||0)>2||(r.vibrato.amount||0)>.05)));
+ const cfg=emotionConfig(t,instObj?.fam,{hasBankReverb,hasAuthorVibrato}),before=emotions.get(id);
  if(!cfg&&!before)return;
  if(cfg)emotions.set(id,cfg);else emotions.delete(id);
  if(!ctx||offline||!buses[id])return;
  const b=buses[id];
  if(!!before!==!!cfg)wireStrip(id);
- else if(cfg&&b.cinema&&(live||before.scene!==cfg.scene||before.amount!==cfg.amount||before.frisson!==cfg.frisson||before.lane!==cfg.lane||before.family!==cfg.family||before.inst!==cfg.inst||before.name!==cfg.name))
+ else if(cfg&&b.cinema&&(live||before.scene!==cfg.scene||before.amount!==cfg.amount||before.frisson!==cfg.frisson||before.lane!==cfg.lane||before.family!==cfg.family||before.inst!==cfg.inst||before.name!==cfg.name||before.hasRoom!==cfg.hasRoom||before.hasAuthorVibrato!==cfg.hasAuthorVibrato))
   b.cinema.configure(cfg,'live');
 }
 
@@ -2640,7 +2643,7 @@ function voiceOut(instrument, when, busId = null, polyKey = null, noteGroup = nu
 
 function finish(v, nodes, end) {
   const vibrato=buses[v.busId]?.cinema?.vib;
-  if(vibrato&&!v.isReleaseSample)for(const n of nodes)if(n.detune&&n.buffer){
+  if(vibrato&&!v.isReleaseSample&&!v.hasAuthorVibrato&&!v.skipBusVibrato)for(const n of nodes)if(n.detune&&n.buffer){
     vibrato.connect(n.detune);
     (v.cleanup??=[]).push({disconnect:()=>vibrato.disconnect(n.detune)});
   }
@@ -3641,12 +3644,16 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
  const joining=old.length&&start-from.time>.025&&envSpec0.delay<.06&&envSpec0.attack<.25;
  if(joining){
   const window=opts.emotional?.amount?joinShape(opts.emotional,start-from.time,dur,midi-from.midi):joinDuration(start-from.time,dur);
-  let targetAttack=Math.max(envSpec0.attack,window);
+  const agility=opts.emotional?.agility||0;
+  const authorAttackLocked=!!((r.authorAdsr&1)||ctlv?.attack!=null);
+  let targetAttack=!authorAttackLocked&&(agility>.25||opts.emotional?.heldToFast)
+   ?Math.max(window,Math.min(envSpec0.attack,Math.max(window,envSpec0.attack*(1-.55*Math.max(agility,.45)))))
+   :Math.max(envSpec0.attack,window);
   const atJoin=start+envSpec0.delay;
   const avail=Math.min(...old.map(x=>usableOverlap(x,atJoin,targetAttack).seconds));
   if(avail>0&&avail<targetAttack-1e-6)targetAttack=Math.max(.004,avail);
   envSpec0.attack=targetAttack;
-  if(!(r.authorAdsr&1)&&ctlv?.attack==null)envSpec0.curves=[0,...(envSpec0.curves||[0,0,0]).slice(1)];
+  if(!authorAttackLocked)envSpec0.curves=[0,...(envSpec0.curves||[0,0,0]).slice(1)];
  }
  const amplitude=mappedAmplitude(ctx,g,envSpec0,{start,gate:oneShot?Infinity:off,peak,sourceEnd:naturalEnd,onEnd(end){
   if(!finished)return;v.end=end;
@@ -3731,7 +3738,7 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
    stats.mappedLinks=(stats.mappedLinks||0)+1;
   }
  }
- if(r.vibrato){const live=mappedVibrato(ctx,tail?[src,tail]:[src],r.vibrato,ctlv,start,amplitude.end+.01,cleanup,v.vibAnchor,null);liveUpdates.push((_values,at)=>{live.setStop(amplitude.end+.01);live.apply(r.ctl?regionControls(r,v.busId,opts.ctlCurve):null,at);});}
+ if(r.vibrato){v.hasAuthorVibrato=true;const live=mappedVibrato(ctx,tail?[src,tail]:[src],r.vibrato,ctlv,start,amplitude.end+.01,cleanup,v.vibAnchor,null);liveUpdates.push((_values,at)=>{live.setStop(amplitude.end+.01);live.apply(r.ctl?regionControls(r,v.busId,opts.ctlCurve):null,at);});}
  if(liveUpdates.length)v.decentControlApply=(_values,at)=>{if(v.cancelled||v.supersededByLegato||at>=v.end)return;for(const update of liveUpdates)update(_values,at);};
  v.cleanup=cleanup;v.ignoreNoteOff=oneShot;
  v.liveRelease=(now, force=false)=>{
@@ -3843,6 +3850,7 @@ function legatoPlan(prev, midi, kind, mode, t, dur, vel, feel) {
   const ioi = Math.max(0.03, t - prev.time), q = clamp01((ioi - 0.1) / 0.35);
   const iv = midi - prev.midi, a = Math.abs(iv), repeat = iv === 0, port = !repeat && mode === 'port' && a<=5 && L.glide > 0 && ioi >= 0.18;
   const prevDur = Math.max(0.03, Math.min(prev.noteEnd - prev.time, ioi + 0.06));
+  const rawDur = dur;
   dur = dur >= 60 ? Math.max(ioi, 0.12) : dur; // touche tenue au clavier : on suppose le même rythme
   const h1 = noteHash(prev.midi * 7 + midi, t, 3), h2 = noteHash(prev.midi * 5 + midi, t, 5);
   const vf = 1.2 - 0.45 * clamp01(vel); // jouée doucement : transition plus lente ; fort : plus vive
@@ -3859,7 +3867,7 @@ function legatoPlan(prev, midi, kind, mode, t, dur, vel, feel) {
   // A normal string legato changes note without continuously bending both takes.
   // Keep the deliberate slide for the explicit Portamento mode only.
   if(!port&&(acousticFamily(kind)||kind==='pad')){
-    D=0;k=1;over=0;w=(feel?.amount?joinShape(feel,ioi,dur,iv):joinDuration(ioi,dur))/2;
+    D=0;k=1;over=0;w=(feel?.amount?joinShape(feel,ioi,rawDur,iv):joinDuration(ioi,dur))/2;
     dip=repeat?.08:0;tc=t+w;ts0=tc;dipC=tc;dipW=w+.006;
   }
   w = Math.max(0.006, w);
@@ -5031,6 +5039,7 @@ export function playNote(instId, midi, when = 0, dur = 0.5, vel = 0.7, opts = {}
     if(n.amount>0){
       const melodic=!instrument.hits&&!instrument.kit&&!instrument.drum&&!o.pizz&&!o.trem&&!o.stac&&!o.roll&&!o.perfChord&&(!o.art||['vib','leg'].includes(o.art));
       const canSing=melodic&&!n.chord&&!['claviers','pincees','percu'].includes(instrument.fam);
+      if(!canSing||n.agility>.65)v.skipBusVibrato=true;
       sh={...sh,att:(sh?.att??1)*(melodic?n.attack:1),rel:(sh?.rel??1)*(melodic?n.release:1),
           gain:(sh?.gain??1)*n.level,bright:(sh?.bright??0)+n.shine*.55};
       o={...o,emotional:n};
