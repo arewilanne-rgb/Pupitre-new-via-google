@@ -118,12 +118,16 @@ export function makeEmotionBus(ctx,id,config,economy=false){
  const roomInput=eq('highpass',185,.707);
  const roomDiff=eq('allpass',1140,.65);
  connect(input,roomInput,roomDiff,bloom,hall);
+ const isOfflineCtx=(typeof OfflineAudioContext!=='undefined'&&ctx instanceof OfflineAudioContext)||!!ctx._t?.offline||!!ctx.offline;
  const fdn=!light&&ctx.supports?.('studio45')?keep(ctx.studioProcessor('room')):null;
- let convPair=null,convActive=0,irKey='',irGen=0;
+ let convPair=null,convActive=0,irKey='',irGen=0,irTimer=null,disposed=false;
  if(fdn){
   if(fdn.motion)fdn.motion.value=initC.fdnMotion;
   connect(hall,fdn,gain(.80),output);
- } else if(!light&&ctx.createConvolver&&ctx.createBuffer&&ctx.sampleRate){
+ } else if(!light&&!ctx.__native&&ctx.createConvolver&&ctx.createBuffer&&ctx.sampleRate){
+  // Use dual crossfading acoustic IR convolvers only on WebAudio. On NativeAudioContext / NativeBounce
+  // without studio45, avoid synchronous multi-MB JNI IR uploads per track that stall live playback
+  // or overflow the 32 MB offline journal; diffused early reflections still provide acoustic space.
   const makeSlot=()=>{
    const cv=keep(ctx.createConvolver()),g=gain(0),lp=eq('lowpass',clamp(initC.tapLp*1.05,1800,12000),.60);
    cv.normalize=true;
@@ -139,18 +143,21 @@ export function makeEmotionBus(ctx,id,config,economy=false){
   }catch(_){}
  }
 
+ let lastIrSize=initC.irSize,lastIrTone=initC.irTone;
  function updateConvolverIR(c,t,mode){
-  if(!convPair)return;
-  const nextKey=`${c.irSize.toFixed(2)}:${c.irTone.toFixed(2)}`;
+  if(!convPair||disposed||ctx.state==='closed')return;
   convPair.forEach(s=>{
    const lpHz=clamp(c.tapLp*(.75+.45*(c.fdnHigh??.5)),1600,12000);
    try{s.lp.frequency.setTargetAtTime(lpHz,t,.08);}catch(_){}
   });
+  if(mode!=='start'&&Math.abs(c.irSize-lastIrSize)<.08&&Math.abs(c.irTone-lastIrTone)<.08)return;
+  const nextKey=`${c.irSize.toFixed(2)}:${c.irTone.toFixed(2)}`;
   if(nextKey===irKey)return;
   irKey=nextKey;
+  lastIrSize=c.irSize;lastIrTone=c.irTone;
   const gen=++irGen,nextIdx=1-convActive,prevIdx=convActive;
   const commit=buf=>{
-   if(!buf||gen!==irGen)return;
+   if(!buf||disposed||gen!==irGen||ctx.state==='closed')return;
    try{
     convPair[nextIdx].cv.buffer=buf;
     const now=Math.max(t,ctx.currentTime||0);
@@ -160,12 +167,19 @@ export function makeEmotionBus(ctx,id,config,economy=false){
     convActive=nextIdx;
    }catch(_){}
   };
-  if(mode==='start'||(typeof OfflineAudioContext!=='undefined'&&ctx instanceof OfflineAudioContext)){
+  if(irTimer){clearTimeout(irTimer);irTimer=null;}
+  if(mode==='start'||isOfflineCtx){
    try{commit(makeIR(ctx,c.irSize,c.irTone));}catch(_){}
   } else {
-   prepareRoomIR(ctx,c.irSize,c.irTone).then(commit,()=>{
-    try{commit(makeIR(ctx,c.irSize,c.irTone));}catch(_){}
-   });
+   irTimer=setTimeout(()=>{
+    irTimer=null;
+    if(disposed||gen!==irGen||ctx.state==='closed')return;
+    prepareRoomIR(ctx,c.irSize,c.irTone).then(commit,()=>{
+     if(!disposed&&gen===irGen&&ctx.state!=='closed'){
+      try{commit(makeIR(ctx,c.irSize,c.irTone));}catch(_){}
+     }
+    });
+   },90);
   }
  }
 
@@ -295,6 +309,9 @@ export function makeEmotionBus(ctx,id,config,economy=false){
   return n;
  }
  function stop(){
+  disposed=true;
+  irGen++;
+  if(irTimer){clearTimeout(irTimer);irTimer=null;}
   for(const o of osc)try{o.stop();}catch{}
   for(const n of nodes)try{n.disconnect();}catch{}
   pool.delete(api);

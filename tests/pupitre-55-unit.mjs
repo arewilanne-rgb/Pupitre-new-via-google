@@ -1222,6 +1222,90 @@ test('5.6.1 Pure Acoustic Emotion & Seamless Held-to-Fast Transitions: zero Wave
   bus.stop();
 });
 
+test('5.6.2 Native Fallback Loop Prevention: Emotion skips multi-MB convolvers on native without studio45, cancels pending IR on stop, and NativeAudioContext tolerates UI-thread stalls', async () => {
+  const { makeEmotionBus } = await import(root + 'emotion-bus.js');
+  const { NativeAudioContext } = await import(root + 'native-audio.js');
+
+  const makeParam = v => ({
+    value: v,
+    cancelScheduledValues() {},
+    cancelAndHoldAtTime() {},
+    setValueAtTime(x) { this.value = x; },
+    setTargetAtTime(x) { this.value = x; },
+    linearRampToValueAtTime(x) { this.value = x; },
+  });
+
+  // 1. NativeAudioContext / NativeBounce without studio45 must NOT create ConvolverNodes or allocate IR AudioBuffers
+  let convolvers = 0, buffersCreated = 0;
+  const nativeMockCtx = {
+    __native: true,
+    _t: { offline: true },
+    state: 'running',
+    currentTime: 0,
+    sampleRate: 48000,
+    supports: () => false,
+    createGain: () => ({ gain: makeParam(1), connect() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: '', frequency: makeParam(1000), gain: makeParam(0), Q: makeParam(1), connect() {}, disconnect() {} }),
+    createDelay: () => ({ delayTime: makeParam(0.02), connect() {}, disconnect() {} }),
+    createStereoPanner: () => ({ pan: makeParam(0), connect() {}, disconnect() {} }),
+    createConvolver: () => { convolvers++; return { buffer: null, normalize: true, connect() {}, disconnect() {} }; },
+    createBuffer: () => { buffersCreated++; throw new Error('Should not allocate IR buffer on native without studio45'); },
+    createOscillator: () => ({ frequency: makeParam(1), connect() {}, start() {}, stop() {}, disconnect() {} }),
+  };
+  const nativeBus = makeEmotionBus(nativeMockCtx, 'native_safe_1', { inst: 'vln1', name: 'Violons I', family: 'cordes', scene: 'cathedral', amount: 0.9, frisson: true });
+  nativeBus.configure({ inst: 'vln1', name: 'Violons I', family: 'cordes', scene: 'fragile', amount: 0.5, frisson: true }, 'live');
+  assert.equal(convolvers, 0, 'Native without studio45 must not instantiate heavy ConvolverNodes per Emotion bus');
+  assert.equal(buffersCreated, 0, 'Native without studio45 must not synchronously build/upload IR buffers');
+  nativeBus.stop();
+
+  // 2. WebAudio stop() must cancel debounced IR updates without throwing or mutating closed convolvers
+  let bufferAssignments = 0;
+  const webMockCtx = {
+    state: 'running',
+    currentTime: 0,
+    sampleRate: 48000,
+    supports: () => false,
+    createGain: () => ({ gain: makeParam(1), connect() {}, disconnect() {} }),
+    createBiquadFilter: () => ({ type: '', frequency: makeParam(1000), gain: makeParam(0), Q: makeParam(1), connect() {}, disconnect() {} }),
+    createDelay: () => ({ delayTime: makeParam(0.02), connect() {}, disconnect() {} }),
+    createStereoPanner: () => ({ pan: makeParam(0), connect() {}, disconnect() {} }),
+    createConvolver: () => {
+      let buf = null;
+      return { get buffer() { return buf; }, set buffer(v) { bufferAssignments++; buf = v; }, normalize: true, connect() {}, disconnect() {} };
+    },
+    createBuffer: (ch, len) => {
+      const chans = Array.from({ length: ch }, () => new Float32Array(len));
+      return { numberOfChannels: ch, length: len, getChannelData: i => chans[i], copyToChannel: (src, i) => chans[i].set(src) };
+    },
+    createOscillator: () => ({ frequency: makeParam(1), connect() {}, start() {}, stop() {}, disconnect() {} }),
+  };
+  const webBus = makeEmotionBus(webMockCtx, 'web_cancel_1', { inst: 'vln1', name: 'Violons I', family: 'cordes', scene: 'fragile', amount: 0.7, frisson: true });
+  const initialAssignments = bufferAssignments;
+  webBus.configure({ inst: 'vln1', name: 'Violons I', family: 'cordes', scene: 'cathedral', amount: 1.0, frisson: true }, 'live');
+  webBus.stop();
+  await new Promise(r => setTimeout(r, 140));
+  assert.equal(bufferAssignments, initialAssignments, 'Debounced IR update must not commit after stop()');
+
+  // 3. NativeAudioContext._poll() must NOT falsely report stopped clock after a single >1.5 s UI-thread gap
+  let frames = 1000, failedEvent = null;
+  const fakeTransport = {
+    start: () => ({ ok: true, sampleRate: 48000, frames, buffer: 256, caps: '' }),
+    poll: () => ({ frames, failed: false, xruns: 0 }),
+    submit() {},
+    suspend() {},
+    close() {},
+  };
+  const nc = new NativeAudioContext({}, fakeTransport);
+  nc.addEventListener('enginefailure', e => { failedEvent = e.detail; });
+  const now = performance.now();
+  nc._lastPollAt = now - 3000;
+  nc._lastFrameProgress = now - 3000;
+  nc._poll(true);
+  assert.equal(failedEvent, null, 'Single >1.5 s UI poll gap must rebase watchdog instead of killing healthy native stream');
+  nc.close();
+});
+
+
 
 
 

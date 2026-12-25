@@ -733,7 +733,7 @@ export class NativeAudioContext extends EventTarget {
     const info = t.start({ latencyHint: options.latencyHint, sampleRate: options.sampleRate });
     if (!info || !info.ok) throw domError('NotSupportedError', 'Moteur natif indisponible : ' + ((info && info.error) || 'échec'));
     this._t = t; this._enc = new Encoder(() => { this._flush(); if (this._failed) throw domError('AbortError', 'Transfert audio interrompu'); }); this._nextId = 2; this._sr = info.sampleRate || 48000;
-    this._info = info; this._frames = info.frames || 0; this._lastFrameProgress = performance.now(); this._lastPoll = -1e9; this._lastClock = -1e9; this._state = 'running';
+    this._info = info; this._frames = info.frames || 0; this._lastFrameProgress = performance.now(); this._lastPoll = -1e9; this._lastPollAt = this._lastFrameProgress; this._lastClock = -1e9; this._state = 'running';
     this._clockWall = Number.isFinite(info.monotonicMs) ? info.monotonicMs : this._lastFrameProgress;
     this._playing = new Map(); this._reduction = new Map(); this._compressors = new Map(); this._captures = new Set();
     this._buffers = new WeakMap(); this._nextBuf = 1; this._stats = {};
@@ -931,12 +931,19 @@ export class NativeAudioContext extends EventTarget {
   _poll(force) {
     const now = performance.now();
     if (!force && !this._t.offline && now - this._lastPoll < 16) return;
+    const prevPollAt = this._lastPollAt || now;
     this._lastPoll = now;
+    this._lastPollAt = now;
     if (this._state === 'closed') return;
     let s;
     try { s=this._t.poll();this._pollErrors=0; } catch(e) { if((this._pollErrors=(this._pollErrors||0)+1)>=3)this._fail({error:'Le moteur ne répond plus.'});return; }
     if (!s) return;
     const received = performance.now();
+    // If the UI thread itself stalled or paused between polls (>1.5 s), rebase the watchdog once
+    // instead of falsely blaming a healthy native audio stream for a stopped clock.
+    if (!this._t.offline && this._state === 'running' && received - prevPollAt > 1500) {
+      this._lastFrameProgress = received;
+    }
     // Native monotonicMs and frames are sampled together. Bridge wait/JSON time
     // must not be counted as an advance of one clock alone.
     this._clockWall = Number.isFinite(s.monotonicMs) ? s.monotonicMs : received;

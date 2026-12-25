@@ -5406,13 +5406,28 @@ export function displayTime() {
 // Rejoue la partition dans un OfflineAudioContext avec le même moteur, plus vite que le temps réel.
 export const OFFLINE_LEAD_SECONDS = .05;
 let offlineQueue=Promise.resolve();
+const nativeBounceState = { disabled: false, cooldownUntil: 0, lastReason: '', notifiedReasons: new Set() };
+const NATIVE_BOUNCE_COOLDOWN_MS = 5 * 60 * 1000;
+const NATIVE_BOUNCE_PERMANENT_RE = /indisponible|hors limite|vide|incomplet|absent|refus[eé]|invalide|not\s*supported|ferm[eé]/i;
+export function resetNativeBounceState() { nativeBounceState.disabled = false; nativeBounceState.cooldownUntil = 0; nativeBounceState.lastReason = ''; nativeBounceState.notifiedReasons.clear(); }
+function shouldSkipNativeBounce(options, lengthBeats, bpm, sampleRate, map) {
+  if (options.streamJob) return false;
+  if (nativeBounceState.disabled || Date.now() < nativeBounceState.cooldownUntil) return true;
+  // Background auto-preparation passes yieldWhile so it stays responsive during playback;
+  // never run synchronous blocking JNI NativeBounce there.
+  if (typeof options.yieldWhile === 'function') return true;
+  const sec = map ? map.bt(lengthBeats) : lengthBeats * 60 / bpm;
+  if (Number.isFinite(sec) && sec * sampleRate > 48000 * 90) return true;
+  return false;
+}
 export function renderOffline(...args){
  const requested={...performanceSettings(),...(args[5]?.performance||{})};
  const job=offlineQueue.then(async()=>{const state=captureSamplePlaybackState(),previous=performanceSettings();configurePerformance(requested);resetRoundRobin();try{
    const options=args[5]||{},bridge=globalThis.window?.PupitreEngine;
-   if((options.native24||options.freeze)&&bridge?.engineRenderOfflineWav24&&nativeEngineAvailable()){
+   const sr=args[3]??44100,map=args[4]??null;
+   if((options.native24||options.freeze)&&bridge?.engineRenderOfflineWav24&&nativeEngineAvailable()&&!shouldSkipNativeBounce(options,args[2],args[1],sr,map)){
      try{
-       const params=[args[0],args[1],args[2],args[3]??44100,args[4]??null];
+       const params=[args[0],args[1],args[2],sr,map];
        const run=pair=>performOffline(...params,{...options,nativeBridge:bridge,pair});
        let first;
        try{first=await run(0);}finally{if(options.streamJob&&bridge.engineStreamEnd)bridge.engineStreamEnd();}
@@ -5423,9 +5438,19 @@ export function renderOffline(...args){
        stats.nativeFreezes=(stats.nativeFreezes||0)+1;return all;
      }catch(e){
        if(options.streamJob)throw e;
-       stats.lastBounceFallback=String(e.message||e);
-       console.warn('Rendu de compatibilité',e);restoreSamplePlaybackState(state);resetRoundRobin();
-       document.dispatchEvent(new CustomEvent('pupitre-bounce-fallback',{detail:stats.lastBounceFallback}));
+       const reason=String(e.message||e);
+       stats.lastBounceFallback=reason;
+       nativeBounceState.lastReason=reason;
+       if(!/dur[eé]e excessive/i.test(reason)){
+         if(NATIVE_BOUNCE_PERMANENT_RE.test(reason))nativeBounceState.disabled=true;
+         else nativeBounceState.cooldownUntil=Date.now()+NATIVE_BOUNCE_COOLDOWN_MS;
+       }
+       restoreSamplePlaybackState(state);resetRoundRobin();
+       if(!nativeBounceState.notifiedReasons.has(reason)){
+         nativeBounceState.notifiedReasons.add(reason);
+         console.warn('Rendu de compatibilité',e);
+         document.dispatchEvent(new CustomEvent('pupitre-bounce-fallback',{detail:reason}));
+       }
      }
    }
    return await performOffline(...args);

@@ -75,7 +75,14 @@ setLightPlayback(state.settings.lightPlay || 'auto');
 const defaultDsp = () => isAndroidAgent(navigator.userAgent) ? 'native' : 'worklet';
 setNativeDsp((state.settings.dspEngine || defaultDsp()) === 'native');
 setNativeGraph(state.settings.nativeGraph!==false&&nativeGraphInfo().available);
-document.addEventListener('native-engine-fallback',e=>toast((e.detail?.capture?'Flux natif interrompu. Arrête l’enregistrement pour conserver la prise. ':'Retour à WebAudio : ')+(e.detail?.error||'Le flux natif a été interrompu.')));
+let lastNativeFallbackToast='',lastNativeFallbackAt=0;
+document.addEventListener('native-engine-fallback',e=>{
+  const msg=(e.detail?.capture?'Flux natif interrompu. Arrête l’enregistrement pour conserver la prise. ':'Retour à WebAudio : ')+(e.detail?.error||'Le flux natif a été interrompu.');
+  const now=Date.now();
+  if(msg===lastNativeFallbackToast&&now-lastNativeFallbackAt<30000)return;
+  lastNativeFallbackToast=msg;lastNativeFallbackAt=now;
+  toast(msg);
+});
 let deviceModel;
 try{deviceModel=JSON.parse(bridge?.deviceDiagnostics?.()||'{}').model;}catch{}
 configureOutput({ mode: state.settings.audioOut || 'auto', route: initialRoute, deviceModel, autoStable: !!state.settings.autoStable });
