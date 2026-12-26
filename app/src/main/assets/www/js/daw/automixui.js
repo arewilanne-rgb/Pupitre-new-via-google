@@ -108,7 +108,7 @@ export function openAutoMix({ onApplied = () => {} } = {}) {
           toggle('Placer sur la scène', 'pans', 'Panoramique selon le plan d’orchestre choisi'),
           toggle('Profondeur', 'depth', 'Cordes devant, bois au milieu, cuivres et percussions au fond ; banques importées comprises'),
           toggle('Même espace pour tous', 'space', 'Réverbération selon le rôle'),
-          toggle('Renfort local', 'localLift', 'Jusqu’à +10 dB par piste avec protection des crêtes. Le volume des banques reste inchangé.')),
+          toggle('Renfort local', 'localLift', 'Jusqu’à +10 dB (+12 dB banques importées) avec protection des crêtes et présence préservée.')),
         opts.pans ? h('div', {}, h('p', { class: 'fine' }, 'Plan d’orchestre'), seat) : null);
       if (busy) { body.append(bar, barText, h('div', { class: 'row-end' }, h('button', { class: 'btn', onclick: () => { stop = true; barText.textContent = 'Arrêt après la piste en cours…'; } }, 'Annuler'))); paintProgress(); }
       if (prop?.masks?.length && opts.masking) {

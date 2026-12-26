@@ -1305,6 +1305,95 @@ test('5.6.2 Native Fallback Loop Prevention: Emotion skips multi-MB convolvers o
   nc.close();
 });
 
+test('5.6.3 Aligned RT60 Hall, Shared Emotion Convolver Bus, and AutoMix Imported Realism', async () => {
+  const { SCENE_PROFILES } = await import(root + 'emotion.js');
+  const { makeEmotionBus } = await import(root + 'emotion-bus.js');
+  const { proposeMix, applyMix, BANDS } = await import(root + 'daw/automix.js');
+
+  // 1. irSize aligned to real RT60 seconds matching fdnDecay scale & ordering
+  assert.ok(SCENE_PROFILES.cathedral.irSize >= 3.0, `Expected cathedral irSize >= 3.0 s, got ${SCENE_PROFILES.cathedral.irSize}`);
+  assert.ok(SCENE_PROFILES.fragile.irSize < SCENE_PROFILES.richter.irSize && SCENE_PROFILES.richter.irSize < SCENE_PROFILES.nord.irSize && SCENE_PROFILES.nord.irSize < SCENE_PROFILES.cathedral.irSize, 'RT60 irSize ordering must match room sizes');
+
+  // 2. Three WebAudio Emotion buses sharing one ctx instantiate ONLY 2 ConvolverNodes total
+  let convolvers = 0, disconnected = 0;
+  const makeParam = v => ({
+    value: v,
+    cancelScheduledValues() {},
+    cancelAndHoldAtTime() {},
+    setValueAtTime(x) { this.value = x; },
+    setTargetAtTime(x) { this.value = x; },
+    linearRampToValueAtTime(x) { this.value = x; },
+  });
+  const sharedCtx = {
+    state: 'running', currentTime: 0, sampleRate: 48000, supports: () => false,
+    destination: { connect() {}, disconnect() {} },
+    createGain: () => ({ gain: makeParam(1), connect() {}, disconnect() { disconnected++; } }),
+    createBiquadFilter: () => ({ type: '', frequency: makeParam(1000), gain: makeParam(0), Q: makeParam(1), connect() {}, disconnect() {} }),
+    createDelay: () => ({ delayTime: makeParam(0.02), connect() {}, disconnect() {} }),
+    createStereoPanner: () => ({ pan: makeParam(0), connect() {}, disconnect() {} }),
+    createConvolver: () => { convolvers++; return { buffer: null, normalize: true, connect() {}, disconnect() { disconnected++; } }; },
+    createBuffer: (ch, len) => {
+      const chans = Array.from({ length: ch }, () => new Float32Array(len));
+      return { numberOfChannels: ch, length: len, getChannelData: i => chans[i], copyToChannel: (src, i) => chans[i].set(src) };
+    },
+    createOscillator: () => ({ frequency: makeParam(1), connect() {}, start() {}, stop() {}, disconnect() {} }),
+  };
+  const b1 = makeEmotionBus(sharedCtx, 't1', { inst: 'vln1', name: 'Violons I', family: 'cordes', role: 'lead', scene: 'nord', amount: 0.8 }, false);
+  const b2 = makeEmotionBus(sharedCtx, 't2', { inst: 'vc', name: 'Violoncelles', family: 'cordes', role: 'counter', scene: 'richter', amount: 0.7 }, false);
+  const b3 = makeEmotionBus(sharedCtx, 't3', { inst: 'cor', name: 'Cors', family: 'cuivres', role: 'harmony', scene: 'hero', amount: 0.6 }, false);
+  assert.equal(convolvers, 2, `Expected 2 shared ConvolverNodes across 3 Emotion buses, got ${convolvers}`);
+  const discBefore = disconnected;
+  b1.stop(); b2.stop();
+  const discAfterTwo = disconnected;
+  b3.stop();
+  assert.ok(disconnected > discAfterTwo && disconnected > discBefore, 'Last bus stop() must disconnect and release shared hall');
+
+  // 3. AutoMix: imported track gets fair lift (>6 dB) and headroom (-1.5 dB instead of -4 dB)
+  const quietWin = () => ({ bands: BANDS.map((_, k) => k === 2 ? 1e-3 : 1e-6), loud: -26 });
+  const songImp = {
+    tracks: [
+      { id: 't_imp', name: 'Violon importé', inst: 'pk_ext_vln', vol: 1, pan: 0, clips: [{ id: 'c1', start: 0, len: 8, notes: [{ t: 0, d: 4, m: 69, v: 0.8 }] }] },
+      { id: 't_harm', name: 'Nappe', inst: 'vln2', vol: 1, pan: 0, clips: [{ id: 'c2', start: 0, len: 8, notes: [{ t: 0, d: 4, m: 55, v: 0.7 }] }] },
+    ],
+  };
+  const measImp = {
+    winBeats: 4, W: 2,
+    tracks: {
+      t_imp: { lufs: -25, levels: [-25, -25], peak: -13, win: [quietWin(), quietWin()], active: [true, true] },
+      t_harm: {
+        lufs: -21, levels: [-21, -21], peak: -10,
+        win: [
+          { bands: BANDS.map((_, k) => k === 0 ? 1e-2 : 1e-8), loud: -21 },
+          { bands: BANDS.map((_, k) => k === 0 ? 1e-2 : 1e-8), loud: -21 },
+        ],
+        active: [true, true],
+      },
+    },
+  };
+  const propImp = proposeMix(songImp, { t_imp: 'lead', t_harm: 'harmony' }, measImp, { follow: false });
+  assert.ok(propImp.per.t_imp.makeup > 8, `Imported lead track should receive fair lift (>8 dB, not capped at 6 dB), got ${propImp.per.t_imp.makeup}`);
+  assert.equal(propImp.per.t_harm.dynamicKey, undefined, 'Non-masking harmony track must NOT receive unconditional lead dynamicKey');
+
+  // 4. applyMix preserves ip_relief strongest presence band in slot 4 even when 2-3 masking bands are applied
+  const songRelief = {
+    tracks: [{
+      id: 't_r', name: 'Alto importé', inst: 'pk_ext_vla', vol: 0.8, pan: 0,
+      clips: [{ id: 'c1', start: 0, len: 4, notes: [{ t: 0, d: 2, m: 60, v: 0.8 }] }],
+      fx: [{ id: 'ip_relief', type: 'peq', on: true, params: { f1: 200, g1: 1.4, q1: 0.9, f2: 450, g2: -1.5, q2: 1.2, f3: 3200, g3: 2.8, q3: 1.0 } }],
+    }],
+  };
+  applyMix(songRelief, {
+    t_r: { vol: 0.8, pan: 0, rev: 0.16, makeup: 2, lowcut: 90, eq: [{ f: 250, g: -3, q: 1.1 }, { f: 500, g: -3, q: 1.1 }] },
+  });
+  const peq = songRelief.tracks[0].fx.find(f => f.type === 'peq');
+  assert.ok(peq, 'Expected merged am_ PEQ');
+  assert.equal(peq.params.f1, 250);
+  assert.equal(peq.params.f2, 500);
+  assert.equal(peq.params.f4, 3200, 'Expected ip_relief presence band (3200 Hz) to be preserved in slot 4');
+  assert.equal(peq.params.g4, 2.8);
+});
+
+
 
 
 

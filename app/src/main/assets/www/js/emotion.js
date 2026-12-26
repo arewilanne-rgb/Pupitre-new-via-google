@@ -28,7 +28,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:-1.8,veilHz:5800,veilLift:3600,
   vibRate:4.35,vibDelay:.40,vibPeak:.85,
   tapL:.015,tapR:.024,tapLp:3800,roomScale:.62,
-  fdnDecay:1.60,fdnHigh:.40,fdnMotion:.24,irSize:.38,irTone:.34,
+  fdnDecay:1.60,fdnHigh:.40,fdnMotion:.24,irSize:1.15,irTone:.34,
   driftHz:.14,driftMul:.42,roomGain:.22,harmonics:0,
   attackMul:1.26,releaseMul:1.30,duckDb:.18,glideMin:.22,
   colorShift:-.10
@@ -39,7 +39,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:-1.6,veilHz:6400,veilLift:3600,
   vibRate:4.05,vibDelay:.30,vibPeak:.78,
   tapL:.034,tapR:.054,tapLp:3400,roomScale:1.24,
-  fdnDecay:3.25,fdnHigh:.34,fdnMotion:.30,irSize:.68,irTone:.28,
+  fdnDecay:3.25,fdnHigh:.34,fdnMotion:.30,irSize:2.34,irTone:.28,
   driftHz:.12,driftMul:.82,roomGain:.34,harmonics:0,
   attackMul:1.16,releaseMul:1.36,duckDb:.22,glideMin:.28,
   colorShift:-.18
@@ -50,7 +50,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:3.1,veilHz:16400,veilLift:1800,
   vibRate:4.85,vibDelay:.24,vibPeak:.84,
   tapL:.028,tapR:.046,tapLp:8600,roomScale:1.15,
-  fdnDecay:3.05,fdnHigh:.76,fdnMotion:.36,irSize:.64,irTone:.72,
+  fdnDecay:3.05,fdnHigh:.76,fdnMotion:.36,irSize:2.20,irTone:.72,
   driftHz:.20,driftMul:.78,roomGain:.33,harmonics:0,
   attackMul:1.22,releaseMul:1.32,duckDb:.16,glideMin:.26,
   colorShift:.28
@@ -61,7 +61,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:1.0,veilHz:11200,veilLift:3800,
   vibRate:5.45,vibDelay:.09,vibPeak:1.10,
   tapL:.025,tapR:.041,tapLp:5400,roomScale:.96,
-  fdnDecay:2.40,fdnHigh:.52,fdnMotion:.30,irSize:.52,irTone:.50,
+  fdnDecay:2.40,fdnHigh:.52,fdnMotion:.30,irSize:1.73,irTone:.50,
   driftHz:.18,driftMul:.64,roomGain:.27,harmonics:0,
   attackMul:.94,releaseMul:1.20,duckDb:.20,glideMin:.16,
   colorShift:.14
@@ -72,7 +72,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:1.6,veilHz:12400,veilLift:2600,
   vibRate:4.20,vibDelay:.36,vibPeak:.76,
   tapL:.044,tapR:.068,tapLp:6200,roomScale:1.56,
-  fdnDecay:5.10,fdnHigh:.66,fdnMotion:.28,irSize:.92,irTone:.58,
+  fdnDecay:5.10,fdnHigh:.66,fdnMotion:.28,irSize:3.60,irTone:.58,
   driftHz:.13,driftMul:.72,roomGain:.42,harmonics:0,
   attackMul:1.20,releaseMul:1.54,duckDb:.22,glideMin:.30,
   colorShift:.12
@@ -83,7 +83,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:2.1,veilHz:16000,veilLift:2000,
   vibRate:5.05,vibDelay:.15,vibPeak:.90,
   tapL:.021,tapR:.035,tapLp:7200,roomScale:.94,
-  fdnDecay:1.95,fdnHigh:.64,fdnMotion:.26,irSize:.44,irTone:.62,
+  fdnDecay:1.95,fdnHigh:.64,fdnMotion:.26,irSize:1.40,irTone:.62,
   driftHz:.22,driftMul:.76,roomGain:.23,harmonics:0,
   attackMul:.78,releaseMul:1.04,duckDb:.18,glideMin:.38,
   colorShift:.22
@@ -94,7 +94,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:-2.8,veilHz:3050,veilLift:4800,
   vibRate:3.82,vibDelay:.32,vibPeak:.74,
   tapL:.040,tapR:.064,tapLp:2600,roomScale:1.20,
-  fdnDecay:3.10,fdnHigh:.26,fdnMotion:.26,irSize:.66,irTone:.22,
+  fdnDecay:3.10,fdnHigh:.26,fdnMotion:.26,irSize:2.23,irTone:.22,
   driftHz:.10,driftMul:.70,roomGain:.33,harmonics:0,
   attackMul:1.16,releaseMul:1.34,duckDb:.24,glideMin:.26,
   colorShift:-.28
@@ -105,7 +105,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:.6,veilHz:13400,veilLift:1800,
   vibRate:4.58,vibDelay:.44,vibPeak:.60,
   tapL:.010,tapR:.016,tapLp:4600,roomScale:.48,
-  fdnDecay:.85,fdnHigh:.44,fdnMotion:.16,irSize:.22,irTone:.44,
+  fdnDecay:.85,fdnHigh:.44,fdnMotion:.16,irSize:.75,irTone:.44,
   driftHz:.12,driftMul:.20,roomGain:.10,harmonics:0,
   attackMul:1.28,releaseMul:1.14,duckDb:.08,glideMin:.24,
   colorShift:.04
@@ -116,7 +116,7 @@ export const SCENE_PROFILES=Object.freeze({
   airDb:2.6,veilHz:17000,veilLift:1400,
   vibRate:5.35,vibDelay:.12,vibPeak:1.02,
   tapL:.032,tapR:.052,tapLp:7800,roomScale:1.34,
-  fdnDecay:3.55,fdnHigh:.72,fdnMotion:.34,irSize:.76,irTone:.68,
+  fdnDecay:3.55,fdnHigh:.72,fdnMotion:.34,irSize:2.56,irTone:.68,
   driftHz:.19,driftMul:.92,roomGain:.35,harmonics:0,
   attackMul:.88,releaseMul:1.36,duckDb:.24,glideMin:.18,
   colorShift:.26

@@ -83,8 +83,11 @@ function graphFailure(c,detail){
   if(ctx!==c||offline||nativeGraphFailed)return;
   nativeGraphFailed=true;nativeGraphError=String(detail?.error||'Le flux natif a été interrompu.');
   const failure=rememberNativeFailure(detail);
+  const resumeSnap=!rec&&transport.playing&&transport.lastPlayArgs?{beat:transport.absolutePosition(),args:transport.lastPlayArgs}:null;
   if(rec){nativeFallbackPending=true;transport.stop();}else resetContext();
-  document.dispatchEvent(new CustomEvent('native-engine-fallback',{detail:{error:nativeGraphError,capture:!!rec,failure}}));
+  let resumed=false;
+  if(resumeSnap){try{resumed=!!transport.resumeFromBeat(resumeSnap.beat,resumeSnap.args);}catch(_){resumed=false;}}
+  document.dispatchEvent(new CustomEvent('native-engine-fallback',{detail:{error:nativeGraphError,capture:!!rec,resumed,failure}}));
 }
 
 // Moteur : 'hd' = échantillons d'instruments réels, 'synth' = synthèse légère
@@ -578,7 +581,7 @@ export function setStrip(id,values){stripSettings.set(id,values||{});if(ctx&&!of
 function wireStrip(id){
  const b=buses[id],gid=isolated?null:trackGroup[id];if(!b?.strip)return;
  const cfg=emotions.get(id);
- if(cfg&&!b.cinema)b.cinema=makeEmotionBus(ctx,id,cfg,lightActive());
+ if(cfg&&!b.cinema)b.cinema=makeEmotionBus(ctx,id,cfg,lightActive(),dryBus);
  if(!cfg&&b.cinema){b.cinema.stop();b.cinema=null;}
  routeStrip(ctx,b,dryBus,gid,getGroupParams(gid),isolated?{}:(stripSettings.get(id)||{}),stageZone,sidechainFeed);
 }
@@ -5211,6 +5214,7 @@ export const transport = {
   play(events, { bpm = 84, length = 16, loop = true, onEnd = null, map = null, mapFactory = null } = {}) {
     ensureAudio();
     this.stop(null);
+    this.lastPlayArgs = { events, bpm, length, loop, onEnd, map, mapFactory };
     this.events = events.slice().sort((a, b) => a.beat - b.beat);
     this.bpm = bpm;
     this.map = map; this.mapFactory = map ? mapFactory : null;
@@ -5232,6 +5236,43 @@ export const transport = {
     this.timer = setInterval(() => this.tick(), 25);
     this.tick();
     document.dispatchEvent(new CustomEvent('transport', { detail: { playing: true } }));
+  },
+
+  resumeFromBeat(beat, args = this.lastPlayArgs) {
+    if (!args || !Array.isArray(args.events)) return false;
+    const { events, bpm = 84, length = 16, loop = true, onEnd = null, map = null, mapFactory = null } = args;
+    const rawBeat = Number.isFinite(beat) && beat > 0 ? beat : 0;
+    if (!loop && rawBeat >= length) return false;
+    const targetBeat = loop && length > 0 ? ((rawBeat % length) + length) % length : Math.min(length, rawBeat);
+    const cycle = loop && length > 0 ? Math.max(0, Math.floor(rawBeat / length)) : 0;
+    ensureAudio();
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.lastPlayArgs = args;
+    this.events = events.slice().sort((a, b) => a.beat - b.beat);
+    this.bpm = bpm;
+    this.map = map; this.mapFactory = map ? mapFactory : null;
+    setTempoFx(bpm);
+    this.length = length;
+    this.loop = loop;
+    this.onEnd = onEnd;
+    const lead = transportStartLead(ctxHint, ctx.baseLatency, !!ctx.__native);
+    this.start = ctx.currentTime + lead - cycle * this.cycleSec() - this.secOf(targetBeat);
+    retimeRacks();
+    const nextIdx = this.events.findIndex(e => e.beat >= targetBeat - 1e-6);
+    this.idx = nextIdx < 0 ? this.events.length : nextIdx;
+    this.cycle = cycle;
+    this.playing = true;
+    observePlayback(capturePlaybackHealth, active.size);
+    this.rescheduleAutomation();
+    this.id++;
+    laLastTick = 0; laExtra = 0;
+    resetRenderLoad(true);
+    discontinuityGuard.reset();
+    this.timer = setInterval(() => this.tick(), 25);
+    this.tick();
+    document.dispatchEvent(new CustomEvent('transport', { detail: { playing: true, resumed: true } }));
+    return true;
   },
 
   spb() { return 60 / this.bpm; },

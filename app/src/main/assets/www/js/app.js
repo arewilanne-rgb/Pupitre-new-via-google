@@ -77,6 +77,7 @@ setNativeDsp((state.settings.dspEngine || defaultDsp()) === 'native');
 setNativeGraph(state.settings.nativeGraph!==false&&nativeGraphInfo().available);
 let lastNativeFallbackToast='',lastNativeFallbackAt=0;
 document.addEventListener('native-engine-fallback',e=>{
+  if(e.detail?.resumed&&!e.detail?.capture)return;
   const msg=(e.detail?.capture?'Flux natif interrompu. Arrête l’enregistrement pour conserver la prise. ':'Retour à WebAudio : ')+(e.detail?.error||'Le flux natif a été interrompu.');
   const now=Date.now();
   if(msg===lastNativeFallbackToast&&now-lastNativeFallbackAt<30000)return;

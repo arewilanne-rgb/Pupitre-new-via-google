@@ -1,8 +1,98 @@
 import {colors,nuance,sceneProfile} from './emotion.js';
 import {makeIR,prepareRoomIR} from './fx.js';
 const pools=new WeakMap();
+const sharedHalls=new WeakMap();
 const connect=(...nodes)=>{for(let i=1;i<nodes.length;i++)nodes[i-1].connect(nodes[i]);};
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
+
+function acquireSharedHall(ctx,initC,isOfflineCtx,hallTarget){
+ if(ctx.__native||!ctx.createConvolver||!ctx.createBuffer||!ctx.sampleRate)return null;
+ let sh=sharedHalls.get(ctx);
+ if(sh&&!sh.disposed&&ctx.state!=='closed'){
+  sh.refs++;
+  if(hallTarget&&!sh.connectedTarget){
+   try{sh.out.connect(hallTarget);sh.connectedTarget=hallTarget;}catch(_){}
+  }
+  return sh;
+ }
+ const shNodes=[];
+ const track=n=>(shNodes.push(n),n);
+ const send=track(ctx.createGain());send.gain.value=1;
+ const out=track(ctx.createGain());out.gain.value=1;
+ const makeSlot=()=>{
+  const cv=track(ctx.createConvolver());cv.normalize=true;
+  const lp=track(ctx.createBiquadFilter());lp.type='lowpass';lp.frequency.value=clamp(initC.tapLp*1.05,1800,12000);lp.Q.value=.60;
+  const g=track(ctx.createGain());g.gain.value=0;
+  connect(send,cv,lp,g,out);
+  return {cv,g,lp};
+ };
+ const convPair=[makeSlot(),makeSlot()];
+ const target=hallTarget||ctx.destination||null;
+ let connectedTarget=null;
+ if(target){try{out.connect(target);connectedTarget=target;}catch(_){}}
+ const initKey=`${initC.irSize.toFixed(2)}:${initC.irTone.toFixed(2)}`;
+ try{
+  convPair[0].cv.buffer=makeIR(ctx,initC.irSize,initC.irTone);
+  convPair[0].g.gain.value=.58;
+ }catch(_){}
+ sh={
+  send,out,convPair,connectedTarget,refs:1,active:0,
+  irKey:initKey,lastIrSize:initC.irSize,lastIrTone:initC.irTone,
+  irGen:0,irTimer:null,disposed:false,ownerId:null,ownerPriority:-Infinity,
+  update(busId,priority,c,t,mode){
+   if(this.disposed||ctx.state==='closed')return;
+   if(priority<this.ownerPriority&&busId!==this.ownerId)return;
+   this.ownerId=busId;this.ownerPriority=priority;
+   this.convPair.forEach(s=>{
+    const lpHz=clamp(c.tapLp*(.75+.45*(c.fdnHigh??.5)),1600,12000);
+    try{s.lp.frequency.setTargetAtTime(lpHz,t,.08);}catch(_){}
+   });
+   if(mode!=='start'&&Math.abs(c.irSize-this.lastIrSize)<.08&&Math.abs(c.irTone-this.lastIrTone)<.08)return;
+   const nextKey=`${c.irSize.toFixed(2)}:${c.irTone.toFixed(2)}`;
+   if(nextKey===this.irKey)return;
+   this.irKey=nextKey;
+   this.lastIrSize=c.irSize;this.lastIrTone=c.irTone;
+   const gen=++this.irGen,nextIdx=1-this.active,prevIdx=this.active;
+   const commit=buf=>{
+    if(!buf||this.disposed||gen!==this.irGen||ctx.state==='closed')return;
+    try{
+     this.convPair[nextIdx].cv.buffer=buf;
+     const now=Math.max(t,ctx.currentTime||0);
+     const tau=mode==='start'?.015:.18;
+     this.convPair[nextIdx].g.gain.setTargetAtTime(.58,now,tau);
+     this.convPair[prevIdx].g.gain.setTargetAtTime(0,now,tau);
+     this.active=nextIdx;
+    }catch(_){}
+   };
+   if(this.irTimer){clearTimeout(this.irTimer);this.irTimer=null;}
+   if(mode==='start'||isOfflineCtx){
+    try{commit(makeIR(ctx,c.irSize,c.irTone));}catch(_){}
+   } else {
+    this.irTimer=setTimeout(()=>{
+     this.irTimer=null;
+     if(this.disposed||gen!==this.irGen||ctx.state==='closed')return;
+     prepareRoomIR(ctx,c.irSize,c.irTone).then(commit,()=>{
+      if(!this.disposed&&gen===this.irGen&&ctx.state!=='closed'){
+       try{commit(makeIR(ctx,c.irSize,c.irTone));}catch(_){}
+      }
+     });
+    },90);
+   }
+  },
+  release(busId){
+   this.refs=Math.max(0,this.refs-1);
+   if(busId===this.ownerId){this.ownerId=null;this.ownerPriority=-Infinity;}
+   if(this.refs>0)return;
+   this.disposed=true;
+   this.irGen++;
+   if(this.irTimer){clearTimeout(this.irTimer);this.irTimer=null;}
+   for(const n of shNodes)try{n.disconnect();}catch(_){}
+   if(sharedHalls.get(ctx)===this)sharedHalls.delete(ctx);
+  }
+ };
+ sharedHalls.set(ctx,sh);
+ return sh;
+}
 
 // 5.5 (Lot 1 item 5) : priorité musicale pour l'allocation des ressources (soliste/mélodie d'abord,
 // indépendamment de l'ordre de création des bus).
@@ -36,7 +126,7 @@ export function rebalanceEmotionPool(ctx){
 //   and native studio45 FDN room on Android.
 // • Organic human vibrato with gentle rate drift, chord/agility suppression, and smooth handoff.
 // • Phrase-scale cantabile breathing (messa di voce) with zero per-note pumping or 6 ms room dips.
-export function makeEmotionBus(ctx,id,config,economy=false){
+export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
  let pool=pools.get(ctx);if(!pool)pools.set(ctx,pool=new Set());
  const priority=emotionBusPriority(config);
  const higherCount=[...pool].filter(b=>b.priority>priority).length;
@@ -120,67 +210,17 @@ export function makeEmotionBus(ctx,id,config,economy=false){
  connect(input,roomInput,roomDiff,bloom,hall);
  const isOfflineCtx=(typeof OfflineAudioContext!=='undefined'&&ctx instanceof OfflineAudioContext)||!!ctx._t?.offline||!!ctx.offline;
  const fdn=!light&&ctx.supports?.('studio45')?keep(ctx.studioProcessor('room')):null;
- let convPair=null,convActive=0,irKey='',irGen=0,irTimer=null,disposed=false;
+ const sharedHall=!fdn&&!light?acquireSharedHall(ctx,initC,isOfflineCtx,hallTarget):null;
  if(fdn){
   if(fdn.motion)fdn.motion.value=initC.fdnMotion;
   connect(hall,fdn,gain(.80),output);
- } else if(!light&&!ctx.__native&&ctx.createConvolver&&ctx.createBuffer&&ctx.sampleRate){
-  // Use dual crossfading acoustic IR convolvers only on WebAudio. On NativeAudioContext / NativeBounce
-  // without studio45, avoid synchronous multi-MB JNI IR uploads per track that stall live playback
-  // or overflow the 32 MB offline journal; diffused early reflections still provide acoustic space.
-  const makeSlot=()=>{
-   const cv=keep(ctx.createConvolver()),g=gain(0),lp=eq('lowpass',clamp(initC.tapLp*1.05,1800,12000),.60);
-   cv.normalize=true;
-   connect(hall,cv,lp,g,output);
-   return {cv,g,lp};
-  };
-  convPair=[makeSlot(),makeSlot()];
-  const initKey=`${initC.irSize.toFixed(2)}:${initC.irTone.toFixed(2)}`;
-  irKey=initKey;
-  try{
-   convPair[0].cv.buffer=makeIR(ctx,initC.irSize,initC.irTone);
-   convPair[0].g.gain.value=.58;
-  }catch(_){}
+ } else if(sharedHall){
+  // Connect this bus's hall send into the single context-wide dual-convolver return bus
+  // (2 ConvolverNodes total for the whole orchestra instead of 2 per track).
+  try{hall.connect(sharedHall.send);}catch(_){}
  }
-
- let lastIrSize=initC.irSize,lastIrTone=initC.irTone;
  function updateConvolverIR(c,t,mode){
-  if(!convPair||disposed||ctx.state==='closed')return;
-  convPair.forEach(s=>{
-   const lpHz=clamp(c.tapLp*(.75+.45*(c.fdnHigh??.5)),1600,12000);
-   try{s.lp.frequency.setTargetAtTime(lpHz,t,.08);}catch(_){}
-  });
-  if(mode!=='start'&&Math.abs(c.irSize-lastIrSize)<.08&&Math.abs(c.irTone-lastIrTone)<.08)return;
-  const nextKey=`${c.irSize.toFixed(2)}:${c.irTone.toFixed(2)}`;
-  if(nextKey===irKey)return;
-  irKey=nextKey;
-  lastIrSize=c.irSize;lastIrTone=c.irTone;
-  const gen=++irGen,nextIdx=1-convActive,prevIdx=convActive;
-  const commit=buf=>{
-   if(!buf||disposed||gen!==irGen||ctx.state==='closed')return;
-   try{
-    convPair[nextIdx].cv.buffer=buf;
-    const now=Math.max(t,ctx.currentTime||0);
-    const tau=mode==='start'?.015:.18;
-    convPair[nextIdx].g.gain.setTargetAtTime(.58,now,tau);
-    convPair[prevIdx].g.gain.setTargetAtTime(0,now,tau);
-    convActive=nextIdx;
-   }catch(_){}
-  };
-  if(irTimer){clearTimeout(irTimer);irTimer=null;}
-  if(mode==='start'||isOfflineCtx){
-   try{commit(makeIR(ctx,c.irSize,c.irTone));}catch(_){}
-  } else {
-   irTimer=setTimeout(()=>{
-    irTimer=null;
-    if(disposed||gen!==irGen||ctx.state==='closed')return;
-    prepareRoomIR(ctx,c.irSize,c.irTone).then(commit,()=>{
-     if(!disposed&&gen===irGen&&ctx.state!=='closed'){
-      try{commit(makeIR(ctx,c.irSize,c.irTone));}catch(_){}
-     }
-    });
-   },90);
-  }
+  if(sharedHall)sharedHall.update(id,api.priority,c,t,mode);
  }
 
  let last=null,lastPulse=-10,pressure=1,activeColors=initC;
@@ -309,9 +349,7 @@ export function makeEmotionBus(ctx,id,config,economy=false){
   return n;
  }
  function stop(){
-  disposed=true;
-  irGen++;
-  if(irTimer){clearTimeout(irTimer);irTimer=null;}
+  if(sharedHall)sharedHall.release(id);
   for(const o of osc)try{o.stop();}catch{}
   for(const n of nodes)try{n.disconnect();}catch{}
   pool.delete(api);

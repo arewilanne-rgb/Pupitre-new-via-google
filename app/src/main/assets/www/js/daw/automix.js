@@ -2,6 +2,7 @@ import {audioEvents} from './audioclip.js';
 // Mixage automatique (3.8) : rôle de chaque piste, mesure de son volume réel (rendu court, hors ligne),
 // puis volumes, panoramiques et espace proposés pour que la mélodie passe devant et que l'orchestre reste lisible.
 import { inst } from '../instruments.js';
+import { sampleMeta } from '../samples.js';
 import { renderOffline, OFFLINE_LEAD_SECONDS } from '../audio.js';
 import { songTimeMap } from './engine.js';
 import { uid } from './song.js';
@@ -11,6 +12,16 @@ import { songEvents, autoEvents, BEATS_PER_BAR } from './song.js';
 import { analyzeBuffer } from './automaster.js';
 import { instrumentKind } from './rhythm.js';
 import { melodyMaskPoints } from './melody-focus.js';
+
+const isImportedTrack = (t, I) => /^(pk_|ext_)/.test(String(t?.inst || '')) || !!I?.external || !!sampleMeta(I?.sample)?.mapped;
+const pickPresenceBand = rp => {
+  const candidates = [1, 2, 3].map(i => ({ f: Number(rp['f' + i]), g: Number(rp['g' + i]), q: Number(rp['q' + i]) }))
+    .filter(b => Number.isFinite(b.f) && b.f > 0 && Number.isFinite(b.g) && b.g > 0);
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (b.f >= 1500 ? 1 : 0) - (a.f >= 1500 ? 1 : 0) || b.g - a.g || b.f - a.f);
+  const best = candidates[0];
+  return { f: best.f, g: best.g, q: Number.isFinite(best.q) && best.q > 0 ? best.q : 1.0 };
+};
 
 // écart de volume visé par rapport à la mélodie principale (LU)
 export const ROLES = [
@@ -286,9 +297,9 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
     // Limit both the hottest active passage and the reconstructed peak.
     let loudest=m.lufs;
     for(const level of m.levels||[])if(Number.isFinite(level))loudest=Math.max(loudest,level);
-    const imported=String(t.inst||'').startsWith('pk_ext_');
-    const requested=Math.min(target-m.lufs,target+3-loudest,(imported?-4:-1)-m.peak);
-    const lift=localLift?(m.lufs< -40?4:imported?6:10):0;
+    const imported=isImportedTrack(t,I);
+    const requested=Math.min(target-m.lufs,target+3-loudest,(imported?-1.5:-1)-m.peak);
+    const lift=localLift?(m.lufs<-40?4:imported?12:10):0;
     const gain=Math.min(requested,lift);
     const makeup=gain>0&&(t.fx||[]).filter(f=>!isAutoMixFx(f)).length<32?Math.floor(gain*10)/10:0;
     const vol=Math.max(.001,Math.min(1,10**((gain-makeup)/20)));
@@ -388,10 +399,6 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
     const p=per[id];
     p.protect=p.makeup>0;
     p.keyReverb=roles[id]==='lead'||/voix|vocal/i.test(song.tracks.find(t=>t.id===id)?.name||'');
-    if(masking&&lead&&['harmony','counter'].includes(roles[id])){
-      p.dynamicKey={sourceId:lead.id,frequency:2200,depth:2.5};
-      p.eq=p.eq.filter(e=>e.keeper!==lead.id||e.f<1000||e.f>4000);
-    }
     if(masking&&roles[id]==='bass'&&kickId){
       p.dynamicKey={sourceId:kickId,frequency:70,depth:3};
       p.eq=p.eq.filter(e=>e.keeper!==kickId||e.f>100);
@@ -437,7 +444,13 @@ export function applyMix(song, per, { eq = true } = {}) {
         keep.splice(reliefIdx, 1);
       } else {
         bands.forEach((e, i) => { prm['f' + (i + 1)] = e.f; prm['g' + (i + 1)] = e.g; prm['q' + (i + 1)] = e.q; });
-        if (reliefIdx >= 0) keep.splice(reliefIdx, 1);
+        if (reliefIdx >= 0) {
+          const best = pickPresenceBand(keep[reliefIdx].params || {});
+          if (best && !bands.some(e => Math.abs(e.f - best.f) / best.f < 0.25)) {
+            prm.f4 = best.f; prm.g4 = best.g; prm.q4 = best.q;
+          }
+          keep.splice(reliefIdx, 1);
+        }
       }
       t.fx = [...keep, { id: uid('am_'), type: 'peq', on: true, params: prm }];
     }
