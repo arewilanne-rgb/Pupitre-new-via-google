@@ -263,6 +263,20 @@ export const EFFECTS = {
       mix: { nom: 'Dosage', min: 0, max: 1, step: 0.01, def: 0.4, fmt: pct },
     },
   },
+  fdn: {
+    nom: 'Salle FDN 16', aide: 'Réverbération algorithmique 16 lignes (Hadamard) avec premières réflexions 3D, pré-délai et largeur stéréo.',
+    params: {
+      decay: { nom: 'Durée', min: 0.2, max: 12, step: 0.1, def: 2.2, fmt: v => v.toFixed(1).replace('.', ',') + ' s' },
+      high: { nom: 'Brillance', min: 0.1, max: 1, step: 0.01, def: 0.55, fmt: pct },
+      motion: { nom: 'Mouvement', min: 0, max: 1, step: 0.01, def: 0.5, fmt: pct },
+      pre: { nom: 'Pré-délai', min: 0, max: 100, step: 1, def: 18, fmt: ms },
+      early: { nom: 'Premières réflexions', min: 0, max: 1, step: 0.01, def: 0.35, fmt: pct },
+      lowDecay: { nom: 'Durée des graves', min: 0.4, max: 1.2, step: 0.02, def: 0.8, fmt: v => v.toFixed(2).replace('.', ',') + ' ×' },
+      lowcut: { nom: 'Coupe-bas', min: 40, max: 400, step: 5, def: 120, fmt: hz },
+      width: { nom: 'Largeur', min: 0.5, max: 1.3, step: 0.01, def: 1, fmt: pct },
+      mix: { nom: 'Dosage', min: 0, max: 1, step: 0.01, def: 0.3, fmt: pct },
+    },
+  },
   transient: {
     nom: 'Transitoires', aide: 'Plus ou moins de claquant à l\'attaque, plus ou moins de résonance après : timbales qui claquent, pizzicati nets, piano plus doux.',
     params: {
@@ -325,8 +339,9 @@ export const EFFECTS = {
     },
   },
   tape: {
-    nom: 'Bande magnétique', master: true, aide: 'Le passage sur une bande analogique : saturation douce, grave plus chaud, aigus arrondis.',
+    nom: 'Bande magnétique', master: true, aide: 'Couleur analogique (bande, lampe ou transformateur) : saturation musicale, grave sculpté, aigus soyeux et compensation de gain.',
     params: {
+      mode: { nom: 'Caractère', options: ['bande', 'lampe', 'transfo'], def: 'bande' },
       drive: { nom: 'Saturation', min: 0, max: 1, step: 0.01, def: 0.3, fmt: pct },
       warmth: { nom: 'Chaleur', min: 0, max: 1, step: 0.01, def: 0.5, fmt: pct },
       mix: { nom: 'Dosage', min: 0, max: 1, step: 0.01, def: 1, fmt: pct },
@@ -802,20 +817,63 @@ export function createEffect(ctx, type, params, env) {
       tgt(dry.gain, 1, now, 0.02); tgt(wet.gain, p.mix * 0.35 / (1 + p.drive * 2), now, 0.02);
     };
   } else if (type === 'tape') {
-    const pre = ctx.createGain(), sh = ctx.createWaveShaper(), lo = ctx.createBiquadFilter(), hs = ctx.createBiquadFilter(), hd = ctx.createBiquadFilter(), post = ctx.createGain();
-    sh.oversample = '2x'; lo.type = 'peaking'; lo.frequency.value = 75; lo.Q.value = 0.9; hs.type = 'highshelf'; hs.frequency.value = 9000; hd.type = 'lowpass'; hd.Q.value = 0.6;
-    input.connect(pre); pre.connect(sh); sh.connect(lo); lo.connect(hs); hs.connect(hd); hd.connect(post); post.connect(wet);
-    nodes.push(pre, sh, lo, hs, hd, post);
-    let sig = '';
+    const pre = ctx.createGain(), sh = ctx.createWaveShaper(), dc = ctx.createBiquadFilter(), lo = ctx.createBiquadFilter(), hs = ctx.createBiquadFilter(), hd = ctx.createBiquadFilter(), post = ctx.createGain();
+    sh.oversample = '2x';
+    dc.type = 'highpass'; dc.frequency.value = 12; dc.Q.value = 0.707;
+    lo.type = 'peaking'; lo.frequency.value = 75; lo.Q.value = 0.9;
+    hs.type = 'highshelf'; hs.frequency.value = 9000;
+    hd.type = 'lowpass'; hd.Q.value = 0.6;
+    input.connect(pre); pre.connect(sh); sh.connect(dc); dc.connect(lo); lo.connect(hs); hs.connect(hd); hd.connect(post); post.connect(wet);
+    nodes.push(pre, sh, dc, lo, hs, hd, post);
+    const MODES = {
+      bande: { kBase: 1.0, kSpan: 1.6, bumpHz: 75, bumpQ: 0.9, bumpGain: 2.5, hsHz: 9000, hsGain: -3.0, lpBase: 20000, lpSpan: 6000, lpQ: 0.6 },
+      lampe: { kBase: 1.0, kSpan: 2.0, bumpHz: 180, bumpQ: 0.7, bumpGain: 2.8, hsHz: 7500, hsGain: -2.2, lpBase: 19500, lpSpan: 5500, lpQ: 0.55 },
+      transfo: { kBase: 1.0, kSpan: 1.9, bumpHz: 110, bumpQ: 1.1, bumpGain: 2.6, hsHz: 10000, hsGain: -1.8, lpBase: 20500, lpSpan: 4800, lpQ: 0.65 },
+    };
+    let sig = '', autoGain = 1;
     set = p => {
-      // 3.8 : saturation plus douce (une bande chauffe, elle ne grésille pas) ; courbe sur ±4 : pas de bord dur
-      // marge de 6 dB (hr) : saturation nette seulement quand le signal est poussé, comme une vraie bande
-      const k = 1 + p.drive * 1.2, hr = 0.5, s = k.toFixed(2);
-      if (s !== sig) { sig = s; const c = new Float32Array(4096); for (let i = 0; i < 4096; i++) { const x = ((i / 4095) * 2 - 1) * 4; c[i] = Math.tanh(k * hr * x) / (k * hr); } sh.curve = c; }
+      const mode = (p.mode === 'lampe' || p.mode === 'transfo') ? p.mode : 'bande';
+      const M = MODES[mode];
+      const d = Math.max(0, Math.min(1, Number.isFinite(+p.drive) ? +p.drive : 0.3));
+      const w = Math.max(0, Math.min(1, Number.isFinite(+p.warmth) ? +p.warmth : 0.5));
+      const k = M.kBase + d * M.kSpan, hr = 0.5, norm = k * hr;
+      const s = mode + ':' + d.toFixed(3);
+      if (s !== sig) {
+        sig = s;
+        // Strictly monotonic asymmetric even+odd curves mapped over ±4 (pre=0.25) so peaks never hit a hard edge.
+        const evalCurve = u => {
+          if (mode === 'lampe') {
+            return u >= 0 ? Math.tanh(u * (1 + 0.30 * d)) : Math.tanh(u * (1 - 0.18 * d)) * (1 - 0.06 * d);
+          }
+          if (mode === 'transfo') {
+            const base = 0.65 * Math.tanh(u * 1.15) + 0.35 * (u / (1 + Math.abs(u)));
+            return u >= 0 ? base * (1 + 0.08 * d) : base * (1 - 0.08 * d);
+          }
+          return u >= 0 ? Math.tanh(u * (1 + 0.12 * d)) : Math.tanh(u * (1 - 0.08 * d));
+        };
+        const c = new Float32Array(4096);
+        for (let i = 0; i < 4096; i++) {
+          const x = ((i / 4095) * 2 - 1) * 4;
+          c[i] = evalCurve(norm * x) / norm;
+        }
+        sh.curve = c;
+        // Auto-gain compensation measured on an AC reference sine (-6 dBFS) so louder never tricks the ear.
+        const refN = 64; let inSq = 0, mean = 0; const ys = new Float32Array(refN);
+        for (let i = 0; i < refN; i++) {
+          const sIn = 0.5 * Math.sin(2 * Math.PI * i / refN);
+          const y = evalCurve(norm * sIn) / norm;
+          ys[i] = y; inSq += sIn * sIn; mean += y;
+        }
+        mean /= refN;
+        let acSq = 0;
+        for (let i = 0; i < refN; i++) { const ac = ys[i] - mean; acSq += ac * ac; }
+        autoGain = acSq > 1e-6 ? Math.min(2.0, Math.max(0.5, Math.sqrt(inSq / acSq))) : 1;
+      }
       const now = ctx.currentTime;
-      tgt(pre.gain, 0.25, now, 0.02); tgt(post.gain, 1, now, 0.02);
-      tgt(lo.gain, p.warmth * 2.5, now, 0.02); tgt(hs.gain, -p.warmth * 3, now, 0.02);
-      tgt(hd.frequency, 20000 - p.warmth * 6000, now, 0.02);
+      tgt(pre.gain, 0.25, now, 0.02); tgt(post.gain, autoGain, now, 0.02);
+      tgt(lo.frequency, M.bumpHz, now, 0.02); tgt(lo.Q, M.bumpQ, now, 0.02); tgt(lo.gain, w * M.bumpGain, now, 0.02);
+      tgt(hs.frequency, M.hsHz, now, 0.02); tgt(hs.gain, w * M.hsGain, now, 0.02);
+      tgt(hd.frequency, Math.min(ctx.sampleRate * 0.46, M.lpBase - w * M.lpSpan), now, 0.02); tgt(hd.Q, M.lpQ, now, 0.02);
       setMix(p.mix); tgt(wet.gain, Math.sin(p.mix * Math.PI / 2), now, 0.02);
     };
   } else if (type === 'imager') {
@@ -886,6 +944,56 @@ export function createEffect(ctx, type, params, env) {
       if (pitch) { pitch.parameters.get('ratio').setValueAtTime(RATIO[p.interval] || 2, now); tgt(fb.gain, p.shimmer * 0.9, now, 0.05); }
       setMix(p.mix);
     };
+  } else if (type === 'fdn') {
+    if (ctx.__native && typeof ctx.studioProcessor === 'function' && ctx.supports?.('studio45')) {
+      const room = ctx.studioProcessor('room');
+      input.connect(room); room.connect(wet);
+      nodes.push(room);
+      set = p => {
+        const now = ctx.currentTime;
+        const clamp = (v, a, b, def) => Math.max(a, Math.min(b, Number.isFinite(+v) ? +v : def));
+        if (room.decay) tgt(room.decay, clamp(p.decay, 0.2, 12, 2.2), now, 0.03);
+        if (room.high) tgt(room.high, clamp(p.high, 0.1, 1, 0.55), now, 0.03);
+        if (room.motion) tgt(room.motion, clamp(p.motion, 0, 1, 0.5), now, 0.03);
+        if (room.predelayMs) tgt(room.predelayMs, clamp(p.pre, 0, 120, 0), now, 0.03);
+        if (room.lowDecay) tgt(room.lowDecay, clamp(p.lowDecay, 0.3, 1.3, 0.8), now, 0.03);
+        if (room.early) tgt(room.early, clamp(p.early, 0, 1, 0.35), now, 0.03);
+        if (room.width) tgt(room.width, clamp(p.width, 0, 1.4, 1), now, 0.03);
+        if (room.lowcutHz) tgt(room.lowcutHz, clamp(p.lowcut, 20, 600, 120), now, 0.03);
+        setMix(clamp(p.mix, 0, 1, 0.3));
+      };
+    } else {
+      // Safe WebAudio fallback: input HPF -> pre-delay -> IR convolver + stereo ER taps -> HF damping -> M/S width.
+      const hp = ctx.createBiquadFilter(), pre = ctx.createDelay(0.25), conv = ctx.createConvolver(), lp = ctx.createBiquadFilter();
+      const erL = ctx.createDelay(0.1), erR = ctx.createDelay(0.1), erG = ctx.createGain(), erM = ctx.createChannelMerger(2);
+      const sp = ctx.createChannelSplitter(2), mg = ctx.createChannelMerger(2), sum = ctx.createGain();
+      const wLL = ctx.createGain(), wRL = ctx.createGain(), wLR = ctx.createGain(), wRR = ctx.createGain();
+      hp.type = 'highpass'; hp.Q.value = 0.707; lp.type = 'lowpass'; lp.Q.value = 0.5;
+      erL.delayTime.value = 0.013; erR.delayTime.value = 0.019;
+      input.connect(hp); hp.connect(pre);
+      pre.connect(conv); conv.connect(lp); lp.connect(sum);
+      pre.connect(erL); pre.connect(erR); erL.connect(erM, 0, 0); erR.connect(erM, 0, 1); erM.connect(erG); erG.connect(sum);
+      sum.connect(sp);
+      sp.connect(wLL, 0); sp.connect(wRL, 1); sp.connect(wLR, 0); sp.connect(wRR, 1);
+      wLL.connect(mg, 0, 0); wRL.connect(mg, 0, 0); wLR.connect(mg, 0, 1); wRR.connect(mg, 0, 1);
+      mg.connect(wet);
+      nodes.push(hp, pre, conv, lp, erL, erR, erG, erM, sum, sp, mg, wLL, wRL, wLR, wRR);
+      let sig = '';
+      set = p => {
+        const now = ctx.currentTime;
+        const clamp = (v, a, b, def) => Math.max(a, Math.min(b, Number.isFinite(+v) ? +v : def));
+        const decay = clamp(p.decay, 0.2, 12, 2.2), high = clamp(p.high, 0.1, 1, 0.55), lowDecay = clamp(p.lowDecay, 0.4, 1.2, 0.8);
+        const s = decay.toFixed(1) + '/' + high.toFixed(2) + '/' + lowDecay.toFixed(2);
+        if (s !== sig) { sig = s; loadIR(conv, Math.min(8, decay * (0.75 + 0.25 * lowDecay)), high); }
+        tgt(hp.frequency, clamp(p.lowcut, 40, 400, 120), now, 0.02);
+        tgt(pre.delayTime, clamp(p.pre, 0, 100, 0) / 1000, now, 0.02);
+        tgt(lp.frequency, Math.min(ctx.sampleRate * 0.46, 1600 + high * 10400), now, 0.02);
+        tgt(erG.gain, clamp(p.early, 0, 1, 0.35) * 0.3, now, 0.02);
+        const w = clamp(p.width, 0.5, 1.3, 1), a = (1 + w) / 2, b = (1 - w) / 2;
+        tgt(wLL.gain, a, now, 0.02); tgt(wRL.gain, b, now, 0.02); tgt(wLR.gain, b, now, 0.02); tgt(wRR.gain, a, now, 0.02);
+        setMix(clamp(p.mix, 0, 1, 0.3));
+      };
+    }
   } else if (type === 'abyss') {
     // Diffusion (4 passe-tout de Schroeder) → réseau de 8 retards réinjectés par une matrice de Householder (sans perte),
     // amortis par un passe-bas dans la boucle, modulés par deux oscillateurs lents. Sortie stéréo : lignes paires / impaires.

@@ -491,15 +491,27 @@ function stageZone(i) {
 // part de chaque zone pour une profondeur (entre deux zones voisines)
 const stageWeights = stageZoneWeights;
 export const stageWeightsOf = stageWeights; // tests
+function stageAirHz(depth, scale) {
+  const maxHz = Math.min(20000, ctx.sampleRate * 0.46);
+  if (depth <= 0.15 || faithfulPlayback()) return maxHz;
+  const t = Math.min(1, (depth - 0.15) / 0.85) * scale;
+  return Math.min(maxHz, 20000 * Math.pow(7500 / 20000, t));
+}
+function stageDirectGain(depth, scale, id) {
+  if (faithfulPlayback() && !explicitStage.has(id)) return 1;
+  return Math.pow(10, (-2.5 * depth * scale) / 20);
+}
 function wireStage(b, id) {
   if (!b.pan || b.ret) return;
   const d = stageOn && (stageMode === 'measured' || !faithfulPlayback() || explicitStage.has(id)) ? busStage[id] || 0 : 0;
   if (d > 0.02) {
     if (!b.stage) {
       const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 5000; shelf.gain.value = -3 * d;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.707; lp.frequency.value = stageAirHz(d, 1);
+      const distGain = ctx.createGain(); distGain.gain.value = stageDirectGain(d, 1, id);
       try { b.tap.disconnect(b.strip); } catch (_) { /* déjà débranché */ }
-      b.tap.connect(shelf); shelf.connect(b.strip);
-      b.stage = { shelf, sends: {}, key: '' };
+      b.tap.connect(shelf); shelf.connect(lp); lp.connect(distGain); distGain.connect(b.strip);
+      b.stage = { shelf, lp, distGain, sends: {}, key: '' };
     }
     // zones de la scène reliées : celles de la profondeur actuelle et celles des autres sections du morceau (3.19.0)
     const zones = new Set(stageWeights(d).map(([z]) => z));
@@ -515,19 +527,29 @@ function wireStage(b, id) {
   } else if (b.stage) {
     try { b.tap.disconnect(b.stage.shelf); } catch (_) { /* rien */ }
     Object.values(b.stage.sends).forEach(g => { try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } });
-    try { b.stage.shelf.disconnect(); } catch (_) { /* rien */ }
+    [b.stage.shelf, b.stage.lp, b.stage.distGain].forEach(n => { try { n?.disconnect(); } catch (_) { /* rien */ } });
     b.stage = null;
     b.tap.connect(b.strip);
   }
 }
-// Parts de chaque zone et plateau d'aigus pour une profondeur (direct, ou programmé pour une section)
+// Parts de chaque zone, plateau d'aigus, absorption de l'air et atténuation directe pour une profondeur
 function stageParams(b, id, d, at, touched, immediate = false) {
   if (!b.stage) return;
   const depth = d === null || d === undefined ? busStage[id] || 0 : d;
-  const roomScale=b.recordedSpace&&!faithfulPlayback()&&!explicitStage.has(id) ? .4 : 1;
+  const roomScale = b.recordedSpace && !faithfulPlayback() && !explicitStage.has(id) ? .4 : 1;
+  const erBoost = 1 + 0.15 * depth;
   const W = new Map(stageWeights(depth));
-  Object.entries(b.stage.sends).forEach(([z, g]) => { const v = (W.get(+z) || 0)*roomScale; if (immediate) g.gain.value = v; else setParam(g.gain, v, at, touched); });
-  if (immediate) b.stage.shelf.gain.value = -3 * depth*roomScale; else setParam(b.stage.shelf.gain, -3 * depth*roomScale, at, touched);
+  Object.entries(b.stage.sends).forEach(([z, g]) => { const v = Math.min(1, (W.get(+z) || 0) * roomScale * erBoost); if (immediate) g.gain.value = v; else setParam(g.gain, v, at, touched); });
+  const sh = -3 * depth * roomScale, air = stageAirHz(depth, roomScale), dg = stageDirectGain(depth, roomScale, id);
+  if (immediate) {
+    b.stage.shelf.gain.value = sh;
+    if (b.stage.lp) b.stage.lp.frequency.value = air;
+    if (b.stage.distGain) b.stage.distGain.gain.value = dg;
+  } else {
+    setParam(b.stage.shelf.gain, sh, at, touched);
+    if (b.stage.lp) setParam(b.stage.lp.frequency, air, at, touched);
+    if (b.stage.distGain) setParam(b.stage.distGain.gain, dg, at, touched);
+  }
 }
 function returnBus(b,id){
  if(b.ret)return b.ret;
@@ -702,7 +724,7 @@ export function retainTrackBuses(ids) {
       if (bus.mod) bus.mod.stop();
       bus.mark?.dispose();bus.dfx?.dispose();bus.dfx=null;bus.dfxAlt?.forEach(g=>{try{g.dispose();}catch(_){}});bus.dfxAlt=null;
     }
-    if (bus && bus.stage) [bus.stage.shelf, ...Object.values(bus.stage.sends)].forEach(n => { try { n.disconnect(); } catch (_) { /* déjà */ } });
+    if (bus && bus.stage) [bus.stage.shelf, bus.stage.lp, bus.stage.distGain, ...Object.values(bus.stage.sends)].forEach(n => { try { n?.disconnect(); } catch (_) { /* déjà */ } });
     if (bus) [bus.xr, ...Object.values(bus.spaceSends || {}), bus.resoSend].forEach(n => { try { n?.disconnect(); } catch (_) { /* déjà */ } });
     delete busStage[id];delete busSection[id];
     delete trackExternal[id];delete buses[id]; delete busParams[id]; delete trackTone[id]; delete toneSig[id]; delete trackRack[id]; delete rackSig[id]; delete busMod[id]; delete trackAmb[id]; delete ambSig[id];
@@ -987,14 +1009,17 @@ function loadSendIR(change = false) {
 // 3.26.26 : salle partagée du morceau. Les envois de réverbération des pistes (réglages fins, Ambiances sans salle
 // propre) arrivent dans UNE salle : par défaut la salle d'origine, ou une réverbération Studio choisie (préréglage), calculée
 // une seule fois pour toutes les pistes au lieu d'une réverbération d'insert par piste.
-let sendRoomParams = null, sendRoomFx = null, sendRoomGen = 0;
+let sendRoomParams = null, sendRoomFx = null, sendRoomGen = 0, sendRoomBypass = false;
 export const sendRoomActive = () => !!sendRoomParams;
+export const sendRoomBypassed = () => sendRoomBypass;
+export function setSendRoomBypass(on) { sendRoomBypass = !!on; if (ctx && !offline) wireSendRoom(); }
 let sendRevClean = null;
 function wireSendRoom() {
   if (!sendRev || !sendConv) return;
   const src = sendRevClean || sendRev;
   try { src.disconnect(); } catch (_) { /* rien */ }
   if (sendRoomFx) { try { sendRoomFx.output.disconnect(); } catch (_) { /* rien */ } sendRoomFx.stop(); sendRoomFx = null; }
+  if (sendRoomBypass && !offline) return;
   const room = sendRoomParams || (!offline ? lightRoomParams : null);
   if (room) { sendRoomFx = createEffect(ctx, 'spaceverb', { ...room, mix: 1 }, { ...fxEnv, id: 'salle-partagee' }); src.connect(sendRoomFx.input); sendRoomFx.output.connect(master); }
   else src.connect(sendConv);
@@ -1004,9 +1029,15 @@ export function setSendRoom(params) {
   if (JSON.stringify(next) === JSON.stringify(sendRoomParams)) return Promise.resolve();
   const gen = ++sendRoomGen;
   if (!next) { sendRoomParams = null; if (ctx && !offline) wireSendRoom(); return Promise.resolve(); }
+  // Réglages directs fluides (pré-délai, filtres, largeur, ducking) sans couper la réverbération active.
+  if (ctx && !offline && sendRoomFx && sendRoomParams && !sendRoomBypass) {
+    sendRoomParams = next;
+    sendRoomFx.set(next);
+    return Promise.resolve();
+  }
   // salle Studio calculée d'avance (fil de calcul séparé) : pas d'à-coup pendant le jeu
   const c = ctx;
-  return (c ? prepareStudioReverb(c, next).catch(() => null) : Promise.resolve()).then(() => { if (gen !== sendRoomGen) return; sendRoomParams = next; if (ctx && !offline) wireSendRoom(); });
+  return (c ? prepareStudioReverb(c, next, fxEnv).catch(() => null) : Promise.resolve()).then(() => { if (gen !== sendRoomGen) return; sendRoomParams = next; if (ctx && !offline) wireSendRoom(); });
 }
 function buildSends() {
   sendRev = ctx.createGain();
@@ -1074,7 +1105,7 @@ function pruneSidechainFeeds(){
  for(const list of lists)for(const f of list||[])if(f.on!==false&&f.type==='studiocomp'&&f.params?.source&&f.params.source!=='interne')wanted.add(f.params.source);
  for(const [id,node]of feeds)if(!wanted.has(id)){try{node.disconnect();}catch(_){}feeds.delete(id);}
 }
-const fxEnv = { sidechain:id=>sidechainFeed(id), bpm: () => currentBpm, origin: () => (offline ? 0.05 : transport.playing ? transport.start : ctx.currentTime) };
+const fxEnv = { sidechain:id=>sidechainFeed(id), bpm: () => currentBpm, origin: () => (offline ? 0.05 : transport.playing ? transport.start : ctx.currentTime), resolveHallIR: (c = ctx) => hallFetch('room.flac').then(ab => c.decodeAudioData(ab.slice(0))) };
 const structSig = list => (list || []).filter(f => f.on !== false).map(f => f.type).join('>');
 export function setTrackFx(id, list) {
   const clean = (list || []).filter(f => f && f.type);
@@ -4844,7 +4875,7 @@ export async function preloadInstrument(instId, variant = null, opts = {}) {
 export async function preload(events, limitMs = 3000, priority=0,options={}) {
   ensureAudio();
   const c=ctx,reverbs=[...Object.values(trackRack).flat(),...masterFx,...rackList(),...(sendRoomParams?[{type:'spaceverb',params:sendRoomParams}]:[])].filter(f=>f.on!==false&&f.type==='spaceverb');
-  await Promise.all([prepareAssets([...new Set(events.filter(e=>e.audio).map(e=>e.audio.assetId))],c),...reverbs.map(f=>prepareStudioReverb(c,f.params))]);
+  await Promise.all([prepareAssets([...new Set(events.filter(e=>e.audio).map(e=>e.audio.assetId))],c),...reverbs.map(f=>prepareStudioReverb(c,f.params,fxEnv))]);
   await prepareTempo(events,c);
   if (engine === 'hd') await preloadEvents(ctx, expandStacks(events.filter(e=>!e.audio&&!e.auto&&!e.click)), variants, limitMs,false,priority,options);
   // 3.19.0 : copies inversées du souffle avant la note préparées avant la lecture (pas de calcul pendant le jeu)

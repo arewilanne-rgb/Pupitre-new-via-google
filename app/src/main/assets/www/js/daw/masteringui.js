@@ -6,7 +6,35 @@ import { EFFECTS, defaultParams, MASTER_ORDER } from '../fxrack.js';
 import { setMastering, loudnessMeter, transport, setVolume, setFinish } from '../audio.js';
 import { uid } from './song.js';
 import { rackCard } from './fxrackui.js';
-import { TARGETS, MASTER_PRESETS, autoMaster, verifyFullMaster, fmtLufs } from './automaster.js';
+import { TARGETS, MASTER_PRESETS as BASE_MASTER_PRESETS, autoMaster, verifyFullMaster, fmtLufs } from './automaster.js';
+
+const fx = (type, p = {}) => ({ id: uid('fx'), type, on: true, params: { ...defaultParams(type), ...p } });
+
+export const MASTER_PRESETS = [
+  ...BASE_MASTER_PRESETS,
+  {
+    id: 'neoclassique_velours',
+    nom: 'Néo-classique Velours',
+    aide: 'Chaleur soyeuse et intimité : EQ douce, bande analogique discrète, colle opto et plafond −1,2 dBTP',
+    chain: () => [
+      fx('meq', { cut: 22, low: 0.5, mud: -0.8, presence: 0.2, air: 0.8, tilt: -0.5 }),
+      fx('tape', { mode: 'bande', drive: 0.22, warmth: 0.65, mix: 0.55 }),
+      fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5, mix: 0.6 }),
+      fx('mlimit', { gain: 2.5, ceiling: -1.2, release: 'lent' }),
+    ],
+  },
+  {
+    id: 'onirique_soie',
+    nom: 'Onirique Soie',
+    aide: 'Aigus aériens et scène ample : EQ d’air, largeur stéréo douce, colle opto et plafond −1,2 dBTP',
+    chain: () => [
+      fx('meq', { cut: 22, low: 0.5, mud: -0.5, presence: 0.2, air: 1.6, tilt: 0 }),
+      fx('imager', { width: 1.14, mono: 140 }),
+      fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5, mix: 0.55 }),
+      fx('mlimit', { gain: 2.5, ceiling: -1.2, release: 'lent' }),
+    ],
+  },
+];
 
 let lastReport = null; // résultat du dernier mastering automatique (avant / après), pour la comparaison à volume égal
 let lastFullVerify = null; // dernier rapport intégral verifyFullMaster sur tout le morceau
@@ -22,7 +50,7 @@ export function masteringCount(song) { const m = song.mastering; return m && m.o
 
 // opts : { renderRaw() → Promise<AudioBuffer> (morceau avant mastering), process(buffer, chaîne) → Promise<AudioBuffer>, togglePlay() }
 export function openMasteringSheet(opts = {}) {
-  let adding = false, busy = false, status = '', equal = false;
+  let adding = false, busy = false, status = '', equal = true;
   const baseVol = () => (state.settings.volume ?? 0.9);
   const read = () => masteringOf(state.project.song);
   const write = (patch, history = true) => {
@@ -33,8 +61,9 @@ export function openMasteringSheet(opts = {}) {
   };
   const writeFx = (list, history = true) => write({ fx: list }, history);
   // à volume égal : la version masterisée est baissée de l'écart mesuré, pour juger le son et non le volume
+  const gainDiff = () => (lastReport && Number.isFinite(lastReport.after.lufs - lastReport.before.lufs) ? lastReport.after.lufs - lastReport.before.lufs : 0);
   const applyEqual = () => {
-    const m = read(), diff = lastReport && Number.isFinite(lastReport.after.lufs - lastReport.before.lufs) ? lastReport.after.lufs - lastReport.before.lufs : 0;
+    const m = read(), diff = gainDiff();
     setVolume(equal && m.on !== false && diff > 0 ? baseVol() * Math.pow(10, -diff / 20) : baseVol());
   };
 
@@ -72,16 +101,19 @@ export function openMasteringSheet(opts = {}) {
 
     const draw = () => {
       body.innerHTML = '';
-      const m = read(), list = m.fx || [];
+      const m = read(), list = m.fx || [], diff = gainDiff();
       body.append(...[
+        h('div', { class: 'row-gap mst-ab' },
+          seg([
+            { value: true, label: 'A · Masterisé' },
+            { value: false, label: 'B · Brut (volume égal)' },
+          ], m.on !== false, v => { haptic('select'); write({ on: v }); applyEqual(); draw(); }),
+          lastReport ? h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: equal ? true : null, onchange: e => { equal = e.target.checked; applyEqual(); draw(); } }), h('span', {}, equal && diff > 0 ? `Volume égal (−${diff.toFixed(1).replace('.', ',')} dB)` : 'Volume égal')) : h('span', { class: 'fine' }, 'A/B calibré après mastering auto')),
         h('p', { class: 'sheet-text' }, 'Le mastering est la dernière étape : il donne au morceau entier son volume final, sa couleur et sa largeur. L’équilibre perçu dépend aussi des enceintes et de la pièce ; augmenter le mastering ne garantit pas plus de détail sur la tablette.'),
         !list.some(f => f.on !== false) || m.on === false ? h('div', { class: 'mst-finish' },
           h('button', { class: 'rg-toggle' + (state.settings.finish !== false ? ' on' : ''), 'aria-pressed': String(state.settings.finish !== false), onclick: () => { const v = state.settings.finish === false; updateSettings(x => { x.finish = v; }); setFinish(v); draw(); } }, h('span', { class: 'rg-box' }), 'Finition automatique'),
           h('span', { class: 'fine' }, state.settings.playbackFidelity!==false?'Contournée tant que l’écoute fidèle est activée.':state.settings.finish !== false ? 'Active tant que le mastering est vide : égaliseur doux, légère colle parallèle, volume amené vers −14 LUFS, limiteur True-Peak sans distorsion.' : 'Désactivée : le morceau sort tel quel.')) : null,
         meter(),
-        h('div', { class: 'row-gap mst-ab' },
-          seg([{ value: true, label: 'Avec mastering' }, { value: false, label: 'Sans' }], m.on !== false, v => { write({ on: v }); applyEqual(); draw(); }, 'tiny'),
-          lastReport ? h('label', { class: 'check-row' }, h('input', { type: 'checkbox', checked: equal ? true : null, onchange: e => { equal = e.target.checked; applyEqual(); } }), h('span', {}, 'À volume égal')) : null),
         h('p', { class: 'sheet-label' }, 'Volume visé'),
         seg(TARGETS.map(t => ({ value: t.value, label: t.label })), m.target ?? -14, v => { write({ target: v }); draw(); }),
         h('p', { class: 'fine' }, (TARGETS.find(t => t.value === (m.target ?? -14)) || TARGETS[0]).aide),
@@ -93,7 +125,7 @@ export function openMasteringSheet(opts = {}) {
         h('p', { class: 'sheet-label' }, 'Presets'),
         h('div', { class: 'fx-add-grid' }, MASTER_PRESETS.map(p => h('button', {
           class: 'fx-add recipe' + (m.preset === p.id ? ' on' : ''),
-          onclick: () => { haptic('select'); write({ on: true, preset: p.id, fx: p.chain() }); lastReport = null; lastFullVerify = null; equal = false; applyEqual(); toast(`Preset « ${p.nom} »`, 'gold'); draw(); },
+          onclick: () => { haptic('select'); write({ on: true, preset: p.id, fx: p.chain() }); lastReport = null; lastFullVerify = null; equal = true; applyEqual(); toast(`Preset « ${p.nom} »`, 'gold'); draw(); },
         }, h('b', {}, p.nom), h('small', {}, p.aide)))),
         h('p', { class: 'sheet-label' }, list.length ? `Chaîne de mastering (${list.length} module${list.length > 1 ? 's' : ''})` : 'Chaîne de mastering')].filter(Boolean));
       if (!list.length && !adding) body.append(h('p', { class: 'fine' }, 'Aucun module : choisis un preset, lance le mastering automatique ou ajoute des modules un par un.'));

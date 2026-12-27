@@ -1049,7 +1049,7 @@ export class NativeAudioContext extends EventTarget {
     if(!this.supports('studio45'))throw Error('Moteur 4.5 requis');
     const type={pro:19,dynamic:20,room:21,svf:22}[kind];
     const node=new NativeAudioNode(this,type,[],type<21?2:1,1,2,'clamped-max');
-    const params=type===21?{decay:[1,.2,10],high:[.55,.1,1],motion:[.5,0,1]}:
+    const params=type===21?{decay:[1,.2,12],high:[.55,.1,1],motion:[.5,0,1],predelayMs:[0,0,120],lowDecay:[.8,.3,1.3],early:[.35,0,1],width:[1,0,1.4],lowcutHz:[120,20,600]}:
       type===22?{frequency:[6000,30,22000],q:[.7,.3,12],drive:[0,0,1]}:
       {threshold:[-16,-72,0],ratio:[2,1,20],attackMs:[25,.2,200],releaseMs:[110,10,2000],hpf:[110,20,250],opto:[0,0,1],frequency:[2200,30,18000],q:[1,.2,8],depth:[2.5,0,18],shelf:[0,0,1],external:[0,0,1]};
     Object.entries(params).forEach(([name,range],i)=>{node[name]=node._param(i,...range);});

@@ -1,6 +1,6 @@
 // Table de mixage du DAW : une tranche par piste (fader, panoramique, mute, solo, vu-mètre) et le master.
-import { h, svg, ICONS, haptic } from '../ui.js';
-import { busLevel, masterLevel, setVolume, transport } from '../audio.js';
+import { h, svg, ICONS, haptic, toast, sheet } from '../ui.js';
+import { busLevel, masterLevel, setVolume, transport, setTrackStage, stageDepthOf } from '../audio.js';
 import { state, update, updateSettings, save } from '../state.js';
 import { inst } from '../instruments.js';
 import { syncBuses } from './engine.js';
@@ -11,8 +11,57 @@ import { openOrchestraCheck } from './orchestra-ui.js';
 import { openTonePanel, presetLabel } from './toneui.js';
 import { openFxRackSheet, fxCount } from './fxrackui.js';
 import { openAutoMix } from './automixui.js';
+import { openSignatureSheet, songSignatureLabel } from './signatures.js';
+import { applyExpressivePhraseToTrack, PHRASE_STYLES, restoreOriginalPhrase } from './phrasing.js';
 
 const dB = v => (v <= 0.001 ? '−∞' : (20 * Math.log10(v)).toFixed(1).replace('-', '−') + ' dB');
+const stageLabel = d => (d < 0.34 ? 'Devant' : d < 0.67 ? 'Milieu' : 'Fond');
+
+function openTrackPhraseSheet(track, onDone) {
+  const ordered = [
+    ...PHRASE_STYLES.filter(s => s.id === 'cinema'),
+    ...PHRASE_STYLES.filter(s => s.id !== 'cinema'),
+  ];
+  sheet(`Phrasé · ${track.name}`, (body, close) => {
+    body.append(
+      h('p', { class: 'sheet-text' }, 'Applique un phrasé expressif non destructif à tous les clips MIDI de cette piste (arches, respirations, swells CC11 et CC1).'),
+      h('div', { class: 'composer-choices' }, ordered.map(st => h('button', {
+        class: 'composer-choice' + (st.id === 'cinema' ? ' on' : ''),
+        style: st.id === 'cinema' ? { borderColor: 'var(--brass)' } : null,
+        onclick: () => {
+          let stats = { clips: 0, phrases: 0, swells: 0, breaths: 0 };
+          update(pr => { stats = applyExpressivePhraseToTrack(pr.song, track.id, st.id, { amount: 0.78, withCurves: true }); });
+          haptic('success');
+          if (!stats.clips) toast('Aucun clip MIDI à phraser sur cette piste');
+          else toast(`Phrasé « ${st.name} » (${stats.clips} clip${stats.clips > 1 ? 's' : ''}, ${stats.swells} swell${stats.swells > 1 ? 's' : ''})`, 'gold');
+          close();
+          if (onDone) onDone();
+        },
+      }, h('div', {},
+        h('b', {}, st.id === 'cinema' ? '✨ ' + st.name : st.name),
+        h('span', {}, st.help))))),
+      h('div', { class: 'row-end' },
+        h('button', {
+          class: 'btn ghost',
+          onclick: () => {
+            let clips = 0;
+            update(pr => {
+              const x = pr.song.tracks.find(y => y.id === track.id);
+              if (!x) return;
+              for (const c of (x.clips || [])) {
+                if (c.audio || !c.notes?.length) continue;
+                c.notes = restoreOriginalPhrase(c.notes);
+                clips++;
+              }
+            });
+            haptic('tap');
+            toast(clips ? 'Notes MIDI brutes restaurées' : 'Aucun clip MIDI sur cette piste');
+            close();
+            if (onDone) onDone();
+          },
+        }, 'Restaurer brut')));
+  });
+}
 
 // Fader vertical tactile (0 à 1,25)
 function fader(value, onInput, onCommit, label) {
@@ -66,9 +115,11 @@ export function mixerPanel({ onSelect } = {}) {
       const meter = h('div', { class: 'mx-meter' }, h('span'));
       meters.push({ id: t.id, el: meter.firstChild });
       const live = t;
+      const depth = Number.isFinite(t.stageDepth) ? t.stageDepth : (stageDepthOf(t.inst) ?? 0.35);
       el.append(h('section', { class: 'strip' + (t.mute ? ' muted' : '') + (t.solo ? ' solo' : ''), style: { '--tc': t.color } },
         h('button', { class: 'mx-name', onclick: () => onSelect && onSelect(t.id) }, h('b', {}, t.name), h('small', {}, t.type==='audio'?'Audio':I ? I.nom : '')),
         t.type !== 'audio' ? h('button', { class: 'mx-amb' + (presetLabel(t) ? ' on' : ''), title: 'Ambiance du son', onclick: () => openTonePanel(t.id, { onChange: () => draw() }) }, presetLabel(t) || 'Ambiance') : h('span', { class: 'mx-amb off' }, ''),
+        t.type !== 'audio' ? h('button', { class: 'mx-amb mx-fxb', title: 'Phrasé expressif sur tous les clips MIDI', onclick: () => openTrackPhraseSheet(t, () => draw()) }, '✨ Phrasé') : null,
         h('button', { class: 'mx-amb mx-fxb' + (fxCount(t) ? ' on' : ''), title: 'Effets de la piste', onclick: () => openFxRackSheet({ trackId: t.id }) }, fxCount(t) ? `FX ${fxCount(t)}` : '+ FX'),
         h('div', { class: 'mx-pan' },
           h('input', {
@@ -77,6 +128,13 @@ export function mixerPanel({ onSelect } = {}) {
             onchange: e => { const v = +e.target.value; update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.pan = v; }); },
           }),
           h('span', { class: 'mx-panval mono' }, panLabel(t.pan || 0))),
+        h('div', { class: 'mx-pan', title: 'Distance 3D sur la scène (Devant / Milieu / Fond)' },
+          h('input', {
+            type: 'range', min: '0', max: '1', step: '0.05', value: depth, class: 'range', id: 'dist-' + t.id, 'aria-label': 'Distance 3D ' + t.name,
+            oninput: e => { const v = +e.target.value; e.target.nextSibling.textContent = stageLabel(v); setTrackStage(t.id, t.type === 'audio' ? null : t.inst, v); },
+            onchange: e => { const v = Math.round(+e.target.value * 100) / 100; update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.stageDepth = v; }); },
+          }),
+          h('span', { class: 'mx-panval mono' }, stageLabel(depth))),
         h('div', { class: 'mx-body' },
           fader(t.vol, v => { val.textContent = dB(v); syncBuses({ ...state.project.song, tracks: state.project.song.tracks.map(x => x.id === t.id ? { ...x, vol: v } : x) }); }, v => update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.vol = Math.round(v * 100) / 100; }), 'Volume ' + t.name),
           meter),
@@ -92,10 +150,11 @@ export function mixerPanel({ onSelect } = {}) {
     el.append(h('section', { class: 'strip master' },
       h('div', { class: 'mx-name' }, h('b', {}, 'Master'), h('small', {}, 'Sortie')),
       h('button', { class: 'btn small mx-fx mx-auto', title: 'Volumes, panoramiques et espace réglés d\'après le rôle de chaque piste', onclick: () => openAutoMix({ onApplied: () => draw() }) }, svg(ICONS.wand), 'Mixage auto'),
+      h('button', { class: 'btn small' + (state.project.song.signature ? ' on' : ''), title: 'Signature artistique globale du morceau (salle, émotion, mastering, profondeur)', onclick: () => openSignatureSheet({ onApplied: () => draw() }) }, 'Signature : ' + songSignatureLabel(state.project.song)),
+      h('button', { class: 'btn small' + (state.project.song.sendRoom ? ' on' : ''), title: 'Salle de réverbération partagée par toutes les pistes', onclick: () => openSendRoom(() => draw()) }, 'Salle : ' + sendRoomLabel(state.project.song)),
       h('button', { class: 'btn small mx-fx', onclick: () => openFxConsole() }, svg(ICONS.fx), 'Effets'),
       h('button', { class: 'btn small', onclick: () => openFxAudit() }, 'Vérifier les effets'),
       h('button', { class: 'btn small', title: 'Registres, bas-médium encombré, mélodie couverte, tessitures', onclick: () => openOrchestraCheck() }, 'Orchestration'),
-      h('button', { class: 'btn small' + (state.project.song.sendRoom ? ' on' : ''), title: 'Salle de réverbération partagée par toutes les pistes', onclick: () => openSendRoom(() => draw()) }, 'Salle : ' + sendRoomLabel(state.project.song)),
       h('button', { class: 'mx-amb mx-fxb' + (((state.project.song.masterFx || []).filter(f => f.on !== false).length) ? ' on' : ''), onclick: () => openFxRackSheet({}) }, (state.project.song.masterFx || []).length ? `Inserts (${(state.project.song.masterFx || []).length})` : '+ Inserts'),
       h('button', { class: 'mx-amb mx-fxb mx-mst' + (((state.project.song.mastering || {}).fx || []).length && (state.project.song.mastering || {}).on !== false ? ' on' : ''), title: 'Mastering : volume final, couleur et largeur du morceau', onclick: () => window.pupitreOpenMastering && window.pupitreOpenMastering() }, ((state.project.song.mastering || {}).fx || []).length ? 'Mastering ✓' : '+ Mastering'),
       h('div', { class: 'mx-body' },

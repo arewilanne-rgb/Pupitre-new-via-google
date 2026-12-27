@@ -51,6 +51,48 @@ int main(int argc,char** argv){
  std::cout<<"SC 60Hz RMS "<<bass<<" -> "<<filtered<<", dynamic "<<key<<" / "<<off<<std::endl;
  assert(filtered>bass*1.25&&key<off*.84);
  level(NodeType::Room,0,0);level(NodeType::SVF,0,0);
+ {
+  Engine e(48000);std::unique_ptr<Node> r(createNode(e,NodeType::Room,{}));
+  assert(r->params.size()==8);
+  set(*r,3,25.f);set(*r,4,0.75f);set(*r,5,0.5f);set(*r,6,1.2f);set(*r,7,180.f);
+  double rmsL=0,rmsR=0,tailL=0,tailR=0,diffLR=0;
+  for(int k=0;k<1100;k++){
+   auto& in=r->inputBus[0];in.channels=2;in.silent=false;
+   for(int i=0;i<128;i++)in.ch[0][i]=in.ch[1][i]=(i+k==0)?1.f:0.f;
+   r->process(k*128);
+   auto& out=r->outputBus[0];
+   assert(out.channels==2);
+   for(int i=0;i<128;i++){
+    const float l=out.ch[0][i],rr=out.ch[1][i];
+    assert(std::isfinite(l)&&std::abs(l)<2&&std::isfinite(rr)&&std::abs(rr)<2);
+    if(k>=10&&k<200){const double d=l-rr;diffLR+=d*d;}
+    if(k>100&&k<200){rmsL+=l*l;rmsR+=rr*rr;}
+    if(k>1000){tailL+=l*l;tailR+=rr*rr;}
+   }
+  }
+  assert(rmsL>0&&rmsR>0&&diffLR>1e-4);
+  assert(tailL<rmsL*.001&&tailR<rmsR*.001);
+  std::cout<<"Room16 rmsL "<<std::sqrt(rmsL/(99*128))<<" rmsR "<<std::sqrt(rmsR/(99*128))
+           <<" diffLR "<<std::sqrt(diffLR/(190*128))<<" tail/rms "<<(tailL/rmsL)<<std::endl;
+ }
+ {
+  Engine e(48000);std::unique_ptr<Node> s(createNode(e,NodeType::SVF,{}));
+  set(*s,2,0.6f);
+  double dc=0,sumSq=0;
+  for(int k=0;k<200;k++){
+   auto& in=s->inputBus[0];in.channels=2;in.silent=false;
+   for(int i=0;i<128;i++)in.ch[0][i]=in.ch[1][i]=0.5f*std::sin(tau*440*(128*k+i)/48000);
+   s->process(k*128);
+   auto& out=s->outputBus[0];
+   for(int i=0;i<128;i++){
+    const float x=out.ch[0][i];assert(std::isfinite(x)&&std::abs(x)<2);
+    if(k>100){dc+=x;sumSq+=x*x;}
+   }
+  }
+  const double avg=std::abs(dc/(99*128)),rms=std::sqrt(sumSq/(99*128));
+  assert(rms>0.1&&avg<0.02);
+  std::cout<<"SVF drive=0.6 rms "<<rms<<" dc "<<avg<<std::endl;
+ }
  double worst=0;
  for(int phase=0;phase<=64;phase++){
   auto h=studio::bank.row(1.5,phase/64.);
