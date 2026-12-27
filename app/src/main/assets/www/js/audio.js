@@ -1173,6 +1173,7 @@ function createSharedReverbWrapper(c,type,params){
     input,output,
     sharedAux:true,
     set(next){
+      if(!entry)return;
       const np={...(next||{})};
       const nextKey=reverbAuxKey(type,np);
       if(nextKey!==entry.key){
@@ -1184,13 +1185,15 @@ function createSharedReverbWrapper(c,type,params){
       curParams=np;
       applyMix(np.mix);
     },
+    retime(){
+      entry?.fx?.retime?.();
+    },
     stop(){
       try{input.disconnect();}catch(_){}
       try{dry.disconnect();}catch(_){}
       try{send.disconnect();}catch(_){}
       try{output.disconnect();}catch(_){}
-      releaseSharedReverb(c,entry);
-      entry=null;
+      if(entry){releaseSharedReverb(c,entry);entry=null;}
     }
   };
 }
@@ -1279,9 +1282,10 @@ function wireMasterRack() {
   if(!offline)watch(ctx,'@master','beforeRack',masterIn);
 }
 function retimeRacks() {
-  Object.values(buses).forEach(b => { (b.rack || []).forEach(fx => fx.retime()); (b.ambRack || []).forEach(fx => fx.retime()); });
-  masterRack.forEach(fx => fx.retime());
-  masteringRack.forEach(fx => fx.retime());
+  Object.values(buses).forEach(b => { (b.rack || []).forEach(fx => fx?.retime?.()); (b.ambRack || []).forEach(fx => fx?.retime?.()); });
+  masterRack.forEach(fx => fx?.retime?.());
+  masteringRack.forEach(fx => fx?.retime?.());
+  sendRoomFx?.retime?.();
 }
 
 // ---------- Mastering ----------

@@ -434,8 +434,8 @@ test('5.5 Lot 4: detectShortenedNotes flags clipped, choked, and brief melodic n
   assert.equal(detectShortenedNotes([nTiny], 4, { inst: 'vln', art: 'stac' }).size, 0);
 
   // Version bump check
-  assert.equal(APP_VERSION, '5.7.0');
-  assert.equal(APP_VERSION_CODE, 225);
+  assert.equal(APP_VERSION, '5.7.1');
+  assert.equal(APP_VERSION_CODE, 226);
 });
 
 test('5.5 Phrasing & Realism: expressivePhrase shapes melodic arches, breaths, CC11/CC1 swells, and restores cleanly', () => {

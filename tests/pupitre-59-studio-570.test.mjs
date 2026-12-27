@@ -187,8 +187,55 @@ test('5.7.0 custom-ir.js import/list/load/delete round-trip (mocked IndexedDB)',
   }
 });
 
-test('5.7.0 Version is 5.7.0 / 225', async () => {
+test('5.7.1 All EFFECTS & internal types expose set/retime/stop on NativeAudioContext', async () => {
+  const { EFFECTS, defaultParams, createEffect } = await import(root + 'fxrack.js');
+  const { NativeAudioContext, RecordingTransport } = await import(root + 'native-audio.js');
+  const ctx = new NativeAudioContext({}, new RecordingTransport(48000, 'studio45,tplimiter'));
+  const env = { bpm: () => 120, origin: () => 0, sidechain: () => ctx.createGain() };
+  const allTypes = [...Object.keys(EFFECTS), 'level', 'tremor', 'drift', 'spread', 'breathe'];
+  for (const type of allTypes) {
+    const p = defaultParams(type);
+    const fx = createEffect(ctx, type, p, env);
+    assert.equal(typeof fx.set, 'function', `${type} missing set()`);
+    assert.equal(typeof fx.retime, 'function', `${type} missing retime()`);
+    assert.equal(typeof fx.stop, 'function', `${type} missing stop()`);
+    fx.set(p);
+    fx.retime();
+    fx.stop();
+  }
+});
+
+test('5.7.1 Shared reverb wrapper supports retime() and survives BPM changes without throwing', async () => {
+  const { NativeAudioContext, RecordingTransport } = await import(root + 'native-audio.js');
+  const prevWin = globalThis.window;
+  const prevCtx = globalThis.AudioContext;
+  const makeCtx = () => new NativeAudioContext({}, new RecordingTransport(48000, 'studio45,tplimiter'));
+  globalThis.AudioContext = function () { return makeCtx(); };
+  globalThis.window = { AudioContext: globalThis.AudioContext, addEventListener() {} };
+  try {
+    const audio = await import(root + 'audio.js');
+    audio.ensureAudio();
+    audio.warmTrackBuses(['t1']);
+    audio.setTrackFx('t1', [
+      { id: 'fx-sv', type: 'spaceverb', on: true, params: { decay: 2.2, mix: 0.35 } },
+      { id: 'fx-rv', type: 'reverb', on: true, params: { size: 1.8, mix: 0.25 } },
+    ]);
+    assert.doesNotThrow(() => audio.transport.setBpm(110));
+    assert.doesNotThrow(() => audio.transport.setBpm(96));
+    assert.doesNotThrow(() => audio.setTrackFx('t1', []));
+    const stats = audio.sharedReverbStats();
+    assert.equal(stats.buses, 0, 'Shared reverb buses should be released after clearing track FX');
+    assert.equal(stats.refs, 0, 'Shared reverb refs should be zero after clearing track FX');
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+    if (prevCtx === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = prevCtx;
+  }
+});
+
+test('5.7.1 Version is 5.7.1 / 226', async () => {
   const { APP_VERSION, APP_VERSION_CODE } = await import(root + 'version.js');
-  assert.equal(APP_VERSION, '5.7.0');
-  assert.equal(APP_VERSION_CODE, 225);
+  assert.equal(APP_VERSION, '5.7.1');
+  assert.equal(APP_VERSION_CODE, 226);
 });
