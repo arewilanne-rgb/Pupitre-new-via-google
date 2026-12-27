@@ -141,14 +141,23 @@ void Node::pullInputs() {
     for (int i = 0; i < numInputs; ++i) {
         Bus& in = inputBus[i];
         const int n = computedChannels(i);
-        bool any = false;
-        for (Connection* c = inHead[i]; c; c = c->nextIn)
+        Connection* only = nullptr;
+        int live = 0;
+        for (Connection* c = inHead[i]; c; c = c->nextIn) {
             if (!c->src->outputBus[c->out].silent) {
-                any = true;
-                break;
+                only = c;
+                if (++live > 1) break;
             }
-        if (!any) {
+        }
+        if (live == 0) {
             in.setSilent(n);
+            continue;
+        }
+        if (live == 1 && only->src->outputBus[only->out].channels == n) {
+            const Bus& src = only->src->outputBus[only->out];
+            in.channels = n;
+            in.silent = false;
+            for (int c = 0; c < n; ++c) std::memcpy(in.ch[c], src.ch[c], sizeof(float) * kQ);
             continue;
         }
         in.channels = n;

@@ -8,16 +8,22 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
 /** Rebuildable copies of imported samples, with a strict size cap and atomic publication. */
 final class DiskSampleCache {
-    private static final long BYTE_LIMIT = 512L * 1024 * 1024;
+    private static final long BYTE_LIMIT = 1024L * 1024 * 1024;
     static final int CHUNK_BYTES = 192 * 1024;
-    private static final int MAX_WRITES = 4;
+    private static final int MAX_WRITES = 6;
+    private static final long TOUCH_INTERVAL_MS = 60_000L;
     private final File root;
     private final Map<String, Transfer> writes = new HashMap<>();
+    private final LinkedHashMap<String, CacheEntry> entries = new LinkedHashMap<>(256, 0.75f, true);
+    private long usedBytes = 0;
+    private boolean indexed = false;
 
     DiskSampleCache(File root) {
         this.root = root;
@@ -26,41 +32,92 @@ final class DiskSampleCache {
         if (partials != null) for (File file : partials) file.delete();
     }
 
+    private static boolean isValidHash(String hash) {
+        return hash != null && hash.matches("[0-9a-f]{64}");
+    }
+
     private File audioFile(String hash) {
-        return hash != null && hash.matches("[0-9a-f]{64}") ? new File(root, hash + ".audio") : null;
+        return isValidHash(hash) ? new File(root, hash + ".audio") : null;
+    }
+
+    private void ensureIndexed() {
+        if (indexed || !root.isDirectory()) return;
+        File[] files = root.listFiles((dir, name) -> name.endsWith(".audio"));
+        if (files == null) return;
+        entries.clear();
+        usedBytes = 0;
+        Arrays.sort(files, Comparator.comparingLong(File::lastModified));
+        for (File file : files) {
+            if (!file.isFile()) continue;
+            String name = file.getName();
+            String hash = name.substring(0, name.length() - 6);
+            if (!isValidHash(hash)) continue;
+            long len = file.length();
+            entries.put(hash, new CacheEntry(file, len, file.lastModified()));
+            usedBytes += len;
+        }
+        indexed = true;
+    }
+
+    private static void touchIfStale(CacheEntry entry, long now) {
+        if (now - entry.lastTouchMs >= TOUCH_INTERVAL_MS) {
+            entry.file.setLastModified(now);
+            entry.lastTouchMs = now;
+        }
+    }
+
+    private boolean isActiveTarget(File file) {
+        for (Transfer transfer : writes.values()) {
+            if (transfer.target.equals(file)) return true;
+        }
+        return false;
     }
 
     synchronized File ready(String hash) {
-        File file = audioFile(hash);
-        if (file == null || !file.isFile()) return null;
-        file.setLastModified(System.currentTimeMillis());
-        return file;
+        if (!isValidHash(hash)) return null;
+        ensureIndexed();
+        CacheEntry entry = entries.get(hash);
+        if (entry == null) return null;
+        if (!entry.file.isFile()) {
+            entries.remove(hash);
+            usedBytes -= entry.length;
+            return null;
+        }
+        touchIfStale(entry, System.currentTimeMillis());
+        return entry.file;
     }
 
     synchronized String begin(String hash, long expected) throws IOException {
         File target = audioFile(hash);
         if (target == null || expected < 44 || expected > BYTE_LIMIT || writes.size() >= MAX_WRITES) return "";
         if (!root.isDirectory() && !root.mkdirs()) return "";
-        if (target.isFile() && target.length() == expected) {
-            target.setLastModified(System.currentTimeMillis());
-            return "ready";
+        ensureIndexed();
+        if (!indexed) return "";
+        CacheEntry existing = entries.get(hash);
+        if (existing != null) {
+            if (!existing.file.isFile()) {
+                entries.remove(hash);
+                usedBytes -= existing.length;
+            } else if (existing.length == expected) {
+                touchIfStale(existing, System.currentTimeMillis());
+                return "ready";
+            }
         }
         long reserved = expected;
         for (Transfer transfer : writes.values()) {
             if (transfer.target.equals(target)) return "";
             reserved += transfer.length;
         }
-        File[] files = root.listFiles((dir, name) -> name.endsWith(".audio"));
-        if (files == null) return "";
-        long used = 0;
-        for (File file : files) used += file.length();
-        Arrays.sort(files, Comparator.comparingLong(File::lastModified));
-        for (File file : files) {
-            if (used + reserved <= BYTE_LIMIT) break;
-            long size = file.length();
-            if (file.delete()) used -= size;
+        Iterator<Map.Entry<String, CacheEntry>> it = entries.entrySet().iterator();
+        while (usedBytes + reserved > BYTE_LIMIT && it.hasNext()) {
+            CacheEntry entry = it.next().getValue();
+            if (entry.file.equals(target) || isActiveTarget(entry.file)) continue;
+            if (entry.file.delete() || !entry.file.exists()) {
+                usedBytes -= entry.length;
+                it.remove();
+            }
         }
-        if (used + reserved > BYTE_LIMIT || root.getUsableSpace() < expected) return "";
+        if (usedBytes + reserved > BYTE_LIMIT || root.getUsableSpace() < expected) return "";
         String token = UUID.randomUUID().toString();
         File partial = new File(root, token + ".part");
         writes.put(token, new Transfer(hash, partial, target, expected));
@@ -90,6 +147,13 @@ final class DiskSampleCache {
             transfer.output.close();
             if (transfer.written != transfer.length || !hex(transfer.digest.digest()).equals(transfer.hash)) return false;
             installed = transfer.partial.renameTo(transfer.target);
+            if (installed) {
+                ensureIndexed();
+                CacheEntry previous = entries.remove(transfer.hash);
+                if (previous != null) usedBytes -= previous.length;
+                entries.put(transfer.hash, new CacheEntry(transfer.target, transfer.length, System.currentTimeMillis()));
+                usedBytes += transfer.length;
+            }
             return installed;
         } catch (IOException e) {
             return false;
@@ -116,6 +180,18 @@ final class DiskSampleCache {
             out.append(Character.forDigit(value & 15, 16));
         }
         return out.toString();
+    }
+
+    private static final class CacheEntry {
+        final File file;
+        final long length;
+        long lastTouchMs;
+
+        CacheEntry(File file, long length, long lastTouchMs) {
+            this.file = file;
+            this.length = length;
+            this.lastTouchMs = lastTouchMs;
+        }
     }
 
     private static final class Transfer {

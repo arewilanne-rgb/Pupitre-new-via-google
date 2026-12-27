@@ -118,6 +118,7 @@ function load() {
 // et la sauvegarde réutilise ce texte au lieu de tout reconvertir.
 let projCache = null;
 let carnetDirty = true; // première sauvegarde : le carnet passe dans sa propre clé
+let lastSavedPayload = null;
 function projectJson() { if (projCache === null) projCache = JSON.stringify(data.project); return projCache; }
 let saveTimer = null;
 export function flushSave() {
@@ -125,10 +126,14 @@ export function flushSave() {
   if (!storeReady) return; // avant la lecture de la base : ne rien écraser saveTimer = null;
   const now = Date.now();
   if (carnetDirty && carnetLoaded) { carnetDirty = false; writeCarnet(data.carnet).catch(() => { carnetDirty = true; document.dispatchEvent(new CustomEvent('save-error')); }); }
-  const serializationStarted=performance.now();const raw = '{"project":' + projectJson() + ',"settings":' + JSON.stringify(data.settings) + ',"progress":' + JSON.stringify(data.progress) + ',"savedAt":' + now + '}';
-  markDuration('save.serialize',serializationStarted);const storageStarted=performance.now();let ok = true;
+  const serializationStarted=performance.now();const body = '{"project":' + projectJson() + ',"settings":' + JSON.stringify(data.settings) + ',"progress":' + JSON.stringify(data.progress);
+  markDuration('save.serialize',serializationStarted);
+  if (body === lastSavedPayload && !carnetDirty) return;
+  const raw = body + ',"savedAt":' + now + '}';
+  const storageStarted=performance.now();let ok = true;
   try { writeSavedState({ project: data.project, settings: data.settings, progress: data.progress }, localStorage, now, raw); }
   catch (e) { ok = false; }
+  if (ok) lastSavedPayload = body;
   markDuration('save.localStorage',storageStarted);
   // copie dans la base à chaque sauvegarde ; si localStorage est plein, c'est elle qui sera relue au démarrage
   if (raw !== lastMirror) mirrorProject(raw, now).then(() => { lastMirror = raw; }, () => { if (!ok) document.dispatchEvent(new CustomEvent('save-error')); });
@@ -162,7 +167,7 @@ export async function initStore() {
         data.project = { ...newProject(), ...d.project };
         if (d.settings) data.settings = { ...data.settings, ...d.settings };
         if (d.progress) data.progress = { ...data.progress, ...d.progress };
-        projCache = null; recoveryStatus.fromDb = true;
+        projCache = null; lastSavedPayload = null; recoveryStatus.fromDb = true;
       }
     }
   } catch (_) { carnetLoaded = true; /* la base est un complément : localStorage suffit */ }

@@ -83,7 +83,14 @@ function floatsFromBase64(b64) {
 }
 
 export class BridgeTransport {
-  constructor(bridge) { this.b = bridge; }
+  constructor(bridge) { this.b = bridge; this._cachingByHash = new Map(); this._knownCachedHashes = new Set(); }
+  isDiskCached(hash) { return !!(hash && this._knownCachedHashes.has(String(hash).toLowerCase())); }
+  _markCached(hash) {
+    if (!hash) return;
+    const key = String(hash).toLowerCase();
+    this._knownCachedHashes.add(key);
+    while (this._knownCachedHashes.size > 4096) this._knownCachedHashes.delete(this._knownCachedHashes.values().next().value);
+  }
   start(opts) {
     const info=JSON.parse(this.b.engineStart(JSON.stringify(opts||{}))||'{}');
     const required={dfd55:['diskSampleBegin','diskSampleAppend','diskSampleCommit','diskSampleAbort','engineLoadCachedSample'],
@@ -121,24 +128,35 @@ export class BridgeTransport {
   close() { this.b.engineStop(); }
   loadCachedSample(bufId,hash,offset,loop,levels) {
     if(typeof this.b.engineLoadCachedSample!=='function')return null;
-    return JSON.parse(this.b.engineLoadCachedSample(bufId,hash,offset,loop?.start??0,loop?.end??0,loop?.fade??0,!!loop?.linear,!!levels)||'null');
+    const info=JSON.parse(this.b.engineLoadCachedSample(bufId,hash,offset,loop?.start??0,loop?.end??0,loop?.fade??0,!!loop?.linear,!!levels)||'null');
+    if(info?.ok)this._markCached(hash);
+    return info;
   }
-  async cacheDiskSample(hash,readBlob,active) {
-    if(typeof this.b.diskSampleBegin!=='function')return false;
-    const blob=await readBlob();
-    if(!blob||!active())return false;
-    const token=this.b.diskSampleBegin(hash,blob.size);
-    if(token==='ready')return true;
-    if(!token)return false;
-    try {
-      const chunk=192*1024;
-      for(let i=0;i<blob.size;i+=chunk){
-        const bytes=new Uint8Array(await blob.slice(i,i+chunk).arrayBuffer());
-        if(!active()||!this.b.diskSampleAppend(token,toBase64(bytes)))return false;
-        await yieldToUi();
-      }
-      return this.b.diskSampleCommit(token);
-    } finally { this.b.diskSampleAbort(token); }
+  cacheDiskSample(hash,readBlob,active) {
+    if(typeof this.b.diskSampleBegin!=='function')return Promise.resolve(false);
+    const key=String(hash||'').toLowerCase();
+    if(key&&this._cachingByHash.has(key))return this._cachingByHash.get(key);
+    const p=(async()=>{
+      const blob=await readBlob();
+      if(!blob||!active())return false;
+      const token=this.b.diskSampleBegin(hash,blob.size);
+      if(token==='ready'){this._markCached(key);return true;}
+      if(!token)return false;
+      try {
+        const chunk=192*1024;
+        let sliceStart=performance.now();
+        for(let i=0;i<blob.size;i+=chunk){
+          const bytes=new Uint8Array(await blob.slice(i,i+chunk).arrayBuffer());
+          if(!active()||!this.b.diskSampleAppend(token,toBase64(bytes)))return false;
+          if(performance.now()-sliceStart>=6){await yieldToUi();sliceStart=performance.now();}
+        }
+        const ok=this.b.diskSampleCommit(token);
+        if(ok)this._markCached(key);
+        return ok;
+      } finally { this.b.diskSampleAbort(token); }
+    })().finally(()=>{if(key&&this._cachingByHash.get(key)===p)this._cachingByHash.delete(key);});
+    if(key)this._cachingByHash.set(key,p);
+    return p;
   }
   loadWavBytes(bufId, u8) {
     if (typeof this.b.engineLoadWavBytes !== 'function') return null;
@@ -791,6 +809,7 @@ export class NativeAudioContext extends EventTarget {
   // Move sample copies out of the first scheduled note. Each chunk is complete
   // before yielding; no native source can see an unfinished buffer.
   // 3.29.5 : true si ce tampon est déjà dans le moteur (le jouer ne coûte alors aucun transfert)
+  isDiskCached(hash) { return !!(hash && this._t?.isDiskCached?.(String(hash).toLowerCase())); }
   async openDiskSample(region,loop,readBlob,label,levels=false) {
     const active=()=>this._state!=='closed'&&!this._failed;
     if(!active()||!this.supports('dfd55')||!this._t.loadCachedSample)return null;

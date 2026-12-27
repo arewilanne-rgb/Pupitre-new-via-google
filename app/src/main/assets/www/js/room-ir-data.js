@@ -196,9 +196,14 @@ function* spaceSteps(rate, S, id = '') {
       const d = out[ch];
       for (const [j, [f, a]] of [[1173, 0.07], [2711, 0.055], [4337, 0.04], [5903, 0.03]].entries()) {
         const w = 2 * Math.PI * (f * (1 + ch * 0.003)) / rate, dk = Math.exp(-1 / (rate * rt * 0.35));
+        const c = 2 * Math.cos(w);
+        let s0 = Math.sin(j), s1 = Math.sin(w + j);
         let e = a;
         for (let i = 0; i < len; i++) {
-          d[i] += e * Math.sin(w * i + j);
+          d[i] += e * s0;
+          const sn = c * s1 - s0;
+          s0 = s1;
+          s1 = sn;
           e *= dk;
           if ((i & 4095) === 4095) yield;
         }

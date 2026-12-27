@@ -5,6 +5,7 @@
 #include <climits>
 
 #include "pwa.h"
+#include "pwa_disk.h"
 #include "pwa_fft.h"
 #include "pwa_internal.h"
 #include "pwa_simd.h"
@@ -157,6 +158,116 @@ inline float readStudio(Buffer* buf,int channel,int base,double frac,double rate
     }
     return sum;
 }
+
+inline bool renderBufferFastPath(Buffer* buf, Bus& out, int nch, int a, int b,
+                                 double& readIndex, double rate, double grainLeft,
+                                 bool looping, double ls, double le, int lsInt, int leInt,
+                                 int len, bool sincRead) {
+    if (grainLeft >= 0 || b <= a) return false;
+    const bool hasDisk = bool(buf->diskStream);
+    const int ramSize = buf->data.empty() ? 0 : int(buf->data[0].size());
+
+    // Voie rapide copie exacte (taux 1.0 aligné sur trame entière, sans franchir de borne)
+    if (rate == 1.0 && readIndex >= 0.0 && readIndex == std::floor(readIndex)) {
+        const int startIdx = int(readIndex);
+        const int count = b - a;
+        const int bound = looping ? leInt : len;
+        const int endIdx = startIdx + count;
+        if (endIdx < bound) {
+            if (!hasDisk || (endIdx <= ramSize && !buf->diskStream->hasLoopSeamRange(startIdx, endIdx))) {
+                for (int c = 0; c < nch; ++c)
+                    std::memcpy(out.ch[c] + a, buf->data[size_t(c)].data() + startIdx, sizeof(float) * size_t(count));
+                if (hasDisk && endIdx - 1 >= buf->diskStream->preloadFrames() / 4)
+                    buf->diskStream->warmContinuation((endIdx - 1 + 63) & ~63);
+            } else {
+                for (int c = 0; c < nch; ++c) {
+                    const float* ramPtr = buf->data[size_t(c)].data();
+                    const int rSz = int(buf->data[size_t(c)].size());
+                    buf->diskStream->readSpan(c, startIdx, count, out.ch[c] + a, ramPtr, rSz);
+                }
+            }
+            readIndex += double(count);
+            return true;
+        }
+    }
+
+    if (rate <= 0.0) return false;
+    const int firstI = int(std::floor(readIndex));
+    const double lastR = readIndex + rate * double(b - a - 1);
+    const int safeLastI = int(std::floor(lastR + 1e-5));
+    const int tapPre = sincRead ? 31 : 1;
+    const int tapPost = sincRead ? 33 : 3;
+    const int spanStart = firstI - tapPre;
+    const int spanEnd = safeLastI + tapPost;
+    const int hiBound = looping ? leInt : len;
+    const bool inBounds = sincRead
+        ? ((!looping || readIndex < le) && spanStart >= ((looping && firstI >= lsInt) ? lsInt : 0) && spanEnd <= hiBound)
+        : (readIndex >= 1.0 && (!looping || readIndex < le) &&
+           readIndex + rate * double(b - a) < double(hiBound - 2) &&
+           spanStart >= 0 && spanEnd <= hiBound);
+    if (!inBounds) return false;
+
+    // Direct sur RAM (non-DFD, ou DFD entièrement en RAM hors couture de boucle)
+    if (!hasDisk || (spanStart >= 0 && spanEnd <= ramSize && !buf->diskStream->hasLoopSeamRange(spanStart, spanEnd))) {
+        if (!sincRead) {
+            if (nch == 2) {
+                simd::hermite4StereoBlock(buf->data[0].data(), buf->data[1].data(), out.ch[0], out.ch[1], a, b, readIndex, rate);
+            } else {
+                const double r0 = readIndex;
+                for (int c = 0; c < nch; ++c) {
+                    double rc = r0;
+                    simd::hermite4MonoBlock(buf->data[size_t(c)].data(), out.ch[c], a, b, rc, rate);
+                    if (c == 0) readIndex = rc;
+                }
+            }
+        } else {
+            const double r0 = readIndex;
+            for (int c = 0; c < nch; ++c) {
+                double rc = r0;
+                const float* d = buf->data[size_t(c)].data();
+                for (int j = a; j < b; ++j) {
+                    const int i0 = int(std::floor(rc));
+                    const float f = float(rc - i0);
+                    out.ch[c][j] = studio::dot64(d + (i0 - 31), studio::bank.row(rate, f));
+                    rc += rate;
+                }
+                if (c == 0) readIndex = rc;
+            }
+        }
+        if (hasDisk && safeLastI >= buf->diskStream->preloadFrames() / 4)
+            buf->diskStream->warmContinuation((safeLastI + 63) & ~63);
+        return true;
+    }
+
+    // Voie rapide DFD au-delà de la RAM : 1 seule lecture contiguë readSpan par canal et par quantum
+    const int spanLen = spanEnd - spanStart;
+    const bool noWrap = !looping || (readIndex >= ls && lastR + double(tapPost) < le);
+    if (spanLen > 0 && spanLen <= 1024 && noWrap) {
+        alignas(16) float slice[1024];
+        const double r0 = readIndex;
+        for (int c = 0; c < nch; ++c) {
+            const float* ramPtr = buf->data[size_t(c)].data();
+            const int rSz = int(buf->data[size_t(c)].size());
+            buf->diskStream->readSpan(c, spanStart, spanLen, slice, ramPtr, rSz);
+            if (!sincRead) {
+                double rc = r0 - double(spanStart);
+                simd::hermite4MonoBlock(slice, out.ch[c], a, b, rc, rate);
+                if (c == 0) readIndex = rc + double(spanStart);
+            } else {
+                double rc = r0;
+                for (int j = a; j < b; ++j) {
+                    const int i0 = int(std::floor(rc));
+                    const float f = float(rc - i0);
+                    out.ch[c][j] = studio::dot64(slice + (i0 - 31 - spanStart), studio::bank.row(rate, f));
+                    rc += rate;
+                }
+                if (c == 0) readIndex = rc;
+            }
+        }
+        return true;
+    }
+    return false;
+}
 struct BufferSourceNode : Scheduled {
     Buffer* buf = nullptr;
     bool loop = false;
@@ -220,35 +331,10 @@ struct BufferSourceNode : Scheduled {
         const int lsInt = std::max(0, int(std::floor(ls)));
         const int leInt = std::min(len, std::max(lsInt + 1, int(std::lround(le))));
         const int loopSpan = std::max(1, leInt - lsInt);
-        // Voie rapide copie exacte (taux 1.0 aligné sur trame entière, sans franchir de borne)
-        if (!buf->diskStream && rate == 1.0 && grainLeft < 0 && readIndex >= 0.0 && readIndex == std::floor(readIndex)) {
-            const int startIdx = int(readIndex);
-            const int count = b - a;
-            const int bound = looping ? leInt : len;
-            if (startIdx + count < bound) {
-                for (int c = 0; c < nch; ++c)
-                    std::memcpy(out.ch[c] + a, buf->data[size_t(c)].data() + startIdx, sizeof(float) * size_t(count));
-                readIndex += double(count);
-                k = b;
-            }
-        }
-        // Voie rapide Hermite 4 points SIMD NEON (sans tests de bord par échantillon)
         const bool sincRead=std::abs(rate)>1.05 || (eng.studioOffline && rate!=1);
-        if (!sincRead && k == a && rate > 0 && grainLeft < 0 && readIndex >= 1.0 && !buf->diskStream) {
-            const double limit = looping ? double(leInt - 2) : double(len - 2);
-            if ((!looping || readIndex < le) && readIndex + rate * double(b - a) < limit) {
-                if (nch == 2) {
-                    simd::hermite4StereoBlock(buf->data[0].data(), buf->data[1].data(), out.ch[0], out.ch[1], a, b, readIndex, rate);
-                } else {
-                    double r0 = readIndex;
-                    for (int c = 0; c < nch; ++c) {
-                        double rc = r0;
-                        simd::hermite4MonoBlock(buf->data[size_t(c)].data(), out.ch[c], a, b, rc, rate);
-                        if (c == 0) readIndex = rc;
-                    }
-                }
-                k = b;
-            }
+        if (renderBufferFastPath(buf, out, nch, a, b, readIndex, rate, grainLeft,
+                                 looping, ls, le, lsInt, leInt, len, sincRead)) {
+            k = b;
         }
         const double loopLenD = le - ls;
         for (; k < b; ++k) {
@@ -721,30 +807,10 @@ struct VoiceNode : Scheduled {
         const int lsInt = std::max(0, int(std::floor(ls)));
         const int leInt = std::min(len, std::max(lsInt + 1, int(std::lround(le))));
         const int loopSpan = std::max(1, leInt - lsInt);
-        // Voie rapide copie exacte (taux 1.0 aligné sur trame entière)
-        if (!buf->diskStream && rate == 1.0 && grainLeft < 0 && readIndex >= 0.0 && readIndex == std::floor(readIndex)) {
-            const int startIdx = int(readIndex);
-            const int count = b - a;
-            const int bound = looping ? leInt : len;
-            if (startIdx + count < bound) {
-                for (int c = 0; c < nch; ++c)
-                    std::memcpy(src.ch[c] + a, buf->data[size_t(c)].data() + startIdx, sizeof(float) * size_t(count));
-                readIndex += double(count);
-                k = b;
-            }
-        }
-        // Voie rapide Hermite 4 points SIMD NEON (stéréo / mono, sans tests de bord par échantillon)
         const bool sincRead=std::abs(rate)>1.05 || (eng.studioOffline && rate!=1);
-        if (!sincRead && k == a && rate > 0 && grainLeft < 0 && nch <= 2 && readIndex >= 1.0 && !buf->diskStream) {
-            const double limit = looping ? double(leInt - 2) : double(len - 2);
-            if ((!looping || readIndex < le) && readIndex + rate * double(b - a) < limit) {
-                if (nch == 2) {
-                    simd::hermite4StereoBlock(buf->data[0].data(), buf->data[1].data(), src.ch[0], src.ch[1], a, b, readIndex, rate);
-                } else {
-                    simd::hermite4MonoBlock(buf->data[0].data(), src.ch[0], a, b, readIndex, rate);
-                }
-                k = b;
-            }
+        if (renderBufferFastPath(buf, src, nch, a, b, readIndex, rate, grainLeft,
+                                 looping, ls, le, lsInt, leInt, len, sincRead)) {
+            k = b;
         }
         const double loopLenD = le - ls;
         for (; k < b; ++k) {

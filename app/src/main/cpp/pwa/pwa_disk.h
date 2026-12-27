@@ -47,7 +47,7 @@ class DiskStream {
 public:
     static int attackFrames(int sampleRate, int ms = 55) { return (sampleRate * (ms < 55 ? 55 : ms > 150 ? 150 : ms) + 500) / 1000; }
     static constexpr int kPageFrames = 8192;
-    static constexpr int kNumPages = 4;
+    static constexpr int kNumPages = 6;
 
     // Constructeur WAV (fd POSIX)
     DiskStream(int fd, const WavHeader& hdr, int preloadFrames);
@@ -60,6 +60,7 @@ public:
 
     // Appelé depuis le fil audio temps réel : zéro verrou, zéro allocation.
     float sampleAt(int ch, int frame) const;
+    void readSpan(int ch, int startFrame, int count, float* dst, const float* ramData, int ramSize) const;
 
     // Appelé par le fil I/O d'arrière-plan pour charger la page demandée.
     void servicePrefetch();
@@ -73,6 +74,7 @@ public:
     };
     bool analyzeHead(Analysis& result, bool levels);
     bool hasLoopSeam(int frame) const { return seam_.contains(frame); }
+    bool hasLoopSeamRange(int lo, int hi) const { return seam_.frames > 0 && hi > seam_.start && lo < seam_.start + seam_.frames; }
     void warmContinuation(int frame) const {
         // After a long note, the first continuation may have been evicted.
         if (frame>=preloadFrames_/4 && (frame&63)==0) requestPage(0);
@@ -101,6 +103,7 @@ private:
     static constexpr int kRequests = 8;
     // 0 = free. Store page+1 to keep page zero addressable.
     mutable std::atomic<int> requests_[kRequests]{};
+    mutable std::atomic<bool> servicing_{false};
     mutable std::atomic<uint64_t> clock_{1};
     mutable std::atomic<uint64_t> hits_{0};
     mutable std::atomic<uint64_t> misses_{0};
@@ -112,6 +115,8 @@ private:
         bool contains(int frame) const { return frame >= start && frame - start < frames; }
     };
     Window offsetHead_, loopHead_, seam_;
+    std::vector<float> flacScratch_;
+    std::vector<uint8_t> wavScratch_;
     bool readWindow(Window& window, int start, int frames);
     void initPages();
     void requestPage(int pageIdx) const;

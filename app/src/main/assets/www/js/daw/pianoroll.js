@@ -785,15 +785,15 @@ export function openPianoRoll(trackId, clipId) {
   // Notes des autres pistes : un seul dessin SVG en unités de temps et de lignes, étiré par CSS.
   // Le zoom ne touche donc à aucun de ces rectangles.
   const SVGNS = 'http://www.w3.org/2000/svg';
+  let lastGhostSig = '';
   function drawGhosts() {
-    ghostL.innerHTML = '';
-    if (!prefs.ghost) return;
+    if (!prefs.ghost) {
+      if (lastGhostSig !== 'off') { ghostL.innerHTML = ''; lastGhostSig = 'off'; }
+      return;
+    }
     const s0 = clipStart(), s1 = s0 + len;
-    const svgEl = document.createElementNS(SVGNS, 'svg');
-    svgEl.setAttribute('class', 'pr-ghost-svg');
-    svgEl.setAttribute('viewBox', `0 0 ${Math.max(len, 1)} ${ROWS}`);
-    svgEl.setAttribute('preserveAspectRatio', 'none');
-    let count = 0;
+    const paths = [];
+    let ghostSig = `${clipId}|${s0}|${len}|${LO}|${HI}`;
     song().tracks.forEach(t => {
       // la piste éditée n'apparaît que par ses autres couches (clips superposés), bien visibles
       const same = t.id === trackId;
@@ -808,28 +808,45 @@ export function openPianoRoll(trackId, clipId) {
           if (b + n.d <= 0 || b >= len || n.m < LO || n.m > HI) return;
           const x = Math.max(0, b), w = Math.min(n.d, c.len - n.t) + Math.min(0, b), y = HI - n.m;
           d += `M${+x.toFixed(4)} ${y + 0.15}h${+Math.max(0.02, w * 0.97).toFixed(4)}v0.7h${-Math.max(0.02, w * 0.97).toFixed(4)}z`;
-          count++;
         });
       });
-      if (d) { const path = document.createElementNS(SVGNS, 'path'); path.setAttribute('d', d); path.setAttribute('fill', t.color); if (same) path.setAttribute('class', 'pr-layer'); svgEl.append(path); }
+      if (d) {
+        paths.push({ d, color: t.color, same });
+        ghostSig += `|${t.color}:${d}${same ? ':L' : ''}`;
+      }
     });
-    if (count) ghostL.append(svgEl);
+    if (ghostSig === lastGhostSig) return;
+    lastGhostSig = ghostSig;
+    ghostL.innerHTML = '';
+    if (!paths.length) return;
+    const svgEl = document.createElementNS(SVGNS, 'svg');
+    svgEl.setAttribute('class', 'pr-ghost-svg');
+    svgEl.setAttribute('viewBox', `0 0 ${Math.max(len, 1)} ${ROWS}`);
+    svgEl.setAttribute('preserveAspectRatio', 'none');
+    for (const p of paths) {
+      const path = document.createElementNS(SVGNS, 'path');
+      path.setAttribute('d', p.d);
+      path.setAttribute('fill', p.color);
+      if (p.same) path.setAttribute('class', 'pr-layer');
+      svgEl.append(path);
+    }
+    ghostL.append(svgEl);
   }
 
   // Un élément par note, gardé d'un dessin à l'autre : seules les propriétés qui changent sont écrites.
   const els = new Map(), stalks = new Map();
   let shortenedMap = new Map();
-  function placeNote(n, key) {
+  function placeNote(n, key, rh = rowH(), p = ppb(), frag = null) {
     let el = els.get(n);
     if (!el) {
-      el = h('div', { class: 'pr-note', style: { height: rowH() - 1 + 'px' } }, h('i', { class: 'pr-rs' }));
+      el = h('div', { class: 'pr-note', style: { height: rh - 1 + 'px' } }, h('i', { class: 'pr-rs' }));
       el._n = n; el._st = {};
-      els.set(n, el); notesL.append(el);
+      els.set(n, el); (frag || notesL).append(el);
     }
     const st = el._st;
     if (st.t !== n.t) { el.style.setProperty('--t', n.t); st.t = n.t; }
     if (st.d !== n.d) { el.style.setProperty('--d', n.d); st.d = n.d; }
-    if (st.m !== n.m) { el.style.top = (HI - n.m) * rowH() + 'px'; st.m = n.m; }
+    if (st.m !== n.m) { el.style.top = (HI - n.m) * rh + 'px'; st.m = n.m; }
     const v = (0.35 + 0.65 * (n.v ?? 0.75)).toFixed(2);
     if (st.v !== v) { el.style.setProperty('--v', v); st.v = v; }
     const shortReason = shortenedMap.get(n) || '';
@@ -843,7 +860,7 @@ export function openPianoRoll(trackId, clipId) {
       st.shortReason = shortReason;
       if (shortReason) el.title = shortReason; else el.removeAttribute('title');
     }
-    const lab = rowH() >= 14 && n.d * ppb() - 1 > 30 ? noteName(n.m, key || getKey(state.project.keyId)) : '';
+    const lab = rh >= 14 && n.d * p - 1 > 30 ? noteName(n.m, key || getKey(state.project.keyId)) : '';
     if (st.lab !== lab) {
       st.lab = lab;
       if (lab) { if (!el._lab) { el._lab = h('span', {}); el.prepend(el._lab); } el._lab.textContent = lab; }
@@ -856,16 +873,32 @@ export function openPianoRoll(trackId, clipId) {
     for (const [n, el] of els) if (!live.has(n)) { el.remove(); els.delete(n); }
     shortenedMap = detectShortenedNotes(notes, len, track());
     const key = getKey(state.project.keyId);
-    notes.forEach(n => placeNote(n, key));
+    const rh = rowH(), p = ppb();
+    let frag = null;
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      if (!els.has(n) && !frag) frag = document.createDocumentFragment();
+      placeNote(n, key, rh, p, frag);
+    }
+    if (frag) notesL.append(frag);
   }
   function refreshSel() {
-    for (const [n, el] of els) if (el._st && (el._st.cls || '').includes(' sel') !== sel.has(n)) placeNote(n);
+    for (const [n, el] of els) {
+      if (!el._st) continue;
+      const want = sel.has(n);
+      const curCls = el._st.cls || '';
+      const has = curCls.includes(' sel');
+      if (has !== want) {
+        el.classList.toggle('sel', want);
+        el._st.cls = want ? curCls.replace('pr-note', 'pr-note sel') : curCls.replace(' sel', '');
+      }
+    }
     for (const [n, st] of stalks) st.classList.toggle('sel', sel.has(n));
   }
 
-  function placeStalk(n) {
+  function placeStalk(n, frag = null) {
     let st = stalks.get(n);
-    if (!st) { st = h('span', { class: 'pr-stalk' }); st._n = n; stalks.set(n, st); velInner.append(st); }
+    if (!st) { st = h('span', { class: 'pr-stalk' }); st._n = n; stalks.set(n, st); (frag || velInner).append(st); }
     if (st._t !== n.t) { st.style.setProperty('--t', n.t); st._t = n.t; }
     const hgt = Math.round((n.v ?? 0.75) * 100) + '%';
     if (st._h !== hgt) { st.style.height = hgt; st._h = hgt; }
@@ -915,7 +948,13 @@ export function openPianoRoll(trackId, clipId) {
       ccSvg.style.display = 'none';
       const live = new Set(notes);
       for (const [n, st] of stalks) { if (!live.has(n)) { st.remove(); stalks.delete(n); } else st.style.display = ''; }
-      notes.forEach(placeStalk);
+      let frag = null;
+      for (let i = 0; i < notes.length; i++) {
+        const n = notes[i];
+        if (!stalks.has(n) && !frag) frag = document.createDocumentFragment();
+        placeStalk(n, frag);
+      }
+      if (frag) velInner.append(frag);
     } else {
       for (const st of stalks.values()) st.style.display = 'none';
       drawCcLane(prefs.lane);
