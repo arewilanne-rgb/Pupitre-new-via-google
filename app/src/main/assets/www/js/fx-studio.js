@@ -56,10 +56,17 @@ export function createStudioEffect(ctx,type,params,env={}){
    // 3.26.27 : ondulation lente des répétitions (comme une bande) : chaque passage dans la boucle varie un peu de hauteur, les échos se fondent au lieu de se répéter à l'identique. Oscillateur créé seulement si utilisé.
    if(p.mod>0&&!wob){wob=ctx.createOscillator();wob.frequency.value=.37;wobDepth=gain(0);wob.connect(wobDepth);wobDepth.connect(d.delayTime);wobDepth.connect(second.delayTime);wob.start();osc.push(wob);}if(wobDepth)ramp(wobDepth.gain,p.mod*.0032,now);};retime=()=>apply();
  }else if(type==='studiolimit'){
-  const pre=gain(1);input.connect(pre);let lim=null,fallback=ctx.createDynamicsCompressor();fallback.threshold.value=-3;fallback.ratio.value=20;fallback.attack.value=.006;pre.connect(fallback);fallback.connect(output);nodes.push(fallback);
-  const upgrade=()=>{if(dead||lim||!ctx.__dspReady)return;try{lim=new AudioWorkletNode(ctx,'pupitre-limiter',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]});pre.disconnect(fallback);fallback.disconnect(output);pre.connect(lim);lim.connect(output);nodes.push(lim);lim.port.onmessage=e=>{lim.gr=typeof e.data==='number'?e.data:1;};apply();}catch(_){lim=null;}};
-  apply=()=>{const t=ctx.currentTime;ramp(pre.gain,db(p.gain),t);if(lim){lim.parameters.get('ceiling').setValueAtTime(db(p.ceiling),t);lim.parameters.get('release').setValueAtTime(p.release/1000,t);lim.parameters.get('isp').setValueAtTime(p.quality==='4×'?1:0,t);}else{ramp(fallback.threshold,p.ceiling-3,t);ramp(fallback.release,p.release/1000,t);}};
-  if(ctx.__dspReady)upgrade();else ctx.__dsp?.then(ok=>{if(ok)upgrade();});controls.push({read:()=>{if(lim)lim.port.postMessage('gr');return{reduction:lim?-20*Math.log10(Math.max(1e-6,lim.gr||1)):Math.abs(fallback.reduction),mode:lim?'studio':'compatibilité'};},stop(){}});
+  const pre=gain(1);input.connect(pre);
+  if(ctx.__native&&typeof ctx.createTruePeakLimiter==='function'&&ctx.supports?.('tplimiter')){
+   const lim=ctx.createTruePeakLimiter();pre.connect(lim);lim.connect(output);nodes.push(lim);
+   apply=()=>{const t=ctx.currentTime;ramp(pre.gain,db(p.gain),t);ramp(lim.ceiling,clamp(p.ceiling,-24,0),t);ramp(lim.release,clamp(p.release/1000,.005,1),t);ramp(lim.makeup,0,t);};
+   controls.push({read:()=>({reduction:0,mode:'studio'}),stop(){}});
+  }else{
+   let lim=null,fallback=ctx.createDynamicsCompressor();fallback.threshold.value=-3;fallback.ratio.value=20;fallback.attack.value=.006;pre.connect(fallback);fallback.connect(output);nodes.push(fallback);
+   const upgrade=()=>{if(dead||lim||!ctx.__dspReady)return;try{lim=new AudioWorkletNode(ctx,'pupitre-limiter',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]});pre.disconnect(fallback);fallback.disconnect(output);pre.connect(lim);lim.connect(output);nodes.push(lim);lim.port.onmessage=e=>{lim.gr=typeof e.data==='number'?e.data:1;};apply();}catch(_){lim=null;}};
+   apply=()=>{const t=ctx.currentTime;ramp(pre.gain,db(p.gain),t);if(lim){lim.parameters.get('ceiling').setValueAtTime(db(p.ceiling),t);lim.parameters.get('release').setValueAtTime(p.release/1000,t);lim.parameters.get('isp').setValueAtTime(p.quality==='4×'?1:0,t);}else{ramp(fallback.threshold,p.ceiling-3,t);ramp(fallback.release,p.release/1000,t);}};
+   if(ctx.__dspReady)upgrade();else ctx.__dsp?.then(ok=>{if(ok)upgrade();});controls.push({read:()=>{if(lim)lim.port.postMessage('gr');return{reduction:lim?-20*Math.log10(Math.max(1e-6,lim.gr||1)):Math.abs(fallback.reduction),mode:lim?'studio':'compatibilité'};},stop(){}});
+  }
  }
  apply();initial=false;const record={read:()=>{const values=controls.map(c=>c.read());return{reduction:Math.max(0,...values.map(x=>x.reduction)),mode:values.some(x=>x.mode==='compatibilité')?'compatibilité':'studio'};}};
  if(env.id&&!(ctx instanceof OfflineAudioContext))meters.set(env.id,record);

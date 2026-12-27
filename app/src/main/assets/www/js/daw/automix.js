@@ -248,7 +248,7 @@ export function findMasking(song, roles, meas, gainsDb = {}) {
 // ---------- suivi par passage (point 5) ----------
 // Mesure par mesure : là où la mélodie joue, les pistes qui couvrent ses bandes principales reculent juste ce qu'il faut
 // (jusqu'à 6 dB) pour qu'elle garde l'avance voulue ; ailleurs rien ne bouge (tes nuances restent entières).
-function rides(song, roles, meas, gainsDb, { lead = 1.5, maxCut = 3 } = {}) {
+function rides(song, roles, meas, gainsDb, { lead = 1.5, maxCut = 2.5 } = {}) {
   const leads = Object.keys(meas.tracks).filter(id => roles[id] === 'lead'), others = Object.keys(meas.tracks).filter(id => roles[id] && roles[id] !== 'lead');
   const cut = Object.fromEntries(others.map(id => [id, new Array(meas.W).fill(0)]));
   if (!leads.length) return cut;
@@ -275,6 +275,14 @@ function ridePoints(cuts, winBeats) {
   const pts = [{ b: 0, v: 10 ** (-cuts[0] / 20) }];
   for (let w = 1; w < cuts.length; w++) if (cuts[w] !== cuts[w - 1]) { const b = w * winBeats; pts.push({ b: Math.max(0, b - 0.75), v: +(10 ** (-cuts[w - 1] / 20)).toFixed(4) }, { b: b + 0.25, v: +(10 ** (-cuts[w] / 20)).toFixed(4) }); }
   return pts.filter((p, i) => !i || p.b > pts[i - 1].b - 1e-9);
+}
+
+function musicalLowcut(r, I, st, kick, manualEq) {
+  if (manualEq || r === 'bass' || kick) return 0;
+  const fam = I?.fam;
+  if (['claviers', 'cuivres', 'epique'].includes(fam) || (['cordes', 'voix'].includes(fam) && (st?.pitch ?? 60) < 56)) return 40;
+  if (['cordes', 'voix', 'pincees', 'monde'].includes(fam)) return 65;
+  return 90;
 }
 
 // ---------- proposition ----------
@@ -306,16 +314,16 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
     gains[t.id]=20*Math.log10(vol)+makeup;
     let pan = t.pan || 0;
     if (pans) {
-      pan = r === 'lead' ? clamp(seatPan(t, I, seating, st) * 0.3, -0.2, 0.2) : r === 'bass' ? clamp(seatPan(t, I, seating, st) * 0.5, -0.3, 0.3) : seatPan(t, I, seating, st);
+      pan = r === 'lead' ? clamp(seatPan(t, I, seating, st) * 0.25, -0.16, 0.16) : r === 'bass' ? clamp(seatPan(t, I, seating, st) * 0.5, -0.3, 0.3) : seatPan(t, I, seating, st);
       byInst[t.inst] = (byInst[t.inst] || 0) + 1;
       if (byInst[t.inst] > 1 && r !== 'bass') pan = clamp(pan + (byInst[t.inst] % 2 ? 0.2 : -0.2) * Math.ceil((byInst[t.inst] - 1) / 2), -0.9, 0.9);
     }
-    const rev = space ? [.10,.19,.30][zone] : (t.tone?.rev || 0);
+    const rev = space ? (r === 'lead' ? 0.09 : r === 'bass' ? 0.06 : [0.09, 0.19, 0.33][zone]) : (t.tone?.rev || 0);
     const kick = r === 'rhythm' && (/kick|grosse.caisse/i.test(t.name+' '+t.inst) ||
       Object.keys(I?.drumNames||{}).length && t.clips.some(c=>c.notes?.some(n=>n.m===35||n.m===36)));
     const manualEq=(t.fx||[]).some(f=>f.on!==false&&!isAutoMixFx(f)&&['peq','eq','meq'].includes(f.type));
     per[t.id] = { vol, pan: Math.round(pan * 100) / 100, rev, target, lufs: m.lufs, capped: requested>gains[t.id]+.5, bank:null, makeup,
-      depth: depth && t.type !== 'audio' ? STAGE_ZONE_DEPTHS[zone] : undefined, kick, lowcut: !manualEq&&r!=='bass'&&!kick?90:0, ride: null, rideMax: 0, rideBars: 0, eq: [] };
+      depth: depth && t.type !== 'audio' ? STAGE_ZONE_DEPTHS[zone] : undefined, kick, lowcut: musicalLowcut(r, I, st, kick, manualEq), ride: null, rideMax: 0, rideBars: 0, eq: [] };
   });
   // Windowed energy estimate. Preserve the relative balance with one common trim.
   let highest=0;
@@ -364,7 +372,7 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
   meas={...meas,tracks:Object.fromEntries(ids.map(id=>[id,meas.tracks[id]]))};
   if (follow) { const cut = rides(song, roles, meas, gains); for (const [id, c] of Object.entries(cut)) if (per[id]) { per[id].ride = ridePoints(c, meas.winBeats); per[id].rideMax = Math.max(0, ...c); per[id].rideBars = c.filter(v => v > 0).length; } }
   const masks = masking ? findMasking(song, roles, meas, gains) : [];
-  for (const mk of masks.slice(0, 12)) { const p = per[mk.victim]; if (!p || p.eq.length >= 3) continue; for (const k of mk.bands) if (p.eq.length < 3 && !p.eq.some(e => e.k === k)) p.eq.push({ k, f: BANDS[k], g: -(mk.share > 0.7 ? 4 : 3), q: 1.1, keeper: mk.keeper }); }
+  for (const mk of masks.slice(0, 12)) { const p = per[mk.victim]; if (!p || p.eq.length >= 3) continue; for (const k of mk.bands) if (p.eq.length < 3 && !p.eq.some(e => e.k === k)) p.eq.push({ k, f: BANDS[k], g: -(mk.share > 0.75 ? 3 : 2.5), q: 1.1, keeper: mk.keeper }); }
   // conseils
   const lead = song.tracks.find(t => per[t.id] && roles[t.id] === 'lead');
   if (masking && lead) {
@@ -375,7 +383,7 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
         p.dynamicKey={sourceId:lead.id,frequency:2200,depth:2.5};
         p.melodyCut=points;
         p.melodyKeeper=lead.id;
-        p.eq=p.eq.filter(e=>e.keeper!==lead.id||e.f<1000||e.f>4000);
+        p.eq=p.eq.filter(e=>e.keeper!==lead.id||e.f<1000||e.f>4000).slice(0,2);
       }
     }
   }

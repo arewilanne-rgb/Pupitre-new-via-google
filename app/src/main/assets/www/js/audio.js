@@ -146,19 +146,6 @@ export function setTrackExternal(id,instId,settings={}){const meta=sampleMeta(in
 // Le gain de la banque peut alors monter au niveau de l'orchestre sans que les attaques ne saturent.
 let boostCurveCache=null;
 function boostCurve(){if(boostCurveCache)return boostCurveCache;const n=2049,c=new Float32Array(n);for(let i=0;i<n;i++){const x=2*(i/(n-1)*2-1),a=Math.abs(x),y=a<.8?a:.8+.18*Math.tanh((a-.8)/.18);c[i]=Math.sign(x)*y;}return boostCurveCache=c;}
-// A small even component with a bounded curve. Its DC term is removed below.
-function acousticDensity(c){
- const shaper=c.createWaveShaper(),dc=c.createBiquadFilter(),pad=c.createGain(),restore=c.createGain();
-
- dc.type='highpass';dc.frequency.value=12;dc.Q.value=BUTTERWORTH_LP_Q_DB;
- // Extend the input domain to ±4 without losing the low-level colour.
- const curve=Float32Array.from({length:4097},(_,i)=>{
-   const x=(i/2048-1)*4;
-   return (x+(Math.abs(x)<1?.03*x*x*(1-x*x):0))*.25;
- });
- pad.gain.value=.25;restore.gain.value=4;shaper.curve=curve;shaper.oversample='2x';
- return [pad,shaper,restore,dc];
-}
 function bankDestination(busId,sample,instrument=null){
  const b=busFor(busId);
  const imported=String(sample).startsWith('pk_ext_')||sampleMeta(sample)?.mapped&&sampleMeta(sample)?.pack;
@@ -174,7 +161,6 @@ function bankDestination(busId,sample,instrument=null){
   if(prof?.length){
    if(!b.presenceEq){
     const nodes=prof.map(band=>{const f=ctx.createBiquadFilter();f.type=band.type||'peaking';f.frequency.value=band.frequency;f.Q.value=band.Q;f.gain.value=band.gain;return f;});
-    if(!lightActive()&&ctx.createWaveShaper&&!sampleMeta(sample)?.mark)nodes.push(...acousticDensity(ctx));
     for(let i=0;i<nodes.length-1;i++)nodes[i].connect(nodes[i+1]);
     nodes[nodes.length-1].connect(target);
     b.presenceEq={input:nodes[0],nodes,prof};
@@ -251,7 +237,7 @@ function updateBankSend(b,instrument=null){
  let send=b.dfx?b.dfx.roomSend():0;
  // 3.29.41 (Lot 12) : envoi spatial par défaut de 16 % (-16 dB) vers la salle commune pour les banques importées sèches
  if(send<=1e-4&&instrument&&!roomRecorded(sampleMeta(instrument.sample))&&!faithfulPlayback()&&!b.sends&&shouldUseDefaultRoomSend(instrument,sampleMeta(instrument.sample),bankReverbMode(instrument.sample))){
-  send=DEFAULT_DRY_ROOM_SEND;
+  send=DEFAULT_DRY_ROOM_SEND*(b.stage||b.cinema?.45:1);
  }
  if(send>1e-4){if(!b.bankSend){b.bankSend=ctx.createGain();b.bankSend.gain.value=offline?send:0;b.out.connect(b.bankSend);b.bankSend.connect(sendRev);}loadSendIR();if(offline)b.bankSend.gain.value=send;else b.bankSend.gain.setTargetAtTime(send,ctx.currentTime,.05);}
  else if(b.bankSend){if(offline)b.bankSend.gain.value=0;else b.bankSend.gain.setTargetAtTime(0,ctx.currentTime,.05);}
@@ -1024,10 +1010,10 @@ export function setSendRoom(params) {
 }
 function buildSends() {
   sendRev = ctx.createGain();
-  // 3.30.3 : Abbey Road Reverb Trick sur la salle partagée (passe-haut 160 Hz + passe-bas doux 7,4 kHz)
+  // Abbey Road Reverb Trick sur la salle partagée (passe-haut 180 Hz + passe-bas doux 8,8 kHz)
   const revHp = ctx.createBiquadFilter(), revLp = ctx.createBiquadFilter();
-  revHp.type = 'highpass'; revHp.frequency.value = 160; revHp.Q.value = BUTTERWORTH_LP_Q_DB;
-  revLp.type = 'lowpass'; revLp.frequency.value = 7400; revLp.Q.value = BUTTERWORTH_LP_Q_DB;
+  revHp.type = 'highpass'; revHp.frequency.value = 180; revHp.Q.value = BUTTERWORTH_LP_Q_DB;
+  revLp.type = 'lowpass'; revLp.frequency.value = 8800; revLp.Q.value = BUTTERWORTH_LP_Q_DB;
   sendRev.connect(revHp); revHp.connect(revLp); sendRevClean = revLp;
   // la salle partagée n'est calculée qu'au premier envoi d'une piste (démarrage plus rapide)
   const conv = ctx.createConvolver(); sendConv = conv;
@@ -1299,7 +1285,7 @@ const FINISH_LEVEL = { get target(){return performanceOn()?-18:-14;}, get maxBoo
 let finishExport = false;
 const FINISH = () => [
   { type: 'meq', on: true, params: { ...defaultParams('meq'), cut: 28, mud: -1, presence: 0.5, air: 1 } },
-  { type: 'glue', on: true, params: { ...defaultParams('glue'), threshold: -14, ratio: '1,8:1', attack: '28 ms', release: '0,12 s', makeup: 0, mix: 1 } },
+  { type: 'glue', on: true, params: { ...defaultParams('glue'), threshold: -10, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0, mix: 0.6 } },
   ...(finishExport ? [] : [{ type: 'level', on: true, params: { target: FINISH_LEVEL.target, maxBoost: performanceOn()?1.5:4, maxCut: FINISH_LEVEL.maxCut, fallbackGain: performanceOn()?0:3 } }]),
 ];
 // Volume intégré d'un rendu (BS.1770 : pondération K, blocs de 400 ms recouverts à 75 %, seuils −70 LUFS et −10 LU)

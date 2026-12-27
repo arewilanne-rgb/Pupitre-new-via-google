@@ -39,9 +39,9 @@ test('La profondeur, les cibles de sonie et le coupe-bas suivent le rôle', () =
     {tracks:{g:track,b:track,l:track},W:0,winBeats:4},{follow:false,masking:false});
   assert.deepEqual([per.l.target,per.b.target,per.g.target],[-14,-16,-18]);
   assert.deepEqual([per.l.depth,per.b.depth,per.g.depth],[.1,.1,.45]);
-  assert.deepEqual([per.l.lowcut,per.b.lowcut,per.g.lowcut],[0,0,90]);
+  assert.deepEqual([per.l.lowcut,per.b.lowcut,per.g.lowcut],[0,0,65]);
   applyMix(song,per);
-  assert.equal(guitar.fx[0].params.lowcut,90);
+  assert.equal(guitar.fx[0].params.lowcut,65);
   assert.equal(lead.fx.find(f=>f.id==='user').params.lowcut,65);
 });
 
@@ -62,7 +62,7 @@ test('Analyse court terme K et nouvelles valeurs du compresseur de mastering', (
   assert.ok(result.crest>5);
   const fx=proposeChain(result,-14);
   const {threshold,ratio,attack,release}=fx.find(f=>f.type==='glue').params;
-  assert.deepEqual([threshold,ratio,attack,release],[-14,'1,8:1','28 ms','0,12 s']);
+  assert.deepEqual([threshold,ratio,attack,release],[-12,'1,8:1','30 ms','0,3 s']);
   assert.equal(fx.at(-1).params.ceiling,-1);
 });
 

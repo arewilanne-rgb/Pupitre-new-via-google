@@ -242,7 +242,7 @@ export function nuance(prev,midi,at,duration,velocity,amount,scene,chord=false,e
   attack,
   release,
   // Keep direct note level proud and responsive; subtle phrase arc without onset ducking
-  level:lin(e*(.48*dir*lyric+.38*lift+.22*climax-P.duckDb*.28*lyric)),
+  level:lin(e*(.82*dir*lyric+.58*lift+.50*climax-P.duckDb*.28*lyric)),
   shine:e*(.75*dir*lyric+lift*.85+air*.28+P.colorShift*.24),
   swell:e*cantabile*(.52+.54*vib),
   filterLift:e*P.veilLift*(.38*lift+.52*climax+.22*Math.max(0,dir)*lyric),
@@ -326,7 +326,7 @@ export function scoreEmotion(events,song,resolve,valueAt){
  for(const list of candidatesByBar.values()){
   list.sort((a,b)=>b.score-a.score||b.e.midi-a.e.midi||a.e.beat-b.e.beat||a.id.localeCompare(b.id));
   const best=list[0];
-  best.e.opts.layer=[{inst:'vc',shift:-12,gain:.115*best.n.octave,att:1.55,emotionBass:true}];
+  best.e.opts.layer=[{inst:'vc',shift:-12,gain:.24*best.n.octave,att:1.35,emotionBass:true}];
  }
  return events;
 }
@@ -346,7 +346,7 @@ export function colors(config,amount){
  // Anti-double-reverb: when track already has Ambiance or bank convolution reverb, keep phrasing & mic tone
  // full while gently trimming redundant room wash so two reverbs never smear into a synthetic tunnel.
  const roomScaleExisting=config.hasRoom?.48:1;
- const widthScaleExisting=config.hasRoom?.76:1;
+ const widthScaleExisting=config.hasRoom?.48:1;
  const width=round3(clamp(wide*x**1.12*.34*A.widthMul*P.driftMul*widthScaleExisting,0,.34));
  const warmth=x*clamp(P.bodyDb*A.warmMul,-2.5,3.8);
  const presence=x*clamp(P.focusDb*A.presMul,-2.4,3.0);

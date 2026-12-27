@@ -77,7 +77,7 @@ export function openMasteringSheet(opts = {}) {
         h('p', { class: 'sheet-text' }, 'Le mastering est la dernière étape : il donne au morceau entier son volume final, sa couleur et sa largeur. L’équilibre perçu dépend aussi des enceintes et de la pièce ; augmenter le mastering ne garantit pas plus de détail sur la tablette.'),
         !list.some(f => f.on !== false) || m.on === false ? h('div', { class: 'mst-finish' },
           h('button', { class: 'rg-toggle' + (state.settings.finish !== false ? ' on' : ''), 'aria-pressed': String(state.settings.finish !== false), onclick: () => { const v = state.settings.finish === false; updateSettings(x => { x.finish = v; }); setFinish(v); draw(); } }, h('span', { class: 'rg-box' }), 'Finition automatique'),
-          h('span', { class: 'fine' }, state.settings.playbackFidelity!==false?'Contournée tant que l’écoute fidèle est activée.':state.settings.finish !== false ? 'Active tant que le mastering est vide : égaliseur doux, légère colle, volume amené vers −14 LUFS, limiteur propre.' : 'Désactivée : le morceau sort tel quel.')) : null,
+          h('span', { class: 'fine' }, state.settings.playbackFidelity!==false?'Contournée tant que l’écoute fidèle est activée.':state.settings.finish !== false ? 'Active tant que le mastering est vide : égaliseur doux, légère colle parallèle, volume amené vers −14 LUFS, limiteur True-Peak sans distorsion.' : 'Désactivée : le morceau sort tel quel.')) : null,
         meter(),
         h('div', { class: 'row-gap mst-ab' },
           seg([{ value: true, label: 'Avec mastering' }, { value: false, label: 'Sans' }], m.on !== false, v => { write({ on: v }); applyEqual(); draw(); }, 'tiny'),

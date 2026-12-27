@@ -732,20 +732,34 @@ export function createEffect(ctx, type, params, env) {
       tgt(tl.gain, -p.tilt / 2, now, 0.02); tgt(th.gain, p.tilt / 2, now, 0.02);
     };
   } else if (type === 'glue') {
-    const c = ctx.createDynamicsCompressor(), mk = ctx.createGain(), dd = ctx.createDelay(0.05);
-    c.knee.value = 6;
-    dd.delayTime.value = COMP_LOOKAHEAD; // direct calé sur le signal compressé (pas d'effet de filtre en peigne)
-    input.disconnect(dry); input.connect(dd); dd.connect(dry);
-    input.connect(c); c.connect(mk); mk.connect(wet);
-    nodes.push(c, mk, dd);
     const RATIO = { '1,5:1': 1.5, '2:1': 2, '4:1': 4, '10:1': 10 }, ATT = { '1 ms': 0.001, '3 ms': 0.003, '10 ms': 0.01, '30 ms': 0.03 }, REL = { '0,1 s': 0.1, '0,3 s': 0.3, '0,6 s': 0.6, '1,2 s': 1.2 };
-    set = p => {
-      const now = ctx.currentTime, r = RATIO[p.ratio] || 2;
-      tgt(c.threshold, p.threshold, now, 0.02); tgt(c.ratio, r, now, 0.02);
-      tgt(c.attack, ATT[p.attack] || 0.01, now, 0.02); tgt(c.release, REL[p.release] || 0.3, now, 0.02);
-      tgt(mk.gain, compMakeupTrim(p.threshold, r) * dbLin(p.makeup), now, 0.02);
-      tgt(dry.gain, 1 - p.mix, now, 0.02); tgt(wet.gain, p.mix, now, 0.02);
-    };
+    if (ctx.__native && typeof ctx.studioProcessor === 'function' && ctx.supports?.('studio45')) {
+      const c = ctx.studioProcessor('pro'), mk = ctx.createGain();
+      input.connect(c); c.connect(mk); mk.connect(wet);
+      nodes.push(c, mk);
+      set = p => {
+        const now = ctx.currentTime, r = RATIO[p.ratio] || 2;
+        tgt(c.threshold, p.threshold, now, 0.02); tgt(c.ratio, r, now, 0.02);
+        tgt(c.attackMs, (ATT[p.attack] || 0.01) * 1000, now, 0.02); tgt(c.releaseMs, (REL[p.release] || 0.3) * 1000, now, 0.02);
+        tgt(c.hpf, 95, now, 0.02); tgt(c.opto, 1, now, 0.02);
+        tgt(mk.gain, dbLin(p.makeup), now, 0.02);
+        tgt(dry.gain, 1 - p.mix, now, 0.02); tgt(wet.gain, p.mix, now, 0.02);
+      };
+    } else {
+      const c = ctx.createDynamicsCompressor(), mk = ctx.createGain(), dd = ctx.createDelay(0.05);
+      c.knee.value = 6;
+      dd.delayTime.value = COMP_LOOKAHEAD; // direct calé sur le signal compressé (pas d'effet de filtre en peigne)
+      input.disconnect(dry); input.connect(dd); dd.connect(dry);
+      input.connect(c); c.connect(mk); mk.connect(wet);
+      nodes.push(c, mk, dd);
+      set = p => {
+        const now = ctx.currentTime, r = RATIO[p.ratio] || 2;
+        tgt(c.threshold, p.threshold, now, 0.02); tgt(c.ratio, r, now, 0.02);
+        tgt(c.attack, ATT[p.attack] || 0.01, now, 0.02); tgt(c.release, REL[p.release] || 0.3, now, 0.02);
+        tgt(mk.gain, compMakeupTrim(p.threshold, r) * dbLin(p.makeup), now, 0.02);
+        tgt(dry.gain, 1 - p.mix, now, 0.02); tgt(wet.gain, p.mix, now, 0.02);
+      };
+    }
   } else if (type === 'mbcomp') {
     input.disconnect(dry); dry.gain.value = 0;
     // 3.8 : sans la compensation passe-tout du grave (4 filtres de moins par canal) : le grave, coupé à 24 dB/oct
@@ -958,7 +972,18 @@ export function createEffect(ctx, type, params, env) {
     const pre = ctx.createGain();
     input.connect(pre);
     const REL = { rapide: 0.08, auto: 0.2, lent: 0.45 };
-    if (ctx.__dspReady && typeof AudioWorkletNode !== 'undefined') {
+    if (ctx.__native && typeof ctx.createTruePeakLimiter === 'function' && ctx.supports?.('tplimiter')) {
+      const lim = ctx.createTruePeakLimiter();
+      pre.connect(lim); lim.connect(output);
+      nodes.push(pre, lim);
+      set = p => {
+        const now = ctx.currentTime;
+        tgt(pre.gain, dbLin(p.gain), now, 0.02);
+        tgt(lim.ceiling, Math.max(-24, Math.min(0, p.ceiling)), now, 0.02);
+        tgt(lim.release, Math.max(0.005, Math.min(1, REL[p.release] || 0.2)), now, 0.02);
+        tgt(lim.makeup, 0, now, 0.02);
+      };
+    } else if (ctx.__dspReady && typeof AudioWorkletNode !== 'undefined') {
       // 3.8 : limiteur à anticipation (AudioWorklet, worklets/pupitre-dsp.js) : gain lissé, aucune distorsion
       const lim = new AudioWorkletNode(ctx, 'pupitre-limiter', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
       pre.connect(lim); lim.connect(output);

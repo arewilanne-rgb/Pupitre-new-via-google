@@ -6,7 +6,7 @@ import { uid } from './song.js';
 // Cibles de volume (LUFS intégrés). La crête vraie reste sous −1 dBTP dans tous les cas.
 export const TARGETS = [
   { value: -14, label: 'Streaming', aide: 'Spotify, YouTube, Deezer : le volume de référence (−14 LUFS)' },
-  { value: -18, label: 'Nuancé', aide: 'Orchestre et musique de film : garde les pianissimos et les grands tutti (−18 LUFS)' },
+  { value: -18, label: 'Cinéma / Nuancé', aide: 'Orchestre et musique de film : garde les pianissimos et les grands tutti (−18 LUFS)' },
   { value: -10, label: 'Puissant', aide: 'Très fort, pour l\'épique, le rock ou l\'électro (−10 LUFS) : moins de nuances' },
 ];
 
@@ -14,10 +14,12 @@ const fx = (type, p = {}) => ({ id: uid('fx'), type, on: true, params: { ...defa
 
 // Presets : une chaîne complète, dans l'ordre conseillé
 export const MASTER_PRESETS = [
+  { id: 'cinema_emotion', nom: 'Cinéma & Émotion', aide: 'Grande dynamique, grave profond, chaleur et largeur : musiques de film et néoclassique',
+    chain: () => [fx('meq', { cut: 24, low: 1, mud: -0.8, presence: 0.4, air: 1.4 }), fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5, mix: 0.65 }), fx('imager', { width: 1.12, mono: 110 }), fx('mlimit', { gain: 3.5, ceiling: -1, release: 'lent' })] },
   { id: 'orchestre', nom: 'Orchestre naturel', aide: 'Transparent : un peu de colle, de l\'air, du volume sans toucher aux nuances',
-    chain: () => [fx('meq', { cut: 25, mud: -0.5, air: 1 }), fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5 }), fx('imager', { width: 1.05, mono: 100 }), fx('mlimit', { gain: 3, ceiling: -1, release: 'lent' })] },
+    chain: () => [fx('meq', { cut: 25, mud: -0.5, air: 1 }), fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5, mix: 0.7 }), fx('imager', { width: 1.05, mono: 100 }), fx('mlimit', { gain: 3, ceiling: -1, release: 'lent' })] },
   { id: 'film', nom: 'Film épique', aide: 'Grave profond, cuivres présents, grand espace : bandes-annonces, batailles',
-    chain: () => [fx('meq', { cut: 28, low: 1.5, mud: -1.5, presence: 0.5, air: 1.5 }), fx('mbcomp', { threshold: -22, ratio: 2, xlow: 180, xhigh: 4500 }), fx('glue', { threshold: -7.5, ratio: '2:1', attack: '30 ms', release: '0,3 s', makeup: 1 }), fx('exciter', { freq: 6000, drive: 0.4, mix: 0.2 }), fx('imager', { width: 1.15, mono: 130 }), fx('mlimit', { gain: 6, ceiling: -1, release: 'auto' })] },
+    chain: () => [fx('meq', { cut: 28, low: 1.5, mud: -1.5, presence: 0.5, air: 1.5 }), fx('mbcomp', { threshold: -22, ratio: 2, xlow: 180, xhigh: 4500 }), fx('glue', { threshold: -7.5, ratio: '2:1', attack: '30 ms', release: '0,6 s', makeup: 1, mix: 0.8 }), fx('exciter', { freq: 6000, drive: 0.4, mix: 0.2 }), fx('imager', { width: 1.15, mono: 130 }), fx('mlimit', { gain: 6, ceiling: -1, release: 'auto' })] },
   { id: 'piano', nom: 'Piano et musique douce', aide: 'Le plus léger possible : clarté et volume, aucune couleur ajoutée',
     chain: () => [fx('meq', { cut: 22, mud: -1, air: 1 }), fx('glue', { threshold: -7, ratio: '1,5:1', attack: '30 ms', release: '1,2 s', makeup: 0 }), fx('mlimit', { gain: 2, ceiling: -1, release: 'lent' })] },
   { id: 'chaleur', nom: 'Chaleur analogique', aide: 'Passage sur bande et compresseur de console : son rond, vintage',
@@ -155,7 +157,7 @@ export function analyzeBuffer(buf, shortTermBoundaries = null) {
 const BAL_REF = { low: -3, lowmid: -1, high: -9, air: -17 };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // écart minimal entre la crête vraie et le volume intégré, selon la cible (au-delà, le son s'écrase)
-const PLR_FLOOR = { '-18': 12, '-14': 9.5, '-10': 7.5 };
+const PLR_FLOOR = { '-18': 13.5, '-14': 10.5, '-10': 7.5 };
 const half = v => Math.round(v * 2) / 2;
 
 export function proposeChain(a, target) {
@@ -172,7 +174,7 @@ export function proposeChain(a, target) {
   const strong = target >= -11;
   const chain = [fx('meq', eq)];
   if (strong || d('low') > 3) chain.push(fx('mbcomp', { threshold: clamp(Math.round(a.lufs + 2), -36, -10), ratio: strong ? 2.5 : 1.8, xlow: 180, xhigh: 4000 }));
-  chain.push(fx('glue', { threshold: -14, ratio: '1,8:1', attack: '28 ms', release: '0,12 s', makeup: 0 }));
+  chain.push(fx('glue', { threshold: target <= -16 ? -10 : -12, ratio: target <= -16 ? '1,5:1' : '1,8:1', attack: '30 ms', release: target <= -16 ? '0,6 s' : '0,3 s', makeup: 0, mix: target <= -16 ? 0.65 : 0.85 }));
   if (strong) chain.push(fx('exciter', { freq: 5500, drive: 0.4, mix: 0.18 }));
   chain.push(fx('imager', { width: 1.08, mono: 120 }));
   chain.push(fx('mlimit', { gain: half(clamp(need, -12, 18)), micro:'Doux −1,5 dB', ceiling: -1, release: strong ? 'auto' : 'lent' }));
@@ -209,7 +211,7 @@ export async function autoMaster(renderRaw, process, target, onStep = () => {}, 
   }
   // 3.8 : garde-fou de propreté. Un écart crête / volume trop faible veut dire que le limiteur écrase le son
   // (attaques aplaties, grésillement sur haut-parleur) : on rend un peu de volume plutôt que de la qualité.
-  const floor = PLR_FLOOR[target] ?? (target >= -11 ? 7.5 : target >= -15 ? 9.5 : 12);
+  const floor = PLR_FLOOR[target] ?? (target >= -11 ? 7.5 : target >= -15 ? 10.5 : 13.5);
   let capped = false;
   for (let k = 0; k < 2 && after && Number.isFinite(after.plr) && after.plr < floor - 0.3 && lim.params.gain > -12; k++) {
     onStep('Vérification de la propreté…');
