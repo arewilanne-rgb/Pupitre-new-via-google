@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pupitre · Sauvegarde des banques et sons</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:clamp(20px,5vw,50px);max-width:760px;font:17px/1.5 system-ui;background:#111b26;color:#f8f6ea}small{color:#8edbc7;letter-spacing:.14em;font-weight:650}h1{font-size:clamp(29px,6vw,42px);line-height:1.15;margin:12px 0 24px}h2{font-size:19px;margin:0}section{padding:18px 22px;background:#1a2938;border-radius:20px;margin:15px 0}section p{margin:8px 0 16px;color:#cddce8}button,a{display:inline-block;font:600 16px system-ui;color:#162336;background:#fdb575;border:0;border-radius:14px;padding:14px 20px;text-decoration:none;cursor:pointer}button:disabled{opacity:.6}a{background:#96e6c6}input{display:block;margin:12px 0;color:#f8f6ea}input[type=file]{max-width:100%}ul{color:#cddce8;padding-left:22px}li{margin:6px 0}#msg{color:#a2e3d3;font-weight:550}footer{font-size:15px;color:#bdd1e2}.fine{font-size:14px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+</style>
+<main>
+<small>PUPITRE / SAUVEGARDE LOCALE</small>
+<h1>Garder mes banques et mes sons</h1>
+<p>Cette page prépare un kit ZIP sur votre appareil. Elle ne contacte aucun serveur et ne modifie pas Pupitre.</p>
+<section>
+<h2>1. Sauvegarde Pupitre · facultatif</h2>
+<p>Dans Pupitre, ouvrez <strong>Mes versions → Tout sauvegarder</strong>, puis choisissez le fichier JSON produit.</p>
+<input id="backup" type="file" accept=".json,application/json">
+<p id="backupName" class="fine"></p>
+</section>
+<section>
+<h2>2. Banques et sons · sources d’origine</h2>
+<p>Choisissez vos fichiers <strong>ZIP, SFZ, SF2, Decent, WAV, OGG, FLAC, AIFF ou MP3</strong>. Pour un SFZ avec ses échantillons, choisissez plutôt le dossier complet.</p>
+<input id="files" type="file" multiple accept=".zip,.sfz,.sf2,.dspreset,.dslibrary,.wav,.ogg,.flac,.aif,.aiff,.mp3,.m4a">
+<input id="folder" type="file" webkitdirectory multiple>
+<div class="row"><button id="clear" type="button">Effacer la sélection</button></div>
+<ul id="list"></ul>
+<p id="total" class="fine"></p>
+</section>
+<section>
+<h2>3. Kit de restauration</h2>
+<p>Le ZIP contient vos fichiers, une sauvegarde Pupitre si vous en avez choisi une, un manifeste et ce guide.</p>
+<button id="build" type="button">Créer le ZIP de sauvegarde</button>
+<p id="msg" role="status">Sélectionnez au moins un fichier ou une sauvegarde.</p>
+<a id="save" hidden>Télécharger le kit ZIP</a>
+</section>
+<footer>
+<p><strong>Avant la mise à jour :</strong> gardez ce kit et votre APK actuelle. Installez la nouvelle APK avec la même clé de signature, sans désinstaller Pupitre.</p>
+<p><strong>Après la mise à jour :</strong> si vos banques et sons sont déjà présents, ne les réimportez pas. Sinon, restaurez le JSON dans « Mes versions » et réimportez les fichiers de banques depuis leurs sources.</p>
+</footer>
+</main>
+<script>
+'use strict';
+const encoder=new TextEncoder();
+const crcTable=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);t[n]=c>>>0;}return t;})();
+function crcUpdate(crc,bytes){for(let i=0;i<bytes.length;i++)crc=(crc>>>8)^crcTable[(crc^bytes[i])&255];return crc>>>0;}
+async function blobCrc32(blob){let crc=0xFFFFFFFF;const chunk=4*1024*1024;for(let offset=0;offset<blob.size;offset+=chunk){const end=Math.min(offset+chunk,blob.size);const bytes=new Uint8Array(await blob.slice(offset,end).arrayBuffer());crc=crcUpdate(crc,bytes);if(offset%(chunk*16)===0)await new Promise(resolve=>setTimeout(resolve,0));}return(crc^0xFFFFFFFF)>>>0;}
+function safePath(path){const parts=String(path||'fichier').replace(/\\/g,'/').split('/').filter(part=>part&&part!=='.'&&part!=='..');const clean=parts.map(part=>part.replace(/[\x00-\x1F]/g,'_')).join('/');return clean||'fichier';}
+function uniquePath(path,used){const clean=safePath(path);if(!used.has(clean)){used.add(clean);return clean;}const slash=clean.lastIndexOf('/'),dot=clean.lastIndexOf('.');const base=dot>slash?clean.slice(0,dot):clean,ext=dot>slash?clean.slice(dot):'';let n=2,candidate;do{candidate=`${base}-${n++}${ext}`;}while(used.has(candidate));used.add(candidate);return candidate;}
+function dosDateTime(date=new Date()){return{time:((date.getHours()&31)<<11)|((date.getMinutes()&63)<<5)|((date.getSeconds()>>1)&31),date:(((date.getFullYear()-1980)&127)<<9)|(((date.getMonth()+1)&15)<<5)|(date.getDate()&31)};}
+function localHeader(entry){const b=new Uint8Array(30),v=new DataView(b.buffer);v.setUint32(0,0x04034B50,true);v.setUint16(4,20,true);v.setUint16(6,0x0800,true);v.setUint16(8,0,true);v.setUint16(10,entry.time,true);v.setUint16(12,entry.date,true);v.setUint32(14,entry.crc,true);v.setUint32(18,entry.size,true);v.setUint32(22,entry.size,true);v.setUint16(26,entry.nameBytes.length,true);v.setUint16(28,0,true);return b;}
+function centralHeader(entry){const b=new Uint8Array(46),v=new DataView(b.buffer);v.setUint32(0,0x02014B50,true);v.setUint16(4,20,true);v.setUint16(6,20,true);v.setUint16(8,0x0800,true);v.setUint16(10,0,true);v.setUint16(12,entry.time,true);v.setUint16(14,entry.date,true);v.setUint32(16,entry.crc,true);v.setUint32(20,entry.size,true);v.setUint32(24,entry.size,true);v.setUint16(28,entry.nameBytes.length,true);v.setUint16(30,0,true);v.setUint16(32,0,true);v.setUint16(34,0,true);v.setUint16(36,0,true);v.setUint32(38,0,true);v.setUint32(42,entry.offset,true);return b;}
+function endHeader(count,centralSize,centralOffset){const b=new Uint8Array(22),v=new DataView(b.buffer);v.setUint32(0,0x06054B50,true);v.setUint16(4,0,true);v.setUint16(6,0,true);v.setUint16(8,count,true);v.setUint16(10,count,true);v.setUint32(12,centralSize,true);v.setUint32(16,centralOffset,true);v.setUint16(20,0,true);return b;}
+async function buildZip(items,onProgress=()=>{}){if(items.length>65535)throw Error('Trop de fichiers pour un ZIP standard.');const stamp=dosDateTime(),parts=[],central=[];let offset=0;for(let i=0;i<items.length;i++){const item=items[i];onProgress(i,items.length,item.path);const nameBytes=encoder.encode(item.path),size=item.blob.size,crc=await blobCrc32(item.blob);if(size>0xFFFFFFFF||offset+size>0xFFFFFFFF)throw Error('Ce kit dépasse la taille maximale d’un ZIP standard.');const entry={nameBytes,size,crc,time:stamp.time,date:stamp.date,offset};const header=localHeader(entry);parts.push(header,nameBytes,item.blob);central.push({...entry,header:centralHeader(entry)});offset+=header.length+nameBytes.length+size;}const centralOffset=offset;let centralSize=0;for(const entry of central){parts.push(entry.header,entry.nameBytes);centralSize+=entry.header.length+entry.nameBytes.length;}parts.push(endHeader(items.length,centralSize,centralOffset));return new Blob(parts,{type:'application/zip'});}
+function formatSize(bytes){if(bytes<1024)return bytes+' o';const units=['Ko','Mo','Go'];let value=bytes/1024,index=0;while(value>=1024&&index<units.length-1){value/=1024;index++;}return value.toFixed(value>=10?1:2)+' '+units[index];}
+if(typeof document!=='undefined'){
+const q=id=>document.getElementById(id),backup=q('backup'),files=q('files'),folder=q('folder'),list=q('list'),total=q('total'),build=q('build'),clear=q('clear'),msg=q('msg'),save=q('save'),backupName=q('backupName');
+let selected=[];
+function relativePath(file){return file.webkitRelativePath||file.name;}
+function sameFile(a,b){return relativePath(a)===relativePath(b)&&a.size===b.size&&a.lastModified===b.lastModified;}
+function addFiles(list){for(const file of list)if(!selected.some(existing=>sameFile(existing,file)))selected.push(file);}
+function refresh(){list.replaceChildren();for(const file of selected){const item=document.createElement('li');item.textContent=relativePath(file)+' · '+formatSize(file.size);list.append(item);}const bytes=selected.reduce((sum,file)=>sum+file.size,0)+(backup.files[0]?.size||0);total.textContent=selected.length?selected.length+' fichier(s) sélectionné(s) · '+formatSize(bytes):'';build.disabled=!selected.length&&!backup.files.length;}
+files.addEventListener('change',()=>{addFiles(files.files);files.value='';refresh();});
+folder.addEventListener('change',()=>{addFiles(folder.files);folder.value='';refresh();});
+backup.addEventListener('change',()=>{backupName.textContent=backup.files[0]?backup.files[0].name+' · '+formatSize(backup.files[0].size):'';refresh();});
+clear.addEventListener('click',()=>{selected=[];files.value='';folder.value='';refresh();});
+build.addEventListener('click',async()=>{const backupFile=backup.files[0];if(!backupFile&&!selected.length)return;build.disabled=true;save.hidden=true;msg.textContent='Préparation du kit…';try{const used=new Set(),items=[];const readme=`PUPITRE — KIT DE SAUVEGARDE\n\n1. Conservez ce ZIP avec votre APK actuelle.\n2. Installez la nouvelle APK signée avec la même clé, sans désinstaller Pupitre.\n3. Si vos banques et sons sont déjà présents après la mise à jour, ne les réimportez pas.\n4. Sinon, dans Pupitre, ouvrez Mes versions → Restaurer une sauvegarde et choisissez sauvegarde-pupitre.json s’il est présent.\n5. Réimportez ensuite les banques sources depuis le dossier fichiers, via les Réglages de Pupitre.\n6. Pour un SFZ, conservez le dossier complet avec tous ses échantillons.\n\nCe kit est local : aucun fichier n’a été envoyé sur Internet.\n`;items.push({blob:new Blob([readme],{type:'text/plain'}),path:'LISEZ-MOI.txt'});if(backupFile)items.push({blob:backupFile,path:'sauvegarde-pupitre.json'});for(const file of selected)items.push({blob:file,path:'fichiers/'+relativePath(file)});const named=items.map(item=>({blob:item.blob,path:uniquePath(item.path,used)}));const manifest={format:'pupitre-kit-sauvegarde',version:1,created:new Date().toISOString(),files:named.map(item=>({path:item.path,size:item.blob.size}))};named.push({blob:new Blob([JSON.stringify(manifest,null,2)],{type:'application/json'}),path:'manifest.json'});const blob=await buildZip(named,(index,count,path)=>{msg.textContent=`Lecture et contrôle ${index+1}/${count} · ${path}`;});if(save.href)URL.revokeObjectURL(save.href);save.href=URL.createObjectURL(blob);const now=new Date(),pad=n=>String(n).padStart(2,'0');save.download=`Pupitre-kit-sauvegarde-${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}.zip`;save.hidden=false;msg.textContent=`Kit prêt · ${formatSize(blob.size)}. Téléchargez-le et conservez-le avec votre APK actuelle.`;}catch(error){msg.textContent=error.message||'La création du kit a échoué.';}finally{refresh();}});
+refresh();
+}
+</script>
+</html>
