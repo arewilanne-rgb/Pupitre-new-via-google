@@ -230,13 +230,13 @@ export function findMasking(song, roles, meas, gainsDb = {}) {
   for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
     const A = meas.tracks[ids[i]], B = meas.tracks[ids[j]], ga = gainsDb[ids[i]] || 0, gb = gainsDb[ids[j]] || 0;
     const both = []; for (let w = 0; w < meas.W; w++) if (A.active[w] && B.active[w]) both.push(w);
-    if (both.length < 2) continue;
+    if (!both.length || both.length < Math.min(2, meas.W)) continue;
     const hits = new Array(BANDS.length).fill(0);
     for (const w of both) {
       const a = A.win[w].bands.map(x => 10 * Math.log10(x + 1e-14) + ga), b = B.win[w].bands.map(x => 10 * Math.log10(x + 1e-14) + gb), ma = Math.max(...a), mb = Math.max(...b);
-      for (let k = 0; k < BANDS.length; k++) if (a[k] > ma - 6 && b[k] > mb - 6 && Math.abs(a[k] - b[k]) < 4 && a[k] > -70) hits[k]++;
+      for (let k = 0; k < BANDS.length; k++) if (a[k] > ma - 6 && b[k] > mb - 6 && Math.abs(a[k] - b[k]) <= 4 && a[k] > -70) hits[k]++;
     }
-    const bands = hits.map((h, k) => ({ k, share: h / both.length })).filter(x => x.share >= 0.4).sort((x, y) => y.share - x.share).slice(0, 2);
+    const bands = hits.map((h, k) => ({ k, share: h / both.length })).filter(x => x.share >= 0.4).sort((x, y) => y.share - x.share || KW[y.k] - KW[x.k]).slice(0, 2);
     if (!bands.length) continue;
     const ra = roles[ids[i]], rb = roles[ids[j]], keepA = (PRIORITY[ra] ?? 0) >= (PRIORITY[rb] ?? 0);
     const victim = keepA ? ids[j] : ids[i], keeper = keepA ? ids[i] : ids[j];

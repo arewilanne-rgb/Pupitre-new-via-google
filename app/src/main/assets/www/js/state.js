@@ -210,15 +210,21 @@ const future = [];
 const pastAt = [], futureAt = [];
 let lastPush = 0;
 function clearHistory() { past.length = 0; future.length = 0; pastAt.length = 0; futureAt.length = 0; lastPush = 0; }
-// Mémoire bornée : 80 étapes au plus, et pas plus d'environ 30 Mo de copies (un gros projet de 1,6 Mo garde
+// Mémoire bornée : 120 étapes au plus, et pas plus d'environ 30 Mo de copies (un gros projet de 1,6 Mo garde
 // encore une quinzaine d'étapes) ; sinon un long travail sur un gros morceau remplissait la mémoire du téléphone
 // et tout ralentissait (ramasse-miettes de plus en plus fréquent).
+const HISTORY_MAX = 120;
 const HISTORY_CHARS = 30e6;
 function remember(before) {
   const now = Date.now();
+  if (past.length && past[past.length - 1] === before) {
+    lastPush = now;
+    future.length = 0; futureAt.length = 0;
+    return;
+  }
   if (now - lastPush > 450 || !past.length) {
     past.push(before); pastAt.push(now);
-    if (past.length > 80) { past.shift(); pastAt.shift(); }
+    if (past.length > HISTORY_MAX) { past.shift(); pastAt.shift(); }
     let total = 0; for (const x of past) total += x.length;
     while (past.length > 10 && total > HISTORY_CHARS) { total -= past.shift().length; pastAt.shift(); }
   }
@@ -259,7 +265,7 @@ export function redo() {
 
 // Historique visible : étapes du plus récent au plus ancien. Chaque étape = { before, after, at } (textes JSON) ;
 // `undone` : étapes annulées (rétablissables), de la prochaine à rétablir à la plus lointaine.
-export function historySteps(max = 30) {
+export function historySteps(max = 50) {
   const done = [], undone = [], cur = projectJson();
   for (let i = past.length - 1, after = cur; i >= 0 && done.length < max; i--) { done.push({ before: past[i], after, at: pastAt[i] }); after = past[i]; }
   for (let i = future.length - 1, before = cur; i >= 0 && undone.length < max; i--) { undone.push({ before, after: future[i], at: futureAt[i] }); before = future[i]; }

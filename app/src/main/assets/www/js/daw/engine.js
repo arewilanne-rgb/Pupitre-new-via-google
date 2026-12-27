@@ -212,11 +212,34 @@ export function stopSong() { playRequest++;refreshGeneration++;busGeneration++;p
 
 // ---------- Enregistrement MIDI ----------
 // Les notes jouées au clavier pendant la lecture sont rangées dans un clip de la piste choisie.
-export function mergeRecorded(track, notes, grid, preferId = null) {
+export function quantizeNotesNonDestructive(notes, { grid = 0.25, strength = 1, swing = 0 } = {}) {
+  if (!Array.isArray(notes) || !(grid > 0)) return notes;
+  const s = Math.max(0, Math.min(1, Number(strength) || 0));
+  const sw = Math.max(-0.5, Math.min(0.5, Number(swing) || 0));
+  for (const n of notes) {
+    if (!n || typeof n.t !== 'number') continue;
+    if (n.rawT === undefined) n.rawT = n.t;
+    const idx = Math.round(n.rawT / grid);
+    const target = idx * grid + ((idx & 1) ? sw * grid : 0);
+    n.t = r6(n.rawT + (target - n.rawT) * s);
+  }
+  return notes;
+}
+
+export function mergeRecorded(track, notes, grid, preferId = null, opts = {}) {
   if (!notes.length) return null;
-  const qn = notes.map(n => ({ ...n, t: r6(Math.round(n.t / grid) * grid), d: r6(Math.max(grid, Math.round(n.d / grid) * grid)) }));
-  const first = Math.min(...qn.map(n => n.t));
-  const last = Math.max(...qn.map(n => n.t + n.d));
+  const fine = 1 / 48;
+  const step = grid > 0 ? grid : fine;
+  let qn = notes.map(n => ({ ...n, t: r6(Math.round(n.t / step) * step), d: r6(Math.max(step, Math.round(n.d / step) * step)) }));
+  const punch = opts?.punch && Number.isFinite(opts.punch.start) && Number.isFinite(opts.punch.end) && opts.punch.end > opts.punch.start
+    ? opts.punch
+    : null;
+  if (punch) {
+    qn = qn.filter(n => n.t >= punch.start && n.t < punch.end);
+    if (!qn.length && !punch.replace) return null;
+  }
+  const first = qn.length ? Math.min(...qn.map(n => n.t)) : punch.start;
+  const last = qn.length ? Math.max(...qn.map(n => n.t + n.d)) : punch.end;
   const start = Math.floor(first / BEATS_PER_BAR) * BEATS_PER_BAR;
   const end = Math.ceil(last / BEATS_PER_BAR) * BEATS_PER_BAR;
   // Fusion transitive : une longue prise peut traverser plusieurs clips préexistants.
@@ -232,11 +255,17 @@ export function mergeRecorded(track, notes, grid, preferId = null) {
     const ns = Math.min(clip.start, start), ne = Math.max(clip.start + clip.len, end);
     clip.notes.forEach(n => { n.t = r6(n.t + clip.start - ns); });
     clip.start = ns; clip.len = ne - ns;
+    if (punch?.replace) {
+      clip.notes = clip.notes.filter(n => {
+        const st = clip.start + n.t;
+        return st < punch.start || st >= punch.end;
+      });
+    }
     qn.forEach(n => clip.notes.push({ t: r6(n.t - clip.start), d: n.d, m: n.m, v: n.v, ...(n.art?{art:n.art}:{}) }));
     clip.notes.sort((a, b) => a.t - b.t || a.m - b.m);
     return clip;
   }
-  let clip = overlaps[0];
+  let clip = (preferId && overlaps.find(c => c.id === preferId)) || overlaps[0];
   if (!clip) {
     clip = newClip(start, end - start, [], 'Prise');
     track.clips.push(clip);
@@ -247,6 +276,12 @@ export function mergeRecorded(track, notes, grid, preferId = null) {
     overlaps.slice(1).forEach(c=>c.notes.forEach(n=>clip.notes.push({...n,t:n.t+c.start-ns})));
     track.clips=track.clips.filter(c=>c===clip||!overlaps.includes(c));
     clip.start = ns; clip.len = ne - ns;
+    if (punch?.replace) {
+      clip.notes = clip.notes.filter(n => {
+        const st = clip.start + n.t;
+        return st < punch.start || st >= punch.end;
+      });
+    }
   }
   qn.forEach(n => clip.notes.push({ t: r6(n.t - clip.start), d: n.d, m: n.m, v: n.v, ...(n.art?{art:n.art}:{}) }));
   clip.notes.sort((a, b) => a.t - b.t || a.m - b.m);

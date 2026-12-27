@@ -598,10 +598,10 @@ void DiskStream::loadPageSync(int pageIdx) {
 }
 
 void DiskStream::servicePrefetch() {
-    if (servicing_.exchange(true, std::memory_order_acquire)) return;
+    if (servicing_.exchange(true, std::memory_order_seq_cst)) return;
     struct ServicingGuard {
         std::atomic<bool>& flag;
-        ~ServicingGuard() { flag.store(false, std::memory_order_release); }
+        ~ServicingGuard() { flag.store(false, std::memory_order_seq_cst); }
     };
     {
         ServicingGuard guard{servicing_};
@@ -611,7 +611,7 @@ void DiskStream::servicePrefetch() {
         }
     }
     for (const auto& slot : requests_) {
-        if (slot.load(std::memory_order_acquire) != 0) {
+        if (slot.load(std::memory_order_seq_cst) != 0) {
             notifyDiskPrefetch();
             break;
         }

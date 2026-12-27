@@ -24,6 +24,10 @@ const BRIDGE_BYTES = 16 * 1024 * 1024;
 const PREPARE_PART = 1 << 14; // preparation: bounded 64 KiB payload, then yield to the UI
 
 const domError = (name, msg) => { try { return new DOMException(msg, name); } catch (_) { const e = new Error(msg); e.name = name; return e; } };
+const isAudioBuffer = b => !!b && (
+  (typeof AudioBuffer !== 'undefined' && b instanceof AudioBuffer) ||
+  (typeof AudioBuffer === 'undefined' && typeof b.getChannelData === 'function' && Number.isInteger(b.numberOfChannels) && Number.isInteger(b.length) && b.sampleRate > 0)
+);
 
 // Rend la main à l'interface sans le plancher de 4 ms des minuteries imbriquées
 let yieldPort=null;const yieldQueue=[];
@@ -389,7 +393,7 @@ class NBufferSource extends NativeScheduled {
   }
   get buffer() { return this._buf; }
   set buffer(b) {
-    if (b !== null && !this._ctx.isBufferReady(b) && !(b instanceof AudioBuffer)) throw new TypeError('AudioBuffer attendu');
+    if (b !== null && !this._ctx.isBufferReady(b) && !isAudioBuffer(b)) throw new TypeError('AudioBuffer attendu');
     if (this._buf && b !== null) throw domError('InvalidStateError', 'Tampon déjà fixé');
     this._buf = b;
     const id = b ? this._ctx._upload(b) : 0;
@@ -434,7 +438,7 @@ class NVoiceSource extends EventTarget {
   get context() { return this._v._ctx; }
   get buffer() { return this._buf; }
   set buffer(b) {
-    if (b !== null && !this._v._ctx.isBufferReady(b) && !(b instanceof AudioBuffer)) throw new TypeError('AudioBuffer attendu');
+    if (b !== null && !this._v._ctx.isBufferReady(b) && !isAudioBuffer(b)) throw new TypeError('AudioBuffer attendu');
     if (this._buf && b !== null) throw domError('InvalidStateError', 'Tampon déjà fixé');
     this._buf = b;
     const ctx = this._v._ctx, id = b ? ctx._upload(b) : 0;
@@ -630,7 +634,7 @@ class NConvolver extends NativeAudioNode {
   set normalize(v) { this._norm = !!v; this._attr(7, this._norm ? 1 : 0); }
   get buffer() { return this._buf; }
   set buffer(b) {
-    if (b !== null && !(b instanceof AudioBuffer)) throw new TypeError('AudioBuffer attendu');
+    if (b !== null && !isAudioBuffer(b)) throw new TypeError('AudioBuffer attendu');
     if (b && ![1, 2, 4].includes(b.numberOfChannels)) throw domError('NotSupportedError', 'Réponse à 1, 2 ou 4 canaux');
     if (b && b.sampleRate !== this._ctx.sampleRate) throw domError('NotSupportedError', 'Fréquence de la réponse différente du contexte');
     this._buf = b;
@@ -863,7 +867,7 @@ export class NativeAudioContext extends EventTarget {
   // reste fluide, et le transfert finit plusieurs fois plus vite. urgent : note en attente (10 à 18 ms tolérés).
   prepareBuffer(b,{urgent=false}={}) {
     if(urgent){const j=this._preparingBuffers.get(b);if(j)j.urgent=true;}
-    if(!(b instanceof AudioBuffer))return Promise.reject(new TypeError('AudioBuffer attendu'));
+    if(!isAudioBuffer(b))return Promise.reject(new TypeError('AudioBuffer attendu'));
     if(this._state==='closed'||this._failed)return Promise.reject(domError('AbortError','Préparation audio interrompue'));
     const ready=this._buffers.get(b);if(ready)return Promise.resolve(ready);
     let job=this._preparingBuffers.get(b);
@@ -1075,7 +1079,18 @@ export class NativeAudioContext extends EventTarget {
     if (real.length !== imag.length || real.length < 2) throw domError('IndexSizeError', 'Tableaux de tailles invalides');
     return new NativePeriodicWave(real, imag, c.disableNormalization);
   }
-  createBuffer(ch, len, sr) { return new AudioBuffer({ numberOfChannels: ch, length: len, sampleRate: sr }); }
+  createBuffer(ch, len, sr) {
+    if (typeof AudioBuffer !== 'undefined') return new AudioBuffer({ numberOfChannels: ch, length: len, sampleRate: sr });
+    const data = Array.from({ length: ch }, () => new Float32Array(len));
+    return {
+      numberOfChannels: ch,
+      length: len,
+      sampleRate: sr,
+      duration: sr > 0 ? len / sr : 0,
+      getChannelData: c => data[c],
+      copyToChannel: (src, c, off = 0) => data[c].set(src, off),
+    };
+  }
   decodeAudioData(data, ok, err) {
     if (!this._decoder) this._decoder = new OfflineAudioContext(1, 1, this._sr);
     const p = this._decoder.decodeAudioData(data);

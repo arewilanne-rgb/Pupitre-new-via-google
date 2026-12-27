@@ -2,6 +2,7 @@
 // réverbération algorithmique, écho), en série comme dans Decent, entre les notes de l'instrument et le bus de sa piste.
 // Les boutons d'effet du preset deviennent des curseurs de piste (valeurs 0…1 sur leur course, voir controlValue).
 import { evalTable } from './ctl-table.js';
+import { createAuthoredFilter } from './mapped-extra-filters.js';
 const roomCache = new WeakMap();
 const clamp = (x, a, b) => Math.max(a, Math.min(b, Number.isFinite(+x) ? +x : a));
 // réverbération algorithmique (Decent / JUCE : taille de salle, amortissement) rendue par une réponse synthétique
@@ -17,9 +18,29 @@ function roomIR(ctx, room, damp) {
   // en ajoutait une (jusqu'à 5 s stéréo, ~2 Mio), gardée tant que le moteur audio vivait
   per.set(key, out); while (per.size > 6) per.delete(per.keys().next().value); return out;
 }
+function applyFxTarget(fx, t, c, x) {
+  const e = fx[t?.i]; if (!e) return;
+  if (t.k === 'irChoice') {
+    const q = e.irOptions?.[Math.round(x * ((e.irOptions?.length || 1) - 1))];
+    if (q) { if (q.irId) e.irId = q.irId; if (q.ir) e.ir = q.ir; }
+    return;
+  }
+  const lo = t.lo ?? c.lo, hi = t.hi ?? c.hi, tab = t.t ?? c.t;
+  const u = t.rev ? (1 - x) : x;
+  let val;
+  if (tab) val = evalTable(tab, u);
+  else if (t.exp && lo > 0 && hi > 0) val = lo * Math.pow(hi / lo, u);
+  else val = lo + (hi - lo) * u;
+  e[t.k] = val;
+}
 export function effectParams(chain, controls = [], values = {}) {
   const fx = chain.map(e => ({ ...e }));
-  for (const c of controls) if (c.fx && fx[c.fx.i]) { const x = clamp(values?.[c.id] ?? c.d, 0, 1); if(c.fx.k==='irChoice'){const e=fx[c.fx.i],q=e.irOptions?.[Math.round(x*((e.irOptions?.length||1)-1))];if(q){if(q.irId)e.irId=q.irId;if(q.ir)e.ir=q.ir;}}else fx[c.fx.i][c.fx.k] = c.t ? evalTable(c.t, x) : c.lo + (c.hi - c.lo) * x; }
+  for (const c of controls) {
+    if (!c.fx) continue;
+    const x = clamp(values?.[c.id] ?? c.d, 0, 1);
+    if (Array.isArray(c.fx)) for (const t of c.fx) applyFxTarget(fx, t, c, x);
+    else applyFxTarget(fx, c.fx, c, x);
+  }
   return fx;
 }
 export function micBusParams(buses = [], controls = [], values = {}) {
@@ -73,7 +94,25 @@ export function createDecentFx(ctx, destination, chain, irs, controls = [], valu
     const out = make('createGain'), dry = make('createGain'), wet = make('createGain'); node.connect(dry); dry.connect(out); if (isSend) dry.gain.value = 0;
     if (e.type === 'conv' && irs[i]) { const cv = make('createConvolver'); cv.normalize = true; cv.buffer = irs[i]; cv.connect(wet); wet.connect(out); tail += irs[i].duration; stages.push({ e, i, dry, wet, cv, src: node, live: false, tail: irs[i].duration }); }
     else if (e.type === 'reverb') { const cv = make('createConvolver'); cv.normalize = false; cv.buffer = roomIR(ctx, clamp(e.room, 0, 1), clamp(e.damp, 0, 1)); cv.connect(wet); wet.connect(out); tail += cv.buffer.duration; stages.push({ e, i, dry, wet, cv, src: node, live: false, tail: cv.buffer.duration }); }
-    else if (e.type === 'lp') { const f = make('createBiquadFilter'); f.type = 'lowpass'; node.connect(f); f.connect(wet); wet.connect(out); dry.gain.value = 0; stages.push({ e, i, dry, wet, f }); }
+    else if (e.type === 'lp' || e.type === 'hp' || e.type === 'ls' || e.type === 'hs' || e.type === 'peak') {
+      const fType = e.type === 'lp' ? 'lowpass' : e.type === 'hp' ? 'highpass' : e.type === 'ls' ? 'lowshelf' : e.type === 'hs' ? 'highshelf' : 'peaking';
+      const defaultHz = e.type === 'hp' ? 20 : e.type === 'ls' ? 200 : e.type === 'hs' ? 4000 : e.type === 'peak' ? 1000 : 16000;
+      const hz0 = clamp(e.hz ?? defaultHz, 10, ctx.sampleRate * .45);
+      if (e.poles) {
+        const flt = createAuthoredFilter(ctx, { type: fType, poles: e.poles, hz: hz0, res: e.res, q: e.q, gainDb: e.gain || 0, staticOnly: false }, nodes);
+        node.connect(flt.input); flt.output.connect(wet); wet.connect(out); dry.gain.value = 0; stages.push({ e, i, dry, wet, flt, defaultHz });
+      } else {
+        const f = make('createBiquadFilter'); f.type = fType; f.frequency.value = hz0;
+        node.connect(f); f.connect(wet); wet.connect(out); dry.gain.value = 0; stages.push({ e, i, dry, wet, f, defaultHz });
+      }
+    }
+    else if (e.type === 'chorus') {
+      const d = make('createDelay'), lfo = make('createOscillator'), depth = make('createGain');
+      d.delayTime.value = .007; lfo.frequency.value = Math.max(.01, e.rate || .2); depth.gain.value = .005 * clamp(e.depth ?? .2, 0, 1);
+      lfo.connect(depth); depth.connect(d.delayTime); node.connect(d); d.connect(wet); wet.connect(out);
+      try { lfo.start(0); } catch (_) {}
+      stages.push({ e, i, dry, wet, chorus: true, lfo, d, depth });
+    }
     else if (e.type === 'delay') {
       // 3.29.39 : vrai délai stéréo de Decent : stereoOffset retire sa moitié au temps de gauche et ajoute l'autre
       // moitié à droite (documentation Decent). Avant : un écho mono déplacé par un panoramique.
@@ -118,7 +157,21 @@ export function createDecentFx(ctx, destination, chain, irs, controls = [], valu
     for (const s of stages) { const e = p[s.i], set = (param, x) => { try { param.setTargetAtTime(x, at, .02); } catch (_) { param.value = x; } };
       if (s.e.type === 'conv') { requestImpulse(s,e.irId);const m = wetOf(s, e); set(s.dry.gain, dryOf(s, e)); set(s.wet.gain, m); s.want = m > 1e-4; link(s, s.want); }
       else if (s.e.type === 'reverb') { const w = wetOf(s, e); set(s.dry.gain, 1); set(s.wet.gain, w); s.want = w > 1e-4; link(s, s.want); if (s.cv && s.want && (Math.abs(e.room - s.room) > .02 || Math.abs(e.damp - s.damp) > .02)) { s.room = e.room; s.damp = e.damp; try { s.cv.buffer = roomIR(ctx, clamp(e.room, 0, 1), clamp(e.damp, 0, 1)); } catch (_) {} } }
-      else if (s.e.type === 'lp') { set(s.dry.gain, 0); set(s.wet.gain, 1); set(s.f.frequency, clamp(e.hz, 20, ctx.sampleRate * .45)); set(s.f.Q, 20 * Math.log10(clamp(e.res, .1, 10))); }
+      else if (s.flt) {
+        const hz = clamp(e.hz ?? s.defaultHz, 10, ctx.sampleRate * .45);
+        set(s.dry.gain, 0); set(s.wet.gain, 1);
+        s.flt.setFrequency(hz, at, true);
+        if (s.flt.spec.usesDbQ) s.flt.setQ(20 * Math.log10(clamp(e.res ?? .7, .01, 24)), at, true);
+        else s.flt.setQ(clamp(e.q ?? e.res ?? .7, .0001, 24), at, true);
+        if (s.flt.spec.usesGain) s.flt.setGain(clamp(e.gain ?? 0, -48, 48), at, true);
+      }
+      else if (s.f) {
+        const hz = clamp(e.hz ?? s.defaultHz, 10, ctx.sampleRate * .45), isEq = s.e.type === 'ls' || s.e.type === 'hs' || s.e.type === 'peak';
+        set(s.dry.gain, 0); set(s.wet.gain, 1); set(s.f.frequency, hz);
+        set(s.f.Q, isEq ? clamp(e.q ?? e.res ?? .7, .0001, 24) : 20 * Math.log10(clamp(e.res ?? .7, .01, 24)));
+        if (isEq && s.f.gain) set(s.f.gain, clamp(e.gain ?? 0, -48, 48));
+      }
+      else if (s.chorus) { const m = clamp(e.mix ?? .5, 0, 1); set(s.dry.gain, 1 - m); set(s.wet.gain, m); if (s.lfo?.frequency) set(s.lfo.frequency, Math.max(.01, e.rate || .2)); if (s.depth?.gain) set(s.depth.gain, .005 * clamp(e.depth ?? .2, 0, 1)); }
       else if (s.e.type === 'delay') { set(s.dry.gain, s.send ? 0 : 1); set(s.wet.gain, clamp(e.wet, 0, 1)); set(s.fb.gain, clamp(e.fb, 0, .92)); set(s.d.delayTime, clamp(timeOf(e), .001, 4)); }
       else set(s.dry.gain, 1);
     }
@@ -130,7 +183,27 @@ export function createDecentFx(ctx, destination, chain, irs, controls = [], valu
   // valeurs posées immédiatement (pas de rampe au démarrage)
   for (const s of stages) { s.dry.gain.cancelScheduledValues(0); s.wet.gain.cancelScheduledValues(0); }
   const p0 = effectParams(chain, controls, values);
-  for (const s of stages) { const e = p0[s.i]; if (s.e.type === 'conv') { s.dry.gain.value = dryOf(s, e); s.wet.gain.value = wetOf(s, e); } else if (s.e.type === 'lp') { s.dry.gain.value = 0; s.wet.gain.value = 1; s.f.frequency.value = clamp(e.hz, 20, ctx.sampleRate * .45); s.f.Q.value = 20 * Math.log10(clamp(e.res, .1, 10)); } else if (s.e.type === 'reverb' || s.e.type === 'delay') { s.dry.gain.value = s.send ? 0 : 1; s.wet.gain.value = s.e.type === 'reverb' ? wetOf(s, e) : clamp(e.wet, 0, 1); if (s.fb) { s.fb.gain.value = clamp(e.fb, 0, .92); s.d.delayTime.value = clamp(timeOf(e), .001, 4); } } else s.dry.gain.value = 1; }
+  for (const s of stages) {
+    const e = p0[s.i];
+    if (s.e.type === 'conv') { s.dry.gain.value = dryOf(s, e); s.wet.gain.value = wetOf(s, e); }
+    else if (s.flt) {
+      const hz = clamp(e.hz ?? s.defaultHz, 10, ctx.sampleRate * .45);
+      s.dry.gain.value = 0; s.wet.gain.value = 1;
+      s.flt.setFrequency(hz, null, false);
+      if (s.flt.spec.usesDbQ) s.flt.setQ(20 * Math.log10(clamp(e.res ?? .7, .01, 24)), null, false);
+      else s.flt.setQ(clamp(e.q ?? e.res ?? .7, .0001, 24), null, false);
+      if (s.flt.spec.usesGain) s.flt.setGain(clamp(e.gain ?? 0, -48, 48), null, false);
+    }
+    else if (s.f) {
+      const hz = clamp(e.hz ?? s.defaultHz, 10, ctx.sampleRate * .45), isEq = s.e.type === 'ls' || s.e.type === 'hs' || s.e.type === 'peak';
+      s.dry.gain.value = 0; s.wet.gain.value = 1; s.f.frequency.value = hz;
+      s.f.Q.value = isEq ? clamp(e.q ?? e.res ?? .7, .0001, 24) : 20 * Math.log10(clamp(e.res ?? .7, .01, 24));
+      if (isEq && s.f.gain) s.f.gain.value = clamp(e.gain ?? 0, -48, 48);
+    }
+    else if (s.chorus) { const m = clamp(e.mix ?? .5, 0, 1); s.dry.gain.value = 1 - m; s.wet.gain.value = m; }
+    else if (s.e.type === 'reverb' || s.e.type === 'delay') { s.dry.gain.value = s.send ? 0 : 1; s.wet.gain.value = s.e.type === 'reverb' ? wetOf(s, e) : clamp(e.wet, 0, 1); if (s.fb) { s.fb.gain.value = clamp(e.fb, 0, .92); s.d.delayTime.value = clamp(timeOf(e), .001, 4); } }
+    else s.dry.gain.value = 1;
+  }
   // 3.26.31 : échos calés sur le tempo : le temps suit le tempo du morceau (appelé quand le tempo change)
   const retime = () => { for (const s of stages) if (s.e.type === 'delay' && s.e.beats !== undefined && s.d) { try { s.d.delayTime.setTargetAtTime(clamp(timeOf(s.e), .001, 4), ctx.currentTime, .05); } catch (_) {} } };
   // envoi équivalent vers la salle partagée : énergie des réverbérations de la banque à leur dosage courant

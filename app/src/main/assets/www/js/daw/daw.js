@@ -38,7 +38,7 @@ import { tempoCurveSection } from './tempo-curve-ui.js';
 import { bankArtsBlock } from './bank-arts-ui.js';
 import { state, update, updateQuiet, onChange, undo, redo, canUndo, canRedo, saveToCarnet, updateSettings, recoveryStatus, recoveryCopies, restoreRecovery, save as saveState } from '../state.js';
 import { encodeWavBlob } from '../wav.js';
-import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing } from '../audio.js';
+import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing, outputInfo } from '../audio.js';
 import { getKey, keyShort, chordsOf, chordById, suggestChords, noteName, scaleNotes, isChordTone, mapProgression, scaleChords, chordFitsScale, FN_LABEL } from '../theory.js';
 import { inst, variantsOf, variantOf, gmOf, hitLabel, ART_INFO } from '../instruments.js';
 import { buildMidi, toBase64, parseMidi } from '../midi.js';
@@ -277,6 +277,55 @@ export function renderDaw(root, { go }) {
     onpointerup: () => clearTimeout(undoHeld), onpointerleave: () => clearTimeout(undoHeld), oncontextmenu: e => { e.preventDefault(); clearTimeout(undoHeld); undoLong = true; openHistory(); } }, svg(ICONS.undo));
   const redoBtn = h('button', { class: 'tb-btn', 'aria-label': 'Rétablir', onclick: () => { if (redo()) haptic('tap'); } }, svg(ICONS.redo));
 
+  // Indicateur léger du moteur audio actif (Natif · DFD / Natif · RAM / WebAudio)
+  let engineCtx = null;
+  let badgeSig = '';
+  const engineBadge = h('span', { id: 'daw-engine-badge', class: 'daw-engine-badge webaudio', role: 'status', 'aria-live': 'polite' });
+  function updateEngineBadge() {
+    if (destroyed) return;
+    let info = null;
+    try { info = outputInfo(); } catch (_) { info = null; }
+    const ctx = engineCtx && engineCtx.state !== 'closed' ? engineCtx : null;
+    const ng = info?.nativeGraph || {};
+    const ns = info?.nativeStats || null;
+    const rate = info?.rate || ctx?.sampleRate || 0;
+    const bridgeEng = typeof window !== 'undefined' ? window.PupitreEngine : null;
+    const bridgeHasDfd = !!(bridgeEng
+      && typeof bridgeEng.diskSampleBegin === 'function'
+      && typeof bridgeEng.diskSampleAppend === 'function'
+      && typeof bridgeEng.diskSampleCommit === 'function'
+      && typeof bridgeEng.diskSampleAbort === 'function'
+      && typeof bridgeEng.engineLoadCachedSample === 'function');
+    const isNative = rate > 0 ? !!(ng.active || ctx?.__native) : !!(ng.available && ng.requested && !ng.failed);
+    const hasDfd = isNative && (rate > 0
+      ? !!(ctx?.supports?.('dfd55') || ctx?.supports?.('dfd') || (ng.active && bridgeHasDfd))
+      : bridgeHasDfd);
+    const missing = Array.isArray(ns?.missingBridge)
+      ? ns.missingBridge
+      : (typeof ctx?.healthStats === 'function' ? (ctx.healthStats()?.missingBridge || []) : []);
+    const caps = ctx?._caps ? [...ctx._caps] : [];
+    const buf = ns?.buffer || ctx?._info?.buffer || (info?.requestedBufferMs ? `${info.requestedBufferMs} ms` : 0);
+    const baseMs = info?.baseLatencyMs || 0;
+    const text = isNative ? (hasDfd ? 'Natif · DFD' : 'Natif · RAM') : 'WebAudio';
+    const modeCls = (missing.length || ng.failed) ? 'warn' : (isNative ? (hasDfd ? 'native-dfd' : 'native-ram') : 'webaudio');
+    const cls = `daw-engine-badge ${modeCls}`;
+    const tips = [rate > 0 ? `Moteur : ${text}` : `Moteur : ${text} (en attente)`];
+    if (info?.route) tips.push(`Sortie : ${info.route}`);
+    if (rate > 0) tips.push(`${rate} Hz`);
+    if (typeof buf === 'number' && buf > 0) tips.push(`Tampon : ${buf} éch.${baseMs > 0 ? ` (${baseMs} ms)` : ''}`);
+    else if (buf) tips.push(`Tampon : ${buf}`);
+    if (caps.length) tips.push(`Capacités : ${caps.join(', ')}`);
+    if (missing.length) tips.push(`Pont incomplet : ${missing.join(', ')}`);
+    if (ng.failed && ng.error) tips.push(`Repli WebAudio : ${ng.error}`);
+    const title = tips.join(' · ');
+    const sig = `${text}|${cls}|${title}`;
+    if (sig === badgeSig) return;
+    badgeSig = sig;
+    if (engineBadge.textContent !== text) engineBadge.textContent = text;
+    if (engineBadge.className !== cls) engineBadge.className = cls;
+    if (engineBadge.title !== title) engineBadge.title = title;
+  }
+
   playBtn.addEventListener('click', () => togglePlay());
   recBtn.addEventListener('click', () => {
     armed = !armed;
@@ -343,6 +392,7 @@ export function renderDaw(root, { go }) {
     if (countingIn) return;
     countingIn = true;
     const ctx = ensureAudio();
+    engineCtx = ctx; updateEngineBadge();
     try { await preload(songEvents(song()).filter(e => !e.click && !e.auto && e.beat >= cursor && e.beat < cursor + 16), 0); } catch (_) { /* on joue quand même */ }
     if (!armed) { countingIn = false; return; }
     const bpmHere = tempoAt(tempoPoints(song(), state.project.bpm), cursor);
@@ -384,7 +434,8 @@ export function renderDaw(root, { go }) {
 
   async function togglePlay() {
     if(preparing){toast('Préparation en cours. Attends sa fin ou annule-la.');return;}
-    ensureAudio();
+    engineCtx = ensureAudio();
+    updateEngineBadge();
     if (transport.playing || starting) {
       const p = songPosition();
       starting = false; stopSong();
@@ -451,12 +502,14 @@ export function renderDaw(root, { go }) {
         h('button', { class: 'tb-btn small', 'aria-label': 'Accélérer', onclick: () => bpm(2) }, svg(ICONS.plus))),
       h('button', { class: 'tb-chip', onclick: () => openKeySheet() }, keyShort(getKey(state.project.keyId))),
       h('span', { class: 'tb-flex' }),
+      engineBadge,
       h('button', { class: 'tb-btn labeled' + (panel === 'keys' ? ' on' : ''), onclick: () => openPanel(panel === 'keys' ? null : 'keys') }, svg(ICONS.piano), h('span', {}, 'Clavier')),
       h('button', { class: 'tb-btn labeled' + (panel === 'mixer' ? ' on' : ''), onclick: () => openPanel(panel === 'mixer' ? null : 'mixer') }, svg(ICONS.mixer), h('span', {}, 'Mixage')),
       h('button', { class: 'tb-btn labeled', onclick: () => openFxConsole() }, svg(ICONS.fx), h('span', {}, 'Effets')),
       h('button', { class: 'tb-btn', 'aria-label': 'Menu du morceau', onclick: openMenu }, svg(ICONS.more)));
     undoBtn.disabled = !canUndo();
     redoBtn.disabled = !canRedo();
+    updateEngineBadge();
   }
 
   function bpm(d) {
@@ -2818,6 +2871,7 @@ export function renderDaw(root, { go }) {
     if (!transport.playing && !armed && !countingIn) setRecordReach(0);
     keyboardEl?.sync(transport.playing,armed);
     placeCursor();
+    updateEngineBadge();
   };
   document.addEventListener('transport', syncPlay);
   const audioError=e=>toast(e.detail||'Lecture audio impossible');
@@ -2825,8 +2879,15 @@ export function renderDaw(root, { go }) {
   const panic = () => { if (armed) { finishRecording(); armed = false; recBtn.classList.remove('on'); } held.forEach(r => r()); held.clear(); deferred.clear(); sustain.clear(); keyboardEl?.panic(); };
   document.addEventListener('pupitre-pause', panic);
   // Moteur audio recréé (passage au Bluetooth) : on rebranche pistes, effets et modulation
-  const audioReset = () => { panic(); syncBuses(song()); keyboardWarmSignature = ''; warmKeyboardTrack(); };
+  const audioReset = () => { panic(); syncBuses(song()); keyboardWarmSignature = ''; warmKeyboardTrack(); engineCtx = null; updateEngineBadge(); };
   document.addEventListener('audio-reset', audioReset);
+  const syncEngine = () => updateEngineBadge();
+  const syncEngineVisible = () => { if (!document.hidden) updateEngineBadge(); };
+  document.addEventListener('native-engine-fallback', syncEngine);
+  document.addEventListener('audio-stable', syncEngine);
+  document.addEventListener('audio-light', syncEngine);
+  document.addEventListener('audio-route', syncEngine);
+  document.addEventListener('visibilitychange', syncEngineVisible);
   document.addEventListener('midi-devices', syncKeyboardOutput);
   // Raccourcis d'un clavier d'ordinateur (tablette avec clavier, Chromebook)
   const shortcuts = e => {
@@ -2906,6 +2967,11 @@ export function renderDaw(root, { go }) {
       document.removeEventListener('midi-devices', syncKeyboardOutput);
       document.removeEventListener('audio-error',audioError);
       document.removeEventListener('pupitre-pause', panic); document.removeEventListener('audio-reset', audioReset); document.removeEventListener('keydown', shortcuts);
+      document.removeEventListener('native-engine-fallback', syncEngine);
+      document.removeEventListener('audio-stable', syncEngine);
+      document.removeEventListener('audio-light', syncEngine);
+      document.removeEventListener('audio-route', syncEngine);
+      document.removeEventListener('visibilitychange', syncEngineVisible);
       if (mixerEl) mixerEl.destroy();
       if (armed) finishRecording();
       offMidi();

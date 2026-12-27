@@ -11,8 +11,10 @@ import {performanceOn,strength} from './performance.js';
 export const SPACES = {
   commune: { nom: 'Salle de concert', kind: 'commune', rt: 3.2 },
   chambre: { nom: 'Petite pièce boisée', rt: 0.7, tone: 0.42, er: 'room', pre: 3, level: 1.33 },
+  chambre_boisee: { nom: 'Chambre boisée', rt: 0.85, tone: 0.46, er: 'room', pre: 5, level: 1.32 },
   studio: { nom: 'Studio serré', rt: 1.4, tone: 0.85, er: 'room', pre: 6, level: 1.3 },
   cour: { nom: 'Cour intérieure', rt: 1.6, tone: 0.6, er: 'room', pre: 30, level: 1.26 },
+  scoring_stage: { nom: 'Scoring Stage', rt: 1.65, tone: 0.68, er: 'hall', pre: 18, level: 1.32 },
   cabine: { nom: 'Vieux cinéma', rt: 1.0, tone: 0.3, er: 'room', pre: 8, width: 0.15, level: 1.15 },
   canyon: { nom: 'Canyon', rt: 1.7, tone: 0.5, er: 'slap', pre: 8, level: 0.85 },
   pavillon: { nom: 'Pavillon de palais', rt: 2.2, tone: 0.74, er: 'hall', pre: 26, level: 1.36 },
@@ -23,6 +25,7 @@ export const SPACES = {
   grotte: { nom: 'Grotte', rt: 3.6, tone: 0.34, er: 'flutter', pre: 24, flutter: 0.047, level: 1.03 },
   caveau: { nom: 'Caveau', rt: 3.8, tone: 0.2, er: 'room', pre: 18, level: 1.1 },
   brume: { nom: 'Brume lointaine', rt: 4.0, tone: 0.26, er: 'none', pre: 72, level: 1.07 },
+  cathedrale_claire: { nom: 'Cathédrale claire', rt: 4.2, tone: 0.56, er: 'hall', pre: 30, level: 1.04 },
   tunnel: { nom: 'Tunnel', rt: 4.6, tone: 0.16, er: 'flutter', pre: 26, flutter: 0.031, level: 0.86 },
   cathedrale: { nom: 'Cathédrale', rt: 6.2, tone: 0.42, er: 'hall', pre: 34, level: 1.01 },
   halo: { nom: 'Halo scintillant', kind: 'shimmer', rt: 6, shimmer: 0.5, pre: 45, level: 0.94 },

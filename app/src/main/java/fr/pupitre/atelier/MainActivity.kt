@@ -2,14 +2,18 @@ package fr.pupitre.atelier
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.midi.MidiDevice
 import android.media.midi.MidiDeviceInfo
@@ -38,6 +42,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -54,7 +59,7 @@ import java.io.File
  * natives : vibrations, enregistrement et partage des fichiers MIDI.
  */
 class MainActivity : ComponentActivity() {
-    private val nativeEngine = NativeEngine()
+    private lateinit var nativeEngine: NativeEngine
 
     private lateinit var webView: WebView
     private lateinit var bankScanner: BankFolderScanner
@@ -63,11 +68,18 @@ class MainActivity : ComponentActivity() {
     private val appOrigin = "appassets.androidplatform.net"
     private val startUrl = "https://$appOrigin/assets/www/index.html"
 
-    // Sélecteur de fichier pour <input type="file"> (import de fichiers MIDI)
+    // Sélecteur de fichier pour <input type="file"> (import de fichiers MIDI / audio)
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private val filePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        val uri = res.data?.data
-        fileCallback?.onReceiveValue(if (res.resultCode == RESULT_OK && uri != null) arrayOf(uri) else null)
+        val uris: Array<Uri>? = if (res.resultCode == RESULT_OK) {
+            val clip = res.data?.clipData
+            if (clip != null && clip.itemCount > 0) {
+                (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.toTypedArray().takeIf { it.isNotEmpty() }
+            } else {
+                res.data?.data?.let { arrayOf(it) }
+            }
+        } else null
+        fileCallback?.onReceiveValue(uris)
         fileCallback = null
     }
 
@@ -75,6 +87,21 @@ class MainActivity : ComponentActivity() {
     private var midiManager: MidiManager? = null
     private var audioManager: AudioManager? = null
     private var audioCallback: AudioDeviceCallback? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var noisyReceiverRegistered = false
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pauseAudioPlayback()
+        }
+    }
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                pauseAudioPlayback()
+            }
+        }
+    }
     private var lastRoute = ""
     private val midiDevices = mutableMapOf<Int, MidiDevice>()
 
@@ -152,6 +179,9 @@ class MainActivity : ComponentActivity() {
                 val pick = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
+                    if (params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
                 }
                 return try {
                     filePicker.launch(Intent.createChooser(pick, "Choisir un fichier"))
@@ -163,6 +193,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        nativeEngine = NativeEngine(cacheDir)
         webView.addJavascriptInterface(Bridge(this), "AndroidBridge")
         // 3.29.38 : moteur audio natif, comme dans la version construite sans Gradle (sans bibliothèque native, il se
         // déclare indisponible et la WebView garde son moteur)
@@ -193,9 +224,66 @@ class MainActivity : ComponentActivity() {
         webView.saveState(outState)
     }
 
+    private fun pauseAudioPlayback() {
+        sendToWeb("window.pupitrePause && window.pupitrePause()")
+        if (::nativeEngine.isInitialized) nativeEngine.engineSuspend(true)
+    }
+
+    private fun requestAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(audioFocusListener, Handler(Looper.getMainLooper()))
+                .build()
+                .also { audioFocusRequest = it }
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(audioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(audioFocusListener)
+        }
+    }
+
+    private fun registerNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        ContextCompat.registerReceiver(
+            this,
+            noisyReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        noisyReceiverRegistered = true
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        try {
+            unregisterReceiver(noisyReceiver)
+        } catch (_: IllegalArgumentException) { }
+        noisyReceiverRegistered = false
+    }
+
     override fun onPause() {
         // Coupe la musique quand l'appli passe en arrière-plan
         webView.evaluateJavascript("window.pupitrePause && window.pupitrePause()", null)
+        if (::nativeEngine.isInitialized) nativeEngine.engineSuspend(true)
+        abandonAudioFocus()
+        unregisterNoisyReceiver()
         webView.onPause()
         super.onPause()
     }
@@ -203,6 +291,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        registerNoisyReceiver()
+        requestAudioFocus()
+        if (::nativeEngine.isInitialized) nativeEngine.engineSuspend(false)
         webView.evaluateJavascript("window.pupitreResume && window.pupitreResume()", null)
     }
 
@@ -312,7 +403,7 @@ class MainActivity : ComponentActivity() {
         midiDevices.clear()
         bankScanner.dispose()
         studioFiles.dispose()
-        nativeEngine.engineStop()
+        if (::nativeEngine.isInitialized) nativeEngine.engineStop()
         webView.removeJavascriptInterface("PupitreEngine")
         webView.removeJavascriptInterface("AndroidBridge")
         webView.destroy()
@@ -427,6 +518,11 @@ class MainActivity : ComponentActivity() {
             try {
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
                 val dir = File(activity.cacheDir, "exports").apply { mkdirs() }
+                val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+                val existing = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }.orEmpty()
+                existing.forEachIndexed { index, old ->
+                    if (index >= 3 || old.lastModified() < cutoff) old.delete()
+                }
                 val file = File(dir, name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
                 file.writeBytes(bytes)
                 val uri: Uri = FileProvider.getUriForFile(activity, activity.packageName + ".files", file)

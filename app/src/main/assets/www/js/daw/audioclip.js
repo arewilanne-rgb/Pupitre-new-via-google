@@ -42,4 +42,32 @@ export function waveformSvg(clip,meta,width,height) {
   return `<svg class="clip-notes clip-wave" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-hidden="true">${rects.join('')}</svg>`;
 }
 
+export function setClipGainDb(clip, db) {
+  if (!clip?.audio) return clip;
+  const clamped = Math.max(-60, Math.min(24, Number(db) || 0));
+  clip.audio.gainDb = clamped;
+  clip.audio.gain = Math.pow(10, clamped / 20);
+  return clip;
+}
 
+export function setClipFades(clip, fadeIn, fadeOut) {
+  if (!clip?.audio) return clip;
+  const dur = Math.max(0, Number(clip.audio.duration) || 0);
+  clip.audio.fadeIn = Math.max(0, Math.min(dur, Number(fadeIn) || 0));
+  clip.audio.fadeOut = Math.max(0, Math.min(dur, Number(fadeOut) || 0));
+  return clip;
+}
+
+export function setClipStretch(clip, { sourceBpm, songBpm } = {}) {
+  if (!clip?.audio) return clip;
+  const src = Number(sourceBpm);
+  if (src > 0) clip.audio.sourceBpm = src;
+  clip.audio.stretch = true;
+  const sb = Number(songBpm);
+  if (clip.audio.sourceBpm > 0 && sb > 0) clip.audio.rate = sb / clip.audio.sourceBpm;
+  return clip;
+}
+
+export function tempoStretchRate(audio, songBpm) {
+  return audio?.sourceBpm > 0 && songBpm > 0 ? songBpm / audio.sourceBpm : 1;
+}
