@@ -2,6 +2,7 @@ import {projectLibraryPanel} from './project-library-ui.js';
 import {bankImportPanel} from './bank-import-panel.js';
 import {APP_VERSION} from './version.js';
 import {bankManagerSection} from './bank-manager-ui.js';
+import {openStorageCleanupSheet} from './storage-cleanup-ui.js';
 import {initBankConfig} from './bank-config-ui.js';
 import {configureSampleCache} from './samples.js';
 import {openPerformance} from './performance-ui.js';
@@ -242,7 +243,8 @@ function openCarnetSheet() {
         h('p', { class: 'fine' }, 'Un seul fichier avec le morceau en cours, toutes tes versions et tes sons importés. Garde-le pour changer de téléphone ou réinstaller l\'appli.'),
         h('div', { class: 'row-gap wrap' },
           h('button', { class: 'btn', onclick: () => exportBackup() }, svg(ICONS.save), 'Tout sauvegarder'),
-          h('button', { class: 'btn ghost', onclick: () => pickBackup(draw) }, svg(ICONS.book), 'Restaurer une sauvegarde')));
+          h('button', { class: 'btn ghost', onclick: () => pickBackup(draw) }, svg(ICONS.book), 'Restaurer une sauvegarde'),
+          h('button', { class: 'btn small ghost', onclick: () => openStorageCleanupSheet() }, 'Gérer les anciennes sauvegardes et le stockage')));
       body.append(h('div', { class: 'row-end' }, h('button', { class: 'btn ghost', onclick: () => { close(); openNewProject(); } }, svg(ICONS.plus), 'Nouveau projet')));
     };
     draw();
@@ -392,6 +394,7 @@ function openSettings() {
         h('button',{class:'btn wide',onclick:openDiagnostics},'Diagnostic audio et mémoire de la tablette'),
         h('p', { class: 'sheet-label' }, 'Banques de sons'),
         h('button', { class: 'btn wide', onclick: () => openPacksSheet() }, svg(ICONS.piano), installedPacks().length ? `Banques ajoutées : ${installedPacks().length} · gérer` : 'Ajouter une banque de sons (.zip)'),
+        h('button', { class: 'btn wide ghost', onclick: () => openStorageCleanupSheet() }, 'Nettoyage du stockage (archives, sauvegardes, caches)'),
         h('p', { class: 'sheet-label' }, 'Effets du projet'),
         h('button', { class: 'btn wide', onclick: () => openFxConsole() }, svg(ICONS.fx), `Console d'effets · ${fxName(state.project.fx)}`),
         h('button', { class: 'btn wide', onclick: () => openSoundsSheet() }, svg(ICONS.piano), 'Sons des instruments'),

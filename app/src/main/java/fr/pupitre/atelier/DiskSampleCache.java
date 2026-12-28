@@ -173,6 +173,44 @@ final class DiskSampleCache {
         for (String token : writes.keySet().toArray(new String[0])) abort(token);
     }
 
+    synchronized long bytesUsed() {
+        ensureIndexed();
+        return Math.max(0L, usedBytes);
+    }
+
+    synchronized long clearAll() {
+        ensureIndexed();
+        long freed = 0L;
+        Iterator<Map.Entry<String, CacheEntry>> it = entries.entrySet().iterator();
+        while (it.hasNext()) {
+            CacheEntry entry = it.next().getValue();
+            if (isActiveTarget(entry.file)) continue;
+            long len = entry.file.isFile() ? entry.file.length() : entry.length;
+            if (!entry.file.exists() || entry.file.delete()) {
+                if (len > 0L) freed += len;
+                usedBytes -= entry.length;
+                it.remove();
+            }
+        }
+        if (usedBytes < 0L) usedBytes = 0L;
+        if (root.isDirectory()) {
+            File[] partials = root.listFiles((dir, name) -> name.endsWith(".part"));
+            if (partials != null) {
+                for (File part : partials) {
+                    boolean active = false;
+                    for (Transfer transfer : writes.values()) {
+                        if (transfer.partial.equals(part)) { active = true; break; }
+                    }
+                    if (!active && part.isFile()) {
+                        long len = part.length();
+                        if (part.delete() && len > 0L) freed += len;
+                    }
+                }
+            }
+        }
+        return freed;
+    }
+
     private static String hex(byte[] bytes) {
         StringBuilder out = new StringBuilder(bytes.length * 2);
         for (byte value : bytes) {

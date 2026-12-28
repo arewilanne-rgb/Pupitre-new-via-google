@@ -312,4 +312,12 @@ public final class NativeEngine {
             }
         }
     }
+
+    long diskCacheBytes() {
+        return cache.bytesUsed();
+    }
+
+    long clearDiskCache() {
+        return cache.clearAll();
+    }
 }

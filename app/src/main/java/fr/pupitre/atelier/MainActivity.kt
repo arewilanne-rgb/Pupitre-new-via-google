@@ -63,6 +63,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var webView: WebView
     private lateinit var bankScanner: BankFolderScanner
+    private lateinit var storageCleaner: StorageCleaner
     private lateinit var studioFiles: StudioFiles
 
     private val appOrigin = "appassets.androidplatform.net"
@@ -141,6 +142,7 @@ class MainActivity : ComponentActivity() {
         window.decorView.setBackgroundColor(stage)
 
         bankScanner = BankFolderScanner(this, webView)
+        storageCleaner = StorageCleaner(this, webView)
         studioFiles = StudioFiles(this)
         val assetLoader = WebViewAssetLoader.Builder()
             .setDomain(appOrigin)
@@ -397,11 +399,14 @@ class MainActivity : ComponentActivity() {
         sendToWeb("window.pupitreAudioRoute && window.pupitreAudioRoute('$r')")
     }
 
+    private fun currentEngine(): NativeEngine? = if (::nativeEngine.isInitialized) nativeEngine else null
+
     override fun onDestroy() {
         audioCallback?.let { audioManager?.unregisterAudioDeviceCallback(it) }
         midiDevices.values.forEach { try { it.close() } catch (_: Exception) { } }
         midiDevices.clear()
         bankScanner.dispose()
+        storageCleaner.dispose()
         studioFiles.dispose()
         if (::nativeEngine.isInitialized) nativeEngine.engineStop()
         webView.removeJavascriptInterface("PupitreEngine")
@@ -414,12 +419,14 @@ class MainActivity : ComponentActivity() {
     @Deprecated("Legacy result callback used by the SAF directory picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (::bankScanner.isInitialized && bankScanner.result(requestCode, resultCode, data)) return
+        if (::storageCleaner.isInitialized && storageCleaner.result(requestCode, resultCode, data)) return
         super.onActivityResult(requestCode, resultCode, data)
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         if (::bankScanner.isInitialized && bankScanner.permissions(requestCode)) return
+        if (::storageCleaner.isInitialized && storageCleaner.permissions(requestCode)) return
         @Suppress("DEPRECATION")
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
@@ -437,6 +444,13 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface fun storageScanAccess(): Boolean = activity.bankScanner.hasStorageAccess()
         @JavascriptInterface fun acknowledgeScanBatch(batch: String) { activity.bankScanner.acknowledge(batch) }
         @JavascriptInterface fun cancelStorageScan() { activity.bankScanner.cancel() }
+
+        @JavascriptInterface fun scanStorageCleanup(knownSourcesJson: String) { activity.storageCleaner.scan(knownSourcesJson) }
+        @JavascriptInterface fun requestStorageCleanupAccess() { activity.storageCleaner.requestAccess() }
+        @JavascriptInterface fun cancelStorageCleanup() { activity.storageCleaner.cancel() }
+        @JavascriptInterface fun deleteCleanupFiles(pathsJson: String): String = activity.storageCleaner.deleteFiles(pathsJson)
+        @JavascriptInterface fun storageCacheStats(): String = activity.storageCleaner.cacheStats(activity.currentEngine())
+        @JavascriptInterface fun clearNativeCaches(): String = activity.storageCleaner.clearCaches(activity.currentEngine())
 
 
 
