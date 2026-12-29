@@ -2728,13 +2728,13 @@ export function renderDaw(root, { go }) {
     const timer=setInterval(()=>{if(!finished)paint();},1000);
     (async()=>{let s=null;try{
       s=sourceSongForExport(originals);await syncBuses(s);
-      const ev=songEvents(s).concat(audioEvents(s,state.project.bpm));if(!ev.length)throw Error('Aucun son à exporter : le morceau est vide ou toutes les pistes sont muettes.');
+      const ev=songEvents(s,{bpm:state.project.bpm}).concat(audioEvents(s,state.project.bpm));if(!ev.length)throw Error('Aucun son à exporter : le morceau est vide ou toutes les pistes sont muettes.');
       const end=Math.max(...ev.map(e=>e.beat+e.dur));ev.push(...autoEvents(s,0,end));
       await new Promise(r=>setTimeout(r,30));
-      const buf=await renderOffline(ev,state.project.bpm,end,rate,songTimeMap(s,state.project.bpm),{...(mode==='raw'?{mastering:[],raw:true}:mode==='master'?{mastering:(s.mastering&&s.mastering.on!==false?(s.mastering.fx||[]).filter(f=>f&&f.type):[])}:{}),exporting:true,onProgress:x=>set(x.phase,x.p??null)});
+      const buf=await renderOffline(ev,state.project.bpm,end,rate,songTimeMap(s,state.project.bpm),{...(mode==='raw'?{mastering:[],raw:true}:mode==='master'?{mastering:(s.mastering&&s.mastering.on!==false?(s.mastering.fx||[]).filter(f=>f&&f.type):[])}:{finish:true}),exporting:true,native24:bits===24&&mode!=='raw',onProgress:x=>set(x.phase,x.p??null)});
       set('encode');await new Promise(r=>setTimeout(r,30));
       const wavBlob=encodeWavBlob(buf,{bitDepth:bits,float:bits===32,normalize:false,dither:dither&&bits!==32,attribution:creditsForSong(s,state.project.variants)}),bytes={byteLength:wavBlob.size};
-      let peak=0;for(let c=0;c<buf.numberOfChannels;c++){const d=buf.getChannelData(c);for(let i=0;i<d.length;i+=2)peak=Math.max(peak,Math.abs(d[i]));}
+      let peak=0;for(let c=0;c<buf.numberOfChannels;c++){const d=buf.getChannelData(c);for(let i=0;i<d.length;i++)peak=Math.max(peak,Math.abs(d[i]));}
       set('save');const name=baseName()+(mode==='master'?'-master':mode==='raw'?'-brut':'')+'.wav';
       await saveBlob(wavBlob,name,'audio/wav');
       finished=true;bar.value=1;title.textContent='Export terminé : '+name;
@@ -2754,18 +2754,19 @@ export function renderDaw(root, { go }) {
   async function exportStems(ids) {
     const s = sourceSongForExport(true);
     const open = { ...s, tracks: s.tracks.map(t => ({ ...t, mute: false, solo: false })) };
-    const all = songEvents(open).concat(audioEvents(open, state.project.bpm));
+    const all = songEvents(open, { bpm: state.project.bpm }).concat(audioEvents(open, state.project.bpm));
     const list = s.tracks.filter(t => (!ids || ids.includes(t.id)) && all.some(e => e.opts && e.opts.bus === t.id));
     if (!list.length) { toast('Aucune piste avec des notes à exporter'); return; }
     const end = Math.max(...all.map(e => e.beat + e.dur));
+    const stemRate = outputInfo().rate || 48000;
     stopSong();
-    syncBuses(open);
+    await syncBuses(open);
     try {
       for (let i = 0; i < list.length; i++) {
         const t = list[i];
         toast(`Rendu ${i + 1}/${list.length} : ${t.name}…`);
         const ev = all.filter(e => e.opts && e.opts.bus === t.id).concat(autoEvents(open, 0, end).filter(e => e.bus === t.id));
-        const buf = await renderOffline(ev, state.project.bpm, end, 44100, songTimeMap(song(), state.project.bpm), { mastering: [] }); // pistes séparées : sans mastering
+        const buf = await renderOffline(ev, state.project.bpm, end, stemRate, songTimeMap(song(), state.project.bpm), { mastering: [], raw: true, exporting: true }); // pistes séparées brutes : sommation exacte
         const safe = t.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'piste';
         await saveBlob(encodeWavBlob(buf, { normalize: false, attribution:creditsForSong({...s,tracks:[t]},state.project.variants) }), `${baseName()}-${String(i + 1).padStart(2, '0')}-${safe}.wav`, 'audio/wav').catch(e=>toast(e.message));
       }

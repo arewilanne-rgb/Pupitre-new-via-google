@@ -13,6 +13,8 @@ const hz = v => (v >= 1000 ? (v / 1000).toFixed(1).replace('.', ',') + ' kHz' : 
 const ms = v => Math.round(v) + ' ms';
 const db = v => (v > 0 ? '+' : '') + String(v).replace('.', ',') + ' dB';
 const dbLin = d => Math.pow(10, d / 20);
+// WebAudio and native C++ interpret lowpass/highpass Q in dB (Butterworth 0.7071 -> -3.0103 dB).
+const linearQToDb = q => 20 * Math.log10(Math.max(1e-4, q));
 // Le compresseur WebAudio ajoute un gain automatique d'environ (1 / gain à 0 dBFS)^0,6 : facteur qui l'annule
 const compMakeupTrim = (threshold, ratio) => dbLin(0.6 * threshold * (1 - 1 / ratio));
 // Retard du compresseur WebAudio (anticipation de 6 ms) : le signal direct d'un mélange parallèle doit l'attendre
@@ -44,7 +46,7 @@ function tgt(param, v, now, tc = 0.02) {
 
 function lr4(ctx, type, freq) { // filtre Linkwitz-Riley 24 dB/oct (deux Butterworth en série)
   const a = ctx.createBiquadFilter(), b = ctx.createBiquadFilter();
-  a.type = b.type = type; a.Q.value = b.Q.value = Math.SQRT1_2; a.frequency.value = b.frequency.value = freq;
+  a.type = b.type = type; a.Q.value = b.Q.value = linearQToDb(Math.SQRT1_2); a.frequency.value = b.frequency.value = freq;
   a.connect(b);
   return { input: a, output: b, nodes: [a, b], set: (f, now) => { tgt(a.frequency, f, now, 0.03); tgt(b.frequency, f, now, 0.03); } };
 }
@@ -542,7 +544,7 @@ export function createEffect(ctx, type, params, env) {
   } else if (type === 'breathe') {
     // 3.19.0 (effet interne des ambiances) : un passe-bas qui s'ouvre et se ferme très lentement, mêlé au son direct
     // (amt) : le son « respire » sans devenir un effet de wah. amt 0 = son direct seul, sans aucune coloration.
-    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 0.7;
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = linearQToDb(0.7071);
     input.connect(f); f.connect(wet);
     const l = lfo(ctx, 0.08, 0, f.frequency);
     oscs.push(l.o); nodes.push(f, l.g);
@@ -590,7 +592,7 @@ export function createEffect(ctx, type, params, env) {
     const cabLp = ctx.createBiquadFilter(), cabHp = ctx.createBiquadFilter(), cabDip = ctx.createBiquadFilter(), post = ctx.createGain();
     hp.type = 'highpass'; hp.frequency.value = 70; sh.oversample = '4x';
     bass.type = 'lowshelf'; bass.frequency.value = 120; mid.type = 'peaking'; mid.frequency.value = 750; mid.Q.value = 0.8; tre.type = 'highshelf'; tre.frequency.value = 3200;
-    cabLp.type = 'lowpass'; cabLp.Q.value = 0.9; cabHp.type = 'highpass'; cabHp.frequency.value = 85; cabDip.type = 'peaking'; cabDip.frequency.value = 420; cabDip.Q.value = 1.2;
+    cabLp.type = 'lowpass'; cabLp.Q.value = linearQToDb(0.9); cabHp.type = 'highpass'; cabHp.frequency.value = 85; cabDip.type = 'peaking'; cabDip.frequency.value = 420; cabDip.Q.value = 1.2;
     input.connect(hp); hp.connect(pre); pre.connect(sh); sh.connect(bass); bass.connect(mid); mid.connect(tre); tre.connect(cabHp); cabHp.connect(cabDip); cabDip.connect(cabLp); cabLp.connect(post); post.connect(wet);
     nodes.push(hp, pre, sh, bass, mid, tre, cabLp, cabHp, cabDip, post);
     let sig = '';
@@ -644,7 +646,7 @@ export function createEffect(ctx, type, params, env) {
     retime = () => set(P);
   } else if (type === 'eq') {
     const cut = ctx.createBiquadFilter(), lo = ctx.createBiquadFilter(), lm = ctx.createBiquadFilter(), hm = ctx.createBiquadFilter(), hi = ctx.createBiquadFilter();
-    cut.type = 'highpass'; cut.Q.value = 0.7; lo.type = 'lowshelf'; lo.frequency.value = 100;
+    cut.type = 'highpass'; cut.Q.value = linearQToDb(0.7071); lo.type = 'lowshelf'; lo.frequency.value = 100;
     lm.type = 'peaking'; lm.frequency.value = 400; lm.Q.value = 0.9; hm.type = 'peaking'; hm.frequency.value = 2500; hm.Q.value = 0.9;
     hi.type = 'highshelf'; hi.frequency.value = 8000;
     input.disconnect(dry); dry.gain.value = 0;
@@ -718,7 +720,7 @@ export function createEffect(ctx, type, params, env) {
   } else if (type === 'meq') {
     const hp1 = ctx.createBiquadFilter(), hp2 = ctx.createBiquadFilter(), lo = ctx.createBiquadFilter(), mud = ctx.createBiquadFilter();
     const pres = ctx.createBiquadFilter(), air = ctx.createBiquadFilter(), tl = ctx.createBiquadFilter(), th = ctx.createBiquadFilter();
-    hp1.type = hp2.type = 'highpass'; hp1.Q.value = 0.54; hp2.Q.value = 1.31; // 24 dB/oct Butterworth
+    hp1.type = hp2.type = 'highpass'; hp1.Q.value = linearQToDb(0.5412); hp2.Q.value = linearQToDb(1.3065); // 24 dB/oct Butterworth
     lo.type = 'lowshelf'; lo.frequency.value = 90;
     mud.type = 'peaking'; mud.frequency.value = 300; mud.Q.value = 0.8;
     pres.type = 'peaking'; pres.frequency.value = 3000; pres.Q.value = 0.7;
@@ -748,14 +750,18 @@ export function createEffect(ctx, type, params, env) {
     };
   } else if (type === 'glue') {
     const RATIO = { '1,5:1': 1.5, '2:1': 2, '4:1': 4, '10:1': 10 }, ATT = { '1 ms': 0.001, '3 ms': 0.003, '10 ms': 0.01, '30 ms': 0.03 }, REL = { '0,1 s': 0.1, '0,3 s': 0.3, '0,6 s': 0.6, '1,2 s': 1.2 };
+    const parseNum = s => parseFloat(String(s || '').replace(',', '.'));
+    const resolveRatio = v => RATIO[v] || (Number.isFinite(parseNum(v)) ? Math.max(1, Math.min(20, parseNum(v))) : 2);
+    const resolveAtt = v => ATT[v] || (Number.isFinite(parseNum(v)) ? Math.max(0.0002, Math.min(0.2, parseNum(v) / 1000)) : 0.01);
+    const resolveRel = v => REL[v] || (Number.isFinite(parseNum(v)) ? Math.max(0.01, Math.min(2, parseNum(v))) : 0.3);
     if (ctx.__native && typeof ctx.studioProcessor === 'function' && ctx.supports?.('studio45')) {
       const c = ctx.studioProcessor('pro'), mk = ctx.createGain();
       input.connect(c); c.connect(mk); mk.connect(wet);
       nodes.push(c, mk);
       set = p => {
-        const now = ctx.currentTime, r = RATIO[p.ratio] || 2;
+        const now = ctx.currentTime, r = resolveRatio(p.ratio);
         tgt(c.threshold, p.threshold, now, 0.02); tgt(c.ratio, r, now, 0.02);
-        tgt(c.attackMs, (ATT[p.attack] || 0.01) * 1000, now, 0.02); tgt(c.releaseMs, (REL[p.release] || 0.3) * 1000, now, 0.02);
+        tgt(c.attackMs, resolveAtt(p.attack) * 1000, now, 0.02); tgt(c.releaseMs, resolveRel(p.release) * 1000, now, 0.02);
         tgt(c.hpf, 95, now, 0.02); tgt(c.opto, 1, now, 0.02);
         tgt(mk.gain, dbLin(p.makeup), now, 0.02);
         tgt(dry.gain, 1 - p.mix, now, 0.02); tgt(wet.gain, p.mix, now, 0.02);
@@ -768,9 +774,9 @@ export function createEffect(ctx, type, params, env) {
       input.connect(c); c.connect(mk); mk.connect(wet);
       nodes.push(c, mk, dd);
       set = p => {
-        const now = ctx.currentTime, r = RATIO[p.ratio] || 2;
+        const now = ctx.currentTime, r = resolveRatio(p.ratio);
         tgt(c.threshold, p.threshold, now, 0.02); tgt(c.ratio, r, now, 0.02);
-        tgt(c.attack, ATT[p.attack] || 0.01, now, 0.02); tgt(c.release, REL[p.release] || 0.3, now, 0.02);
+        tgt(c.attack, resolveAtt(p.attack), now, 0.02); tgt(c.release, resolveRel(p.release), now, 0.02);
         tgt(mk.gain, compMakeupTrim(p.threshold, r) * dbLin(p.makeup), now, 0.02);
         tgt(dry.gain, 1 - p.mix, now, 0.02); tgt(wet.gain, p.mix, now, 0.02);
       };
@@ -801,11 +807,13 @@ export function createEffect(ctx, type, params, env) {
     };
   } else if (type === 'exciter') {
     const h1 = ctx.createBiquadFilter(), pre = ctx.createGain(), sh = ctx.createWaveShaper(), h2 = ctx.createBiquadFilter();
-    h1.type = h2.type = 'highpass'; h1.Q.value = h2.Q.value = 0.7; sh.oversample = '2x';
+    h1.type = h2.type = 'highpass'; h1.Q.value = h2.Q.value = linearQToDb(0.7071); sh.oversample = '2x';
     // courbe légèrement dissymétrique : harmoniques paires (douces) et impaires. Elle couvre ±4 (entrée réduite d'autant) :
     // le signal poussé ne bute plus sur le bord de la courbe (écrêtage sec qui grésillait).
-    const c = new Float32Array(4096);
-    for (let i = 0; i < 4096; i++) { const x = ((i / 4095) * 2 - 1) * 4; c[i] = Math.tanh(1.6 * x + 0.12 * x * x) / Math.tanh(1.6); }
+    // 4097 points centrés en 0 : shape(0) === 0 permet la mise en veille CPU du moteur natif.
+    const c = new Float32Array(4097);
+    for (let i = 0; i < 4097; i++) { const x = ((i / 4096) * 2 - 1) * 4; c[i] = Math.tanh(1.6 * x + 0.12 * x * x) / Math.tanh(1.6); }
+    c[2048] = 0;
     sh.curve = c;
     input.disconnect(dry); input.connect(dry); dry.gain.value = 1;
     input.connect(h1); h1.connect(pre); pre.connect(sh); sh.connect(h2); h2.connect(wet);
@@ -819,10 +827,17 @@ export function createEffect(ctx, type, params, env) {
   } else if (type === 'tape') {
     const pre = ctx.createGain(), sh = ctx.createWaveShaper(), dc = ctx.createBiquadFilter(), lo = ctx.createBiquadFilter(), hs = ctx.createBiquadFilter(), hd = ctx.createBiquadFilter(), post = ctx.createGain();
     sh.oversample = '2x';
-    dc.type = 'highpass'; dc.frequency.value = 12; dc.Q.value = 0.707;
+    dc.type = 'highpass'; dc.frequency.value = 12; dc.Q.value = linearQToDb(0.7071);
     lo.type = 'peaking'; lo.frequency.value = 75; lo.Q.value = 0.9;
     hs.type = 'highshelf'; hs.frequency.value = 9000;
-    hd.type = 'lowpass'; hd.Q.value = 0.6;
+    hd.type = 'lowpass'; hd.Q.value = linearQToDb(0.6);
+    // Align dry path with 2x oversampler group delay (~32 samples @ 1x in native engine) to avoid comb filtering.
+    const dryDelay = ctx.__native && ctx.sampleRate > 0 ? ctx.createDelay(0.01) : null;
+    if (dryDelay) {
+      dryDelay.delayTime.value = 32 / ctx.sampleRate;
+      input.disconnect(dry); input.connect(dryDelay); dryDelay.connect(dry);
+      nodes.push(dryDelay);
+    }
     input.connect(pre); pre.connect(sh); sh.connect(dc); dc.connect(lo); lo.connect(hs); hs.connect(hd); hd.connect(post); post.connect(wet);
     nodes.push(pre, sh, dc, lo, hs, hd, post);
     const MODES = {
@@ -840,22 +855,26 @@ export function createEffect(ctx, type, params, env) {
       const s = mode + ':' + d.toFixed(3);
       if (s !== sig) {
         sig = s;
-        // Strictly monotonic asymmetric even+odd curves mapped over ±4 (pre=0.25) so peaks never hit a hard edge.
+        // C²-smooth asymmetric even+odd curves centered at (0, 0) — zero crossover kink at pianissimo levels.
         const evalCurve = u => {
           if (mode === 'lampe') {
-            return u >= 0 ? Math.tanh(u * (1 + 0.30 * d)) : Math.tanh(u * (1 - 0.18 * d)) * (1 - 0.06 * d);
+            const b = 0.22 * d;
+            return Math.tanh(u * (1 + 0.15 * d) + b) - Math.tanh(b);
           }
           if (mode === 'transfo') {
-            const base = 0.65 * Math.tanh(u * 1.15) + 0.35 * (u / (1 + Math.abs(u)));
-            return u >= 0 ? base * (1 + 0.08 * d) : base * (1 - 0.08 * d);
+            const b = 0.12 * d;
+            const g = x => 0.65 * Math.tanh(x * 1.15) + 0.35 * (x / Math.sqrt(1 + x * x));
+            return g(u + b) - g(b);
           }
-          return u >= 0 ? Math.tanh(u * (1 + 0.12 * d)) : Math.tanh(u * (1 - 0.08 * d));
+          const b = 0.08 * d;
+          return Math.tanh(u + b) - Math.tanh(b);
         };
-        const c = new Float32Array(4096);
-        for (let i = 0; i < 4096; i++) {
-          const x = ((i / 4095) * 2 - 1) * 4;
+        const c = new Float32Array(4097);
+        for (let i = 0; i < 4097; i++) {
+          const x = ((i / 4096) * 2 - 1) * 4;
           c[i] = evalCurve(norm * x) / norm;
         }
+        c[2048] = 0;
         sh.curve = c;
         // Auto-gain compensation measured on an AC reference sine (-6 dBFS) so louder never tricks the ear.
         const refN = 64; let inSq = 0, mean = 0; const ys = new Float32Array(refN);
@@ -870,11 +889,13 @@ export function createEffect(ctx, type, params, env) {
         autoGain = acSq > 1e-6 ? Math.min(2.0, Math.max(0.5, Math.sqrt(inSq / acSq))) : 1;
       }
       const now = ctx.currentTime;
+      const mix = Math.max(0, Math.min(1, Number.isFinite(+p.mix) ? +p.mix : 0.5));
       tgt(pre.gain, 0.25, now, 0.02); tgt(post.gain, autoGain, now, 0.02);
       tgt(lo.frequency, M.bumpHz, now, 0.02); tgt(lo.Q, M.bumpQ, now, 0.02); tgt(lo.gain, w * M.bumpGain, now, 0.02);
       tgt(hs.frequency, M.hsHz, now, 0.02); tgt(hs.gain, w * M.hsGain, now, 0.02);
-      tgt(hd.frequency, Math.min(ctx.sampleRate * 0.46, M.lpBase - w * M.lpSpan), now, 0.02); tgt(hd.Q, M.lpQ, now, 0.02);
-      setMix(p.mix); tgt(wet.gain, Math.sin(p.mix * Math.PI / 2), now, 0.02);
+      tgt(hd.frequency, Math.min(ctx.sampleRate * 0.46, M.lpBase - w * M.lpSpan), now, 0.02); tgt(hd.Q, linearQToDb(M.lpQ), now, 0.02);
+      // Correlated dry/wet blend: linear crossfade prevents +1.6 dB mid-mix swell.
+      tgt(dry.gain, 1 - mix, now, 0.02); tgt(wet.gain, mix, now, 0.02);
     };
   } else if (type === 'imager') {
     input.channelCount = 2; input.channelCountMode = 'explicit'; input.channelInterpretation = 'speakers';
@@ -884,18 +905,22 @@ export function createEffect(ctx, type, params, env) {
     lM.gain.value = 0.5; rM.gain.value = 0.5; lS.gain.value = 0.5; rS.gain.value = -0.5;
     const mid = ctx.createGain(), side = ctx.createGain(), sideW = ctx.createGain(), inv = ctx.createGain();
     const shp1 = ctx.createBiquadFilter(), shp2 = ctx.createBiquadFilter();
-    shp1.type = shp2.type = 'highpass'; shp1.Q.value = 0.54; shp2.Q.value = 1.31;
+    const map1 = ctx.createBiquadFilter(), map2 = ctx.createBiquadFilter();
+    shp1.type = shp2.type = 'highpass'; shp1.Q.value = linearQToDb(0.5412); shp2.Q.value = linearQToDb(1.3065);
+    map1.type = map2.type = 'allpass'; map1.Q.value = 0.5412; map2.Q.value = 1.3065;
     inv.gain.value = -1;
     input.connect(sp);
     sp.connect(lM, 0); sp.connect(rM, 1); sp.connect(lS, 0); sp.connect(rS, 1);
     lM.connect(mid); rM.connect(mid); lS.connect(side); rS.connect(side);
+    mid.connect(map1); map1.connect(map2);
     side.connect(shp1); shp1.connect(shp2); shp2.connect(sideW);
-    mid.connect(mg, 0, 0); mid.connect(mg, 0, 1); sideW.connect(mg, 0, 0); sideW.connect(inv); inv.connect(mg, 0, 1);
+    map2.connect(mg, 0, 0); map2.connect(mg, 0, 1); sideW.connect(mg, 0, 0); sideW.connect(inv); inv.connect(mg, 0, 1);
     mg.connect(output);
-    nodes.push(sp, mg, lM, rM, lS, rS, mid, side, sideW, inv, shp1, shp2);
+    nodes.push(sp, mg, lM, rM, lS, rS, mid, side, sideW, inv, shp1, shp2, map1, map2);
     set = p => {
       const now = ctx.currentTime, f = p.mono < 20 ? 10 : p.mono;
       tgt(shp1.frequency, f, now, 0.02); tgt(shp2.frequency, f, now, 0.02);
+      tgt(map1.frequency, f, now, 0.02); tgt(map2.frequency, f, now, 0.02);
       tgt(sideW.gain, p.width, now, 0.02);
     };
   } else if (type === 'level') {
@@ -923,7 +948,7 @@ export function createEffect(ctx, type, params, env) {
   } else if (type === 'shimmer') {
     // pré-délai → salle ; la queue de la salle est transposée (octave), filtrée et réinjectée dans la salle
     const pre = ctx.createDelay(0.5), sum = ctx.createGain(), conv = ctx.createConvolver(), lp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter();
-    lp.type = 'lowpass'; hp.type = 'highpass'; hp.frequency.value = 350; lp.Q.value = 0.5;
+    lp.type = 'lowpass'; hp.type = 'highpass'; hp.frequency.value = 350; lp.Q.value = linearQToDb(0.5); hp.Q.value = linearQToDb(0.7071);
     input.connect(hp); hp.connect(pre); pre.connect(sum); sum.connect(conv); conv.connect(lp); lp.connect(wet);
     nodes.push(pre, sum, conv, lp, hp);
     let pitch = null, fb = null;
@@ -968,7 +993,7 @@ export function createEffect(ctx, type, params, env) {
       const erL = ctx.createDelay(0.1), erR = ctx.createDelay(0.1), erG = ctx.createGain(), erM = ctx.createChannelMerger(2);
       const sp = ctx.createChannelSplitter(2), mg = ctx.createChannelMerger(2), sum = ctx.createGain();
       const wLL = ctx.createGain(), wRL = ctx.createGain(), wLR = ctx.createGain(), wRR = ctx.createGain();
-      hp.type = 'highpass'; hp.Q.value = 0.707; lp.type = 'lowpass'; lp.Q.value = 0.5;
+      hp.type = 'highpass'; hp.Q.value = linearQToDb(0.7071); lp.type = 'lowpass'; lp.Q.value = linearQToDb(0.5);
       erL.delayTime.value = 0.013; erR.delayTime.value = 0.019;
       input.connect(hp); hp.connect(pre);
       pre.connect(conv); conv.connect(lp); lp.connect(sum);
@@ -1101,6 +1126,7 @@ export function createEffect(ctx, type, params, env) {
         tgt(pre.gain, dbLin(p.gain), now, 0.02);
         lim.parameters.get('ceiling').setValueAtTime(dbLin(p.ceiling), now);
         lim.parameters.get('release').setValueAtTime(REL[p.release] || 0.2, now);
+        lim.parameters.get('isp')?.setValueAtTime(1, now);
       };
     } else {
       // repli (WebView trop ancienne) : compresseur à attaque plus lente (pas de modulation dans les graves),

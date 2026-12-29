@@ -3,38 +3,13 @@
 import { h, svg, ICONS, haptic, toast, sheet, seg } from '../ui.js';
 import { state, update, updateSettings } from '../state.js';
 import { EFFECTS, defaultParams, MASTER_ORDER } from '../fxrack.js';
-import { setMastering, loudnessMeter, transport, setVolume, setFinish } from '../audio.js';
+import { setMastering, loudnessMeter, transport, setVolume, setFinish, setHeadphoneCrossfeed, setMonitorDim, setMonitorMono, monitorInfo } from '../audio.js';
 import { uid } from './song.js';
 import { rackCard } from './fxrackui.js';
-import { TARGETS, MASTER_PRESETS as BASE_MASTER_PRESETS, autoMaster, verifyFullMaster, fmtLufs } from './automaster.js';
+import { TARGETS, MASTER_PRESETS, autoMaster, verifyFullMaster, referenceChain, fmtLufs } from './automaster.js';
 
-const fx = (type, p = {}) => ({ id: uid('fx'), type, on: true, params: { ...defaultParams(type), ...p } });
-
-export const MASTER_PRESETS = [
-  ...BASE_MASTER_PRESETS,
-  {
-    id: 'neoclassique_velours',
-    nom: 'Néo-classique Velours',
-    aide: 'Chaleur soyeuse et intimité : EQ douce, bande analogique discrète, colle opto et plafond −1,2 dBTP',
-    chain: () => [
-      fx('meq', { cut: 22, low: 0.5, mud: -0.8, presence: 0.2, air: 0.8, tilt: -0.5 }),
-      fx('tape', { mode: 'bande', drive: 0.22, warmth: 0.65, mix: 0.55 }),
-      fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5, mix: 0.6 }),
-      fx('mlimit', { gain: 2.5, ceiling: -1.2, release: 'lent' }),
-    ],
-  },
-  {
-    id: 'onirique_soie',
-    nom: 'Onirique Soie',
-    aide: 'Aigus aériens et scène ample : EQ d’air, largeur stéréo douce, colle opto et plafond −1,2 dBTP',
-    chain: () => [
-      fx('meq', { cut: 22, low: 0.5, mud: -0.5, presence: 0.2, air: 1.6, tilt: 0 }),
-      fx('imager', { width: 1.14, mono: 140 }),
-      fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5, mix: 0.55 }),
-      fx('mlimit', { gain: 2.5, ceiling: -1.2, release: 'lent' }),
-    ],
-  },
-];
+// Canonical definitions live in automaster.js (includes 'neoclassique_velours' and 'onirique_soie').
+export { MASTER_PRESETS };
 
 let lastReport = null; // résultat du dernier mastering automatique (avant / après), pour la comparaison à volume égal
 let lastFullVerify = null; // dernier rapport intégral verifyFullMaster sur tout le morceau
@@ -119,7 +94,16 @@ export function openMasteringSheet(opts = {}) {
         h('p', { class: 'fine' }, (TARGETS.find(t => t.value === (m.target ?? -14)) || TARGETS[0]).aide),
         h('div', { class: 'row-gap wrap' },
           h('button', { class: 'btn primary mst-auto' + (busy ? ' loading' : ''), disabled: busy ? true : null, onclick: runAuto }, svg(ICONS.wand), busy ? (status || 'Analyse…') : 'Mastering automatique'),
-          opts.renderRaw ? h('button', { class: 'btn' + (busy ? ' loading' : ''), disabled: busy ? true : null, onclick: runFullVerify }, 'Vérifier tout le morceau') : null),
+          opts.renderRaw ? h('button', { class: 'btn' + (busy ? ' loading' : ''), disabled: busy ? true : null, onclick: runFullVerify }, 'Vérifier tout le morceau') : null,
+          opts.renderRaw ? h('button', { class: 'btn' + (busy ? ' loading' : ''), disabled: busy ? true : null, onclick: runReference }, 'Caler sur une référence') : null),
+        (() => {
+          const mon = monitorInfo();
+          return h('div', { class: 'row-gap wrap mst-monitor' },
+            h('span', { class: 'fine' }, 'Écoute :'),
+            h('button', { class: 'btn small' + (mon.mono ? ' on' : ''), 'aria-pressed': String(!!mon.mono), onclick: () => { haptic('tap'); setMonitorMono(!mon.mono); draw(); } }, 'Mono'),
+            h('button', { class: 'btn small' + (mon.dim ? ' on' : ''), 'aria-pressed': String(!!mon.dim), onclick: () => { haptic('tap'); setMonitorDim(!mon.dim); draw(); } }, 'Dim −15 dB'),
+            h('button', { class: 'btn small' + (mon.crossfeed ? ' on' : ''), 'aria-pressed': String(!!mon.crossfeed), onclick: () => { haptic('tap'); setHeadphoneCrossfeed(!mon.crossfeed); draw(); } }, 'Crossfeed casque'));
+        })(),
         lastReport ? report(lastReport) : null,
         lastFullVerify ? fullVerifyCard(lastFullVerify) : null,
         h('p', { class: 'sheet-label' }, 'Presets'),
@@ -197,6 +181,31 @@ export function openMasteringSheet(opts = {}) {
       busy = false; status = ''; draw();
     }
 
+    async function runReference() {
+      if (busy || !opts.renderRaw) return;
+      const input = document.createElement('input');
+      input.type = 'file'; input.accept = 'audio/*,.wav,.flac,.mp3,.ogg';
+      input.onchange = async () => {
+        const file = input.files && input.files[0];
+        if (!file) return;
+        busy = true; status = 'Analyse référence…'; draw();
+        try {
+          const { ensureAudio } = await import('../audio.js');
+          const ac = ensureAudio();
+          const refBuf = await ac.decodeAudioData((await file.arrayBuffer()).slice(0));
+          const raw = await opts.renderRaw();
+          const res = await referenceChain(raw, refBuf);
+          write({ on: true, preset: 'reference', fx: res.chain });
+          lastReport = { before: res.before, after: res.ref, note: `Équilibre aligné sur « ${file.name} » (8 bandes + dynamique).` };
+          lastFullVerify = null;
+          haptic('success');
+          toast(`Référence « ${file.name} » appliquée`, 'gold');
+        } catch (e) { toast(e.message || 'Référence invalide (extrait 10 à 30 s)'); }
+        busy = false; status = ''; draw();
+      };
+      input.click();
+    }
+
     async function runAuto() {
       if (busy || !opts.renderRaw) return;
       busy = true; status = 'Analyse…'; draw();
@@ -208,7 +217,7 @@ export function openMasteringSheet(opts = {}) {
           : lim && lim.params.gain >= 12 ? 'Le limiteur travaille beaucoup pour atteindre ce volume : si tu entends le son « pomper » ou s\'écraser, choisis « Nuancé ».'
           : res.before.lufs > target + 1 ? 'Ton morceau était déjà plus fort que la cible : le mastering l\'a un peu baissé et a surtout soigné l\'équilibre.' : '';
         lastReport = res;
-        lastFullVerify = res.fullVerify || null;
+        lastFullVerify = res.fullVerification || res.fullVerify || null;
         write({ on: true, preset: 'auto', target, fx: res.chain });
         haptic('success');
         toast(`Mastering appliqué : ${fmtLufs(res.after.lufs)} LUFS`, 'gold');

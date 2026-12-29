@@ -97,7 +97,7 @@ export function recipesFor(instrument,own){const mine=targetsOf(instrument),is=r
 export { INST_RECIPES };
 // Effets rangés par usage dans la grille d'ajout
 const GROUPS = [
-  ['Studio', ['spaceverb','peq','studiocomp','studiodelay','studiolimit']],
+  ['Studio', ['spaceverb', 'fdn', 'peq', 'studiocomp', 'studiodelay', 'studiolimit']],
   ['Rock et guitare', ['amp', 'fuzz', 'drive', 'wah']],
   ['Espace et temps', ['reverb', 'abyss', 'shimmer', 'delay', 'echo', 'widener']],
   ['Modulation', ['gate', 'chorus', 'flanger', 'phaser', 'tremolo', 'vibrato', 'autopan', 'autofilter', 'ringmod']],

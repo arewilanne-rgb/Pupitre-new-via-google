@@ -23,11 +23,15 @@ export const MASTER_PRESETS = [
   { id: 'piano', nom: 'Piano et musique douce', aide: 'Le plus léger possible : clarté et volume, aucune couleur ajoutée',
     chain: () => [fx('meq', { cut: 22, mud: -1, air: 1 }), fx('glue', { threshold: -7, ratio: '1,5:1', attack: '30 ms', release: '1,2 s', makeup: 0 }), fx('mlimit', { gain: 2, ceiling: -1, release: 'lent' })] },
   { id: 'chaleur', nom: 'Chaleur analogique', aide: 'Passage sur bande et compresseur de console : son rond, vintage',
-    chain: () => [fx('meq', { cut: 25, tilt: -0.5 }), fx('tape', { drive: 0.35, warmth: 0.6 }), fx('glue', { threshold: -7.5, ratio: '2:1', attack: '25 ms', release: '0,3 s', makeup: 1 }), fx('imager', { width: 1, mono: 120 }), fx('mlimit', { gain: 4, ceiling: -1 })] },
+    chain: () => [fx('meq', { cut: 25, tilt: -0.5 }), fx('tape', { drive: 0.35, warmth: 0.6 }), fx('glue', { threshold: -7.5, ratio: '2:1', attack: '30 ms', release: '0,3 s', makeup: 1 }), fx('imager', { width: 1, mono: 120 }), fx('mlimit', { gain: 4, ceiling: -1 })] },
   { id: 'fort', nom: 'Fort et moderne', aide: 'Pop, rock, électro : compact, brillant et très présent',
-    chain: () => [fx('meq', { cut: 30, low: 1, mud: -2, presence: 1, air: 2 }), fx('mbcomp', { threshold: -24, ratio: 2.5, xlow: 150, xhigh: 3500 }), fx('glue', { threshold: -7.5, ratio: '2,5:1', attack: '20 ms', release: '0,15 s', makeup: 1.5 }), fx('exciter', { freq: 5000, drive: 0.5, mix: 0.25 }), fx('imager', { width: 1.2, mono: 150 }), fx('mlimit', { gain: 8, ceiling: -1, release: 'rapide' })] },
+    chain: () => [fx('meq', { cut: 30, low: 1, mud: -2, presence: 1, air: 2 }), fx('mbcomp', { threshold: -24, ratio: 2.5, xlow: 150, xhigh: 3500 }), fx('glue', { threshold: -7.5, ratio: '2:1', attack: '10 ms', release: '0,1 s', makeup: 1.5 }), fx('exciter', { freq: 5000, drive: 0.5, mix: 0.25 }), fx('imager', { width: 1.2, mono: 150 }), fx('mlimit', { gain: 8, ceiling: -1, release: 'rapide' })] },
   { id: 'lofi', nom: 'Lo-fi', aide: 'Son feutré et étroit, aigus adoucis : ambiances, chill',
-    chain: () => [fx('meq', { cut: 40, air: -3, tilt: -1.5 }), fx('tape', { drive: 0.55, warmth: 0.9 }), fx('glue', { threshold: -7.5, ratio: '2,5:1', attack: '30 ms', release: '0,6 s', makeup: 1.5 }), fx('imager', { width: 0.85, mono: 150 }), fx('mlimit', { gain: 4, ceiling: -1 })] },
+    chain: () => [fx('meq', { cut: 40, air: -3, tilt: -1.5 }), fx('tape', { drive: 0.55, warmth: 0.9 }), fx('glue', { threshold: -7.5, ratio: '2:1', attack: '30 ms', release: '0,6 s', makeup: 1.5 }), fx('imager', { width: 0.85, mono: 150 }), fx('mlimit', { gain: 4, ceiling: -1 })] },
+  { id: 'neoclassique_velours', nom: 'Néo-classique Velours', aide: 'Chaleur soyeuse et intimité : EQ douce, bande analogique discrète, colle opto et plafond −1,2 dBTP',
+    chain: () => [fx('meq', { cut: 22, low: 0.5, mud: -0.8, presence: 0.2, air: 0.8, tilt: -0.5 }), fx('tape', { mode: 'bande', drive: 0.22, warmth: 0.65, mix: 0.55 }), fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5, mix: 0.6 }), fx('mlimit', { gain: 2.5, ceiling: -1.2, release: 'lent' })] },
+  { id: 'onirique_soie', nom: 'Onirique Soie', aide: 'Aigus aériens et scène ample : EQ d’air, largeur stéréo douce, colle opto et plafond −1,2 dBTP',
+    chain: () => [fx('meq', { cut: 22, low: 0.5, mud: -0.5, presence: 0.2, air: 1.6, tilt: 0 }), fx('imager', { width: 1.14, mono: 140 }), fx('glue', { threshold: -7.5, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0.5, mix: 0.55 }), fx('mlimit', { gain: 2.5, ceiling: -1.2, release: 'lent' })] },
 ];
 
 // ---------- Analyse ----------
@@ -174,7 +178,7 @@ export function proposeChain(a, target) {
   const strong = target >= -11;
   const chain = [fx('meq', eq)];
   if (strong || d('low') > 3) chain.push(fx('mbcomp', { threshold: clamp(Math.round(a.lufs + 2), -36, -10), ratio: strong ? 2.5 : 1.8, xlow: 180, xhigh: 4000 }));
-  chain.push(fx('glue', { threshold: target <= -16 ? -10 : -12, ratio: target <= -16 ? '1,5:1' : '1,8:1', attack: '30 ms', release: target <= -16 ? '0,6 s' : '0,3 s', makeup: 0, mix: target <= -16 ? 0.65 : 0.85 }));
+  chain.push(fx('glue', { threshold: target <= -16 ? -10 : -12, ratio: target <= -16 ? '1,5:1' : '2:1', attack: '30 ms', release: target <= -16 ? '0,6 s' : '0,3 s', makeup: 0, mix: target <= -16 ? 0.65 : 0.85 }));
   if (strong) chain.push(fx('exciter', { freq: 5500, drive: 0.4, mix: 0.18 }));
   chain.push(fx('imager', { width: 1.08, mono: 120 }));
   chain.push(fx('mlimit', { gain: half(clamp(need, -12, 18)), micro:'Doux −1,5 dB', ceiling: -1, release: strong ? 'auto' : 'lent' }));
@@ -194,7 +198,7 @@ export async function autoMaster(renderRaw, process, target, onStep = () => {}, 
   const sample = excerpt(raw), sampleBefore = sample === raw ? before : analyzeBuffer(sample);
   const render = async chain => {
     const a = analyzeBuffer(await process(sample, chain));
-    return sample === raw ? a : { ...a, lufs: before.lufs + (a.lufs - sampleBefore.lufs), truePeak: Math.min(a.truePeak, before.truePeak + (a.truePeak - sampleBefore.truePeak) + 0.3) };
+    return sample === raw ? a : { ...a, lufs: before.lufs + (a.lufs - sampleBefore.lufs), truePeak: Math.max(a.truePeak, before.truePeak + (a.truePeak - sampleBefore.truePeak) + 0.3) };
   };
   if (!Number.isFinite(before.lufs)) throw new Error('Morceau silencieux : rien à masteriser');
   const chain = proposeChain(before, target);
@@ -305,9 +309,21 @@ function excerpt(buf) {
   if (buf.length < piece * count * 1.25 || typeof AudioBuffer === 'undefined') return buf;
   const out = new AudioBuffer({ length: piece * count, numberOfChannels: buf.numberOfChannels, sampleRate: fs });
   const step = Math.floor((buf.length - piece) / (count - 1));
+  const fade = Math.min(Math.round(0.02 * fs), Math.floor(piece / 8));
   for (let c = 0; c < buf.numberOfChannels; c++) {
     const src = buf.getChannelData(c), dst = out.getChannelData(c);
-    for (let k = 0; k < count; k++) dst.set(src.subarray(k * step, k * step + piece), k * piece);
+    for (let k = 0; k < count; k++) {
+      const dstOff = k * piece, srcOff = k * step;
+      dst.set(src.subarray(srcOff, srcOff + piece), dstOff);
+      // 20 ms cosine crossfade across clip boundaries so splice clicks do not skew TP/spectral analysis.
+      if (k > 0 && fade > 0) {
+        const prevSrcOff = (k - 1) * step + piece - fade;
+        for (let i = 0; i < fade; i++) {
+          const w = 0.5 - 0.5 * Math.cos(Math.PI * i / fade);
+          dst[dstOff + i] = src[prevSrcOff + i] * (1 - w) + src[srcOff + i] * w;
+        }
+      }
+    }
   }
   return out;
 }
@@ -332,7 +348,7 @@ export async function referenceChain(raw,reference){
     }
     chain.push(fx('peq',p));
   }
-  chain.push(fx('glue',{threshold:clamp(-14+(ref.crest-before.crest),-24,-8),ratio:'1,8:1',attack:'28 ms',release:'0,12 s',makeup:0}),
+  chain.push(fx('glue',{threshold:clamp(-14+(ref.crest-before.crest),-24,-8),ratio:'2:1',attack:'30 ms',release:'0,1 s',makeup:0}),
     fx('exciter',{freq:5500,drive:.25,mix:clamp((delta[7]-mean)*.025,0,.12)}),
     fx('studiolimit',{gain:clamp(ref.lufs-before.lufs,-12,18),ceiling:-1,release:150}));
   return {chain,before,ref};

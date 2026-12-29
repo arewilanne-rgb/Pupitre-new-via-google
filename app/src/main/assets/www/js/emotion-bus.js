@@ -21,7 +21,7 @@ function acquireSharedHall(ctx,initC,isOfflineCtx,hallTarget){
  const out=track(ctx.createGain());out.gain.value=1;
  const makeSlot=()=>{
   const cv=track(ctx.createConvolver());cv.normalize=true;
-  const lp=track(ctx.createBiquadFilter());lp.type='lowpass';lp.frequency.value=clamp(initC.tapLp*1.05,1800,12000);lp.Q.value=.60;
+  const lp=track(ctx.createBiquadFilter());lp.type='lowpass';lp.frequency.value=clamp(initC.tapLp*1.05,1800,12000);lp.Q.value=20*Math.log10(.60);
   const g=track(ctx.createGain());g.gain.value=0;
   connect(send,cv,lp,g,out);
   return {cv,g,lp};
@@ -134,7 +134,7 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
  const nodes=[],osc=[],tapGates=[],earlyLps=[];
  const keep=n=>(nodes.push(n),n);
  const gain=v=>{const n=keep(ctx.createGain());n.gain.value=v;return n;};
- const eq=(type,hz,q=.76)=>{const n=keep(ctx.createBiquadFilter());n.type=type;n.frequency.value=hz;n.Q.value=q;n.gain.value=0;return n;};
+ const eq=(type,hz,q=.76)=>{const n=keep(ctx.createBiquadFilter());n.type=type;n.frequency.value=hz;n.Q.value=(type==='lowpass'||type==='highpass')?20*Math.log10(Math.max(1e-4,q)):q;n.gain.value=0;return n;};
  const lfo=(hz,dest,amp)=>{
   const o=keep(ctx.createOscillator()),depth=gain(amp);
   o.frequency.value=hz;connect(o,depth,dest);o.start();osc.push(o);return {osc:o,depth};

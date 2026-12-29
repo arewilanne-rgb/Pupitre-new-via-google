@@ -149,6 +149,7 @@ export function applySongSignature(song, signatureId) {
     song.sendRoom = null;
     song.emotionGlobal = 0;
     song.stageDepthScale = 1.0;
+    song.mastering = { on: false, preset: '', target: -14, fx: [] };
     return null;
   }
   const sig = SONG_SIGNATURES.find(s => s.id === signatureId);
@@ -207,6 +208,7 @@ export function openSignatureSheet({ onApplied = () => {} } = {}) {
               haptic('tap');
               update(pr => { applySongSignature(pr.song, null); });
               void setSendRoom(null);
+              setMastering(state.project.song.mastering);
               toast('Signature réinitialisée');
               onApplied(null);
               draw();
