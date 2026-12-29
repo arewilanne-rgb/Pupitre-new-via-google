@@ -291,7 +291,7 @@ test('5.7.2 Java StorageCleaner & DiskSampleCache safety contracts', async () =>
   assert.doesNotMatch(nativeEngine, /@JavascriptInterface[^\n]*diskCacheBytes|@JavascriptInterface[^\n]*clearDiskCache/, 'Cache helpers must stay package-private');
 });
 
-test('5.7.2 Version is 5.7.2 / 227', () => {
-  assert.equal(APP_VERSION, '5.7.2');
-  assert.equal(APP_VERSION_CODE, 227);
+test('5.8.0 Version is 5.8.0 / 228', () => {
+  assert.equal(APP_VERSION, '5.8.0');
+  assert.equal(APP_VERSION_CODE, 228);
 });

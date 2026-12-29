@@ -550,7 +550,10 @@ std::vector<uint8_t> Engine::renderOfflineWav24(double durationSec, bool tpdfDit
     const int totalFrames = std::max(kQ, int(std::ceil(std::max(0.0, durationSec) * sampleRate)));
     const int quanta = (totalFrames + kQ - 1) / kQ;
     std::vector<float> interleaved(size_t(quanta) * kQ * 2, 0.f);
+    const bool prevOffline = studioOffline;
+    studioOffline = true;
     renderQuanta(interleaved.data(), quanta);
+    studioOffline = prevOffline;
     return encodeWav24Stereo(interleaved.data(), totalFrames, int(std::lround(sampleRate)), tpdfDither);
 }
 

@@ -234,8 +234,8 @@ test('5.7.1 Shared reverb wrapper supports retime() and survives BPM changes wit
   }
 });
 
-test('5.7.2 Version is 5.7.2 / 227', async () => {
+test('5.8.0 Version is 5.8.0 / 228', async () => {
   const { APP_VERSION, APP_VERSION_CODE } = await import(root + 'version.js');
-  assert.equal(APP_VERSION, '5.7.2');
-  assert.equal(APP_VERSION_CODE, 227);
+  assert.equal(APP_VERSION, '5.8.0');
+  assert.equal(APP_VERSION_CODE, 228);
 });

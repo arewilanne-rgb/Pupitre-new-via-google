@@ -137,6 +137,8 @@ bool parseWavHeaderGeneric(int64_t totalSize, ReadFn&& readFn, WavHeader& out) {
 class DiskPrefetchPool {
 public:
     static constexpr int kWorkers = 2;
+    static constexpr size_t kDirtyCap = 1024;
+    static constexpr size_t kDirtyMask = kDirtyCap - 1;
 
     static DiskPrefetchPool& instance() {
         static DiskPrefetchPool pool;
@@ -145,14 +147,46 @@ public:
 
     void add(const std::shared_ptr<DiskStream>& s) {
         std::lock_guard<std::mutex> lk(mu_);
-        streams_.push_back(s);
+        int slot = -1;
+        for (size_t i = 0; i < streams_.size(); ++i) {
+            if (streams_[i].expired()) {
+                streams_[i] = s;
+                slot = int(i);
+                break;
+            }
+        }
+        if (slot < 0) {
+            slot = int(streams_.size());
+            streams_.push_back(s);
+        }
+        s->setStreamSlot(slot);
         if (!started_) {
             started_ = true;
             for (auto& w : workers_) w = std::thread([this]() { run(); });
         }
     }
 
+    void notifySlot(int slot) {
+        if (slot >= 0) {
+            const uint64_t h = dirtyHead_.fetch_add(1, std::memory_order_acq_rel);
+            const uint64_t t = dirtyTail_.load(std::memory_order_acquire);
+            if (h - t < kDirtyCap) {
+                dirtyRing_[h & kDirtyMask].store(slot + 1, std::memory_order_release);
+            } else {
+                dirtyOverflow_.store(true, std::memory_order_release);
+            }
+        } else {
+            dirtyOverflow_.store(true, std::memory_order_release);
+        }
+        notifyWakeOnly();
+    }
+
     void notify() {
+        dirtyOverflow_.store(true, std::memory_order_release);
+        notifyWakeOnly();
+    }
+
+    void notifyWakeOnly() {
         // Allow up to kWorkers pending wake-ups so both I/O threads can decode different streams in parallel.
         int w = pendingWakes_.load(std::memory_order_relaxed);
         while (w < kWorkers) {
@@ -180,19 +214,45 @@ private:
     void run() {
         setpriority(PRIO_PROCESS, 0, -4);
         std::vector<std::shared_ptr<DiskStream>> live;
+        std::vector<int> slots;
         for (;;) {
             live.clear();
+            slots.clear();
             while (sem_wait(&wake_) != 0) { if (errno != EINTR) return; }
             pendingWakes_.fetch_sub(1, std::memory_order_acq_rel);
             {
                 std::unique_lock<std::mutex> lk(mu_);
                 if (stop_) return;
-                streams_.erase(std::remove_if(streams_.begin(), streams_.end(),
-                                              [](const std::weak_ptr<DiskStream>& w) { return w.expired(); }),
-                               streams_.end());
-                live.reserve(streams_.size());
-                for (const auto& w : streams_) {
-                    if (auto sp = w.lock()) live.push_back(std::move(sp));
+                const bool overflow = dirtyOverflow_.exchange(false, std::memory_order_acq_rel);
+                const uint64_t h = dirtyHead_.load(std::memory_order_acquire);
+                uint64_t t = dirtyTail_.load(std::memory_order_relaxed);
+                while (t < h && slots.size() < kDirtyCap) {
+                    const int val = dirtyRing_[t & kDirtyMask].exchange(0, std::memory_order_acq_rel);
+                    if (val == 0) {
+                        // Producer claimed index t but hasn't stored slot yet; mark overflow so nothing is missed.
+                        dirtyOverflow_.store(true, std::memory_order_release);
+                        break;
+                    }
+                    ++t;
+                    slots.push_back(val - 1);
+                }
+                dirtyTail_.store(t, std::memory_order_release);
+                if (overflow) {
+                    live.reserve(streams_.size());
+                    for (const auto& w : streams_) {
+                        if (auto sp = w.lock()) {
+                            if (sp->hasPending()) live.push_back(std::move(sp));
+                        }
+                    }
+                } else {
+                    live.reserve(slots.size());
+                    for (int slot : slots) {
+                        if (slot >= 0 && size_t(slot) < streams_.size()) {
+                            if (auto sp = streams_[size_t(slot)].lock()) {
+                                if (sp->hasPending()) live.push_back(std::move(sp));
+                            }
+                        }
+                    }
                 }
             }
             for (auto& s : live) s->servicePrefetch();
@@ -202,6 +262,10 @@ private:
     std::mutex mu_;
     sem_t wake_;
     std::vector<std::weak_ptr<DiskStream>> streams_;
+    std::atomic<int> dirtyRing_[kDirtyCap]{};
+    std::atomic<uint64_t> dirtyHead_{0};
+    std::atomic<uint64_t> dirtyTail_{0};
+    std::atomic<bool> dirtyOverflow_{false};
     std::atomic<int> pendingWakes_{0};
     bool started_ = false;
     bool stop_ = false;
@@ -334,10 +398,15 @@ void DiskStream::requestPage(int pageIdx) const {
     for (auto& slot : requests_) {
         int free = 0;
         if (slot.compare_exchange_strong(free, key, std::memory_order_acq_rel)) {
-            notifyDiskPrefetch();
+            pendingHint_.store(true, std::memory_order_release);
+            DiskPrefetchPool::instance().notifySlot(streamSlot());
             return;
         }
-        if (free == key) return;
+        if (free == key) {
+            pendingHint_.store(true, std::memory_order_release);
+            DiskPrefetchPool::instance().notifySlot(streamSlot());
+            return;
+        }
     }
 }
 
@@ -605,6 +674,7 @@ void DiskStream::servicePrefetch() {
     };
     {
         ServicingGuard guard{servicing_};
+        pendingHint_.store(false, std::memory_order_seq_cst);
         for (auto& slot : requests_) {
             const int request = slot.exchange(0, std::memory_order_acq_rel);
             if (request) loadPageSync(request - 1);
@@ -612,7 +682,8 @@ void DiskStream::servicePrefetch() {
     }
     for (const auto& slot : requests_) {
         if (slot.load(std::memory_order_seq_cst) != 0) {
-            notifyDiskPrefetch();
+            pendingHint_.store(true, std::memory_order_release);
+            DiskPrefetchPool::instance().notifySlot(streamSlot());
             break;
         }
     }

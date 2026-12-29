@@ -129,7 +129,8 @@ struct Tier {
 
     // Un quantum : ajoute la contribution de ce palier à `o` (kQ trames) puis prend l'entrée `x`.
     // `delayBlocks` : décalage de la réponse en blocs (1 pour le palier 1, 2 pour le palier 2).
-    void quantum(const float* x, float* o) {
+    void quantum(const float* x, float* o, bool syncOffline = false) {
+        const bool syncNow = syncOffline || gConvolverSync;
         if (B == kQ) {
             float r[kQ];
             block(x, r);
@@ -154,7 +155,7 @@ struct Tier {
                 // Le bloc posté à la frontière précédente (réponse décalée de 2 B) est joué pendant ce bloc.
                 playSlot = -1;
                 if (pendingSlot >= 0) {
-                    if (gConvolverSync || slotReady[pendingSlot].load(std::memory_order_acquire)) playSlot = pendingSlot;
+                    if (syncNow || slotReady[pendingSlot].load(std::memory_order_acquire)) playSlot = pendingSlot;
                     else late.fetch_add(1, std::memory_order_relaxed);
                 }
                 pendingSlot = -1;
@@ -170,14 +171,26 @@ struct Tier {
                 // réponse, qui commence à 2 B).
                 const int s = nextSlot;
                 nextSlot ^= 1;
-                if(!gConvolverSync&&slotBusy[s].load(std::memory_order_acquire)){late.fetch_add(1);return;}
+                if (!syncNow && slotBusy[s].load(std::memory_order_acquire)) {
+                    // Keep FDL history aligned instead of shifting all subsequent tail partitions forward.
+                    late.fetch_add(1, std::memory_order_relaxed);
+                    std::fill(fdl[size_t(fdlPos)].begin(), fdl[size_t(fdlPos)].end(), cfloat(0, 0));
+                    fdlPos = (fdlPos + 1) % P;
+                    return;
+                }
                 std::memcpy(slotIn[s].data(), acc.data(), sizeof(float) * size_t(B));
                 slotReady[s].store(false, std::memory_order_relaxed);
-                if (gConvolverSync) {
+                if (syncNow) {
                     compute(s);
                 } else {
-                    slotBusy[s].store(true,std::memory_order_relaxed);inflight->fetch_add(1);
-                    if(!worker->post({this,s})){inflight->fetch_sub(1);slotBusy[s].store(false,std::memory_order_release);late.fetch_add(1);}
+                    if (!worker) worker = &Worker::get(0);
+                    slotBusy[s].store(true, std::memory_order_relaxed);
+                    inflight->fetch_add(1);
+                    if (!worker->post({this, s})) {
+                        inflight->fetch_sub(1);
+                        slotBusy[s].store(false, std::memory_order_release);
+                        late.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
                 pendingSlot = s;
             }
@@ -228,17 +241,25 @@ struct KernelSet : Garbage {
 };
 
 KernelSet* buildKernels(const Buffer& b, bool normalize) {
-    if(!gConvolverSync&&b.length>16384)Worker::get(); // Initialization is off the audio callback.
+    if (!gConvolverSync && b.length > 16384) Worker::get(); // Initialization is off the audio callback.
     auto* ks = new KernelSet();
-    const int ch = b.channels;
+    const int ch = std::max(1, b.channels);
+    int safeLen = std::max(0, b.length);
+    for (int c = 0; c < ch; ++c) {
+        if (size_t(c) < b.data.size()) safeLen = std::min(safeLen, int(b.data[size_t(c)].size()));
+        else safeLen = 0;
+    }
     ks->irChannels = ch;
-    ks->length = b.length;
+    ks->length = safeLen;
     float scale = 1;
     if (normalize) {
         double power = 0;
         for (int c = 0; c < ch; ++c)
-            for (float v : b.data[size_t(c)]) power += double(v) * v;
-        power = std::sqrt(power / (double(ch) * std::max(1, b.length)));
+            for (int n = 0; n < safeLen; ++n) {
+                const float v = b.data[size_t(c)][size_t(n)];
+                power += double(v) * v;
+            }
+        power = std::sqrt(power / (double(ch) * std::max(1, safeLen)));
         if (!std::isfinite(power) || power < 0.000125) power = 0.000125;
         scale = float(1 / power);
         scale *= std::pow(10.0f, -58 * 0.05f);
@@ -247,13 +268,13 @@ KernelSet* buildKernels(const Buffer& b, bool normalize) {
     }
     const int nk = ch == 4 ? 4 : 2;
     ks->k.resize(size_t(nk));
-    std::vector<float> ir(size_t(b.length));
+    std::vector<float> ir(static_cast<size_t>(safeLen));
     for (int i = 0; i < nk; ++i) {
         const int src = ch == 1 ? 0 : (ch == 2 ? i : i);
         const auto& d = b.data[size_t(std::min(src, ch - 1))];
-        for (int n = 0; n < b.length; ++n) ir[size_t(n)] = d[size_t(n)] * scale;
+        for (int n = 0; n < safeLen; ++n) ir[size_t(n)] = d[size_t(n)] * scale;
         auto& kk = ks->k[size_t(i)];
-        const int L = b.length;
+        const int L = safeLen;
         kk.tiers.emplace_back(new Tier(128, ir.data(), std::min(L, 1024), 0, false, &ks->inflight));
         if (L > 1024) kk.tiers.emplace_back(new Tier(1024, ir.data(), std::min(L, 16384), 1024, false, &ks->inflight));
         if (L > 16384) kk.tiers.emplace_back(new Tier(8192, ir.data(), L, 16384, true, &ks->inflight));
@@ -294,7 +315,7 @@ struct ConvolverNode : Node {
         out.silent = false;
         for (int c = 0; c < outCh; ++c) std::memset(out.ch[c], 0, sizeof(float) * kQ);
         auto run = [&](int k, const float* x, float* o) {
-            for (auto& t : ks->k[size_t(k)].tiers) t->quantum(x, o);
+            for (auto& t : ks->k[size_t(k)].tiers) t->quantum(x, o, eng.studioOffline);
         };
         if (ks->irChannels == 4) {
             run(0, L, out.ch[0]);

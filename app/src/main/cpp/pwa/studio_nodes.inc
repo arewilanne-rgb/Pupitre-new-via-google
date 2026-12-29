@@ -12,30 +12,67 @@ struct StateVariable {
  }
 };
 struct StudioSVF final:StudioBase {
- StateVariable state[2];
+ StateVariable state[2],osState[2];
  float dc[2]={};
+ float prevG=0,prevK=1.428f,prevD=0;
+ bool hasPrev=false;
  explicit StudioSVF(Engine& e):StudioBase(e,NodeType::SVF,1,1){add(6000,30,22000);add(.7,.3,12);add(0,0,1);}
  void process(int64_t frame)override{
   computeParams(frame);auto& in=inputBus[0];auto& o=outputBus[0];
-  const float g=std::tan(kPi*std::min(.45,v(0)/eng.sampleRate)),k=1/v(1),d=v(2);
-  const float dcA=d>0?1.f-std::exp(-2.f*float(kPi)*12.f/float(eng.sampleRate)):0.f;
-  o.channels=std::min(2,in.channels);o.silent=false;
-  for(int c=0;c<o.channels;c++)for(int i=0;i<kQ;i++){
-   auto& f=state[c];f.tick(in.silent?0:in.ch[c][i],g,k);
-   if(d>0){
-    f.s1/=std::sqrt(1.f+d*f.s1*f.s1);
-    const float x=f.low,asym=x+0.12f*d*x*x;
-    dc[c]+=dcA*(asym-dc[c]);
-    o.ch[c][i]=asym-dc[c];
-   }else{
-    o.ch[c][i]=f.low;
+  const int nch=std::min(2,std::max(1,in.channels));
+  const float sr=float(eng.sampleRate);
+  const float fc=std::min(sr*0.45f,std::max(20.f,v(0)));
+  const float gT=std::tan(float(kPi)*std::min(0.45,double(fc)/double(sr)));
+  const float kT=1.f/std::max(0.1f,v(1)),dT=std::clamp(v(2),0.f,1.f);
+  if(!hasPrev){prevG=gT;prevK=kT;prevD=dT;hasPrev=true;}
+  if(in.silent){
+   float peak=0;
+   for(int c=0;c<nch;c++){
+    peak=std::max(peak,std::max(std::fabs(state[c].s1),std::fabs(state[c].s2)));
+    peak=std::max(peak,std::max(std::fabs(osState[c].s1),std::fabs(osState[c].s2)));
+    peak=std::max(peak,std::fabs(dc[c]));
+   }
+   if(peak<1e-7f){prevG=gT;prevK=kT;prevD=dT;o.setSilent(nch);return;}
+  }
+  const float gStep=(gT-prevG)/kQ,kStep=(kT-prevK)/kQ,dStep=(dT-prevD)/kQ;
+  const float dcA=1.f-std::exp(-2.f*float(kPi)*12.f/sr);
+  o.channels=nch;o.silent=false;
+  for(int c=0;c<nch;c++){
+   float g=prevG,k=prevK,d=prevD;
+   auto& f=state[c];auto& f2=osState[c];
+   const float g2Scale=0.5f;
+   for(int i=0;i<kQ;i++){
+    g+=gStep;k+=kStep;d+=dStep;
+    const float xIn=in.silent?0.f:in.ch[c][i];
+    if(d>1e-5f){
+     // 2x oversampled TPT SVF with soft-bounded asymmetric waveshaper to curb aliasing.
+     const float g2=g*g2Scale;
+     float y=0.f;
+     for(int s=0;s<2;s++){
+      f2.tick(xIn,g2,k);
+      f2.s1/=std::sqrt(1.f+d*f2.s1*f2.s1);
+      const float xc=std::clamp(f2.low,-2.f,2.f);
+      y+=std::tanh(xc+0.12f*d*xc*xc);
+     }
+     const float asym=0.5f*y;
+     dc[c]+=dcA*(asym-dc[c]);
+     o.ch[c][i]=asym-dc[c];
+     f.s1=f2.s1;f.s2=f2.s2;f.low=f2.low;
+    }else{
+     dc[c]=0.f;
+     f.tick(xIn,g,k);
+     f2.s1=f.s1;f2.s2=f.s2;f2.low=f.low;
+     o.ch[c][i]=f.low;
+    }
    }
   }
+  prevG=gT;prevK=kT;prevD=dT;
  }
 };
 struct StudioDynamics final:StudioBase {
  const bool eq;
- float lp[2]={},power=0,env=0,gain=1;
+ float lp[2]={},env=0,gain=1;
+ double power=0.0;
  StateVariable bands[2],keys[2];
  std::vector<float> history;
  int pos=0;
@@ -47,28 +84,53 @@ struct StudioDynamics final:StudioBase {
   computeParams(frame);
   auto& in=inputBus[0];auto& o=outputBus[0];auto& key=inputBus[v(10)>.5?1:0];
   o.channels=std::min(2,in.channels);o.silent=false;
-  const float sr=eng.sampleRate,alpha=1-std::exp(-2*kPi*v(4)/sr);
-  const float g=std::tan(kPi*std::min(.45f,v(6)/sr)),k=1/v(7);
+  const float sr=float(eng.sampleRate),alpha=1.f-std::exp(-2.f*float(kPi)*v(4)/sr);
+  const float g=std::tan(float(kPi)*std::min(.45f,v(6)/sr)),k=1.f/std::max(0.1f,v(7));
   const bool opt=v(5)>.5, shelf=v(9)>.5;
-  const float up=1-std::exp(-1000/(sr*(opt?15:v(2)))),down=1-std::exp(-1000/(sr*v(3)));
-  const float threshold=std::pow(10.f,v(0)/20),slope=1-1/v(1),floorGain=std::pow(10.f,-v(8)/20);
+  // Blend user attackMs gently in opto mode instead of hardcoding 15 ms.
+  const float effAtt=opt?std::max(1.f,0.5f*v(2)+7.5f):std::max(0.2f,v(2));
+  const float up=1.f-std::exp(-1000.f/(sr*effAtt)),down=1.f-std::exp(-1000.f/(sr*std::max(1.f,v(3))));
+  const float threshDb=v(0),threshold=std::pow(10.f,threshDb/20.f);
+  const float slope=1.f-1.f/std::max(1.f,v(1)),floorGain=std::pow(10.f,-v(8)/20.f);
+  const float smoothA=1.f-std::exp(-1000.f/(sr*0.35f));
+  const int hSz=int(history.size());
+  constexpr float kKnee=6.f,kHalfKnee=3.f;
   for(int i=0;i<kQ;i++){
-   float pk=0;
+   float pk=0.f;
    for(int c=0;c<std::min(2,key.channels);c++){
-    float x=key.silent?0:key.ch[c][i];
+    float x=key.silent?0.f:key.ch[c][i];
     if(eq){keys[c].tick(x,g,k);x=shelf?keys[c].low:keys[c].band;}
     else{lp[c]+=alpha*(x-lp[c]);x-=lp[c];}
     pk=std::max(pk,std::abs(x));
    }
-   power+=pk*pk-history[pos];history[pos]=pk*pk;if(++pos==int(history.size()))pos=0;
-   float level=.35f*pk+.65f*std::sqrt(std::max(0.f,power/history.size()));
-   env+=(level-env)*(level>env?up:down*(opt?(env>threshold*2?1.5f:.29f):1));
-   float target=env<=threshold?1:std::pow(threshold/env,slope);
+   const double p2=double(pk)*double(pk);
+   power+=p2-double(history[pos]);
+   history[pos]=float(p2);
+   if(++pos==hSz){
+    pos=0;
+    // Exact double recomputation once per window eliminates floating-point RMS drift forever.
+    double exact=0.0;
+    for(int h=0;h<hSz;h++)exact+=double(history[h]);
+    power=exact;
+   }
+   const float level=.35f*pk+.65f*std::sqrt(float(std::max(0.0,power/double(hSz))));
+   const float optRatio=std::clamp((env-threshold)/std::max(1e-5f,threshold),0.f,1.f);
+   const float optMul=opt?(0.29f+1.21f*optRatio):1.f;
+   env+=(level-env)*(level>env?up:down*optMul);
+   float target=1.f;
+   if(env>1e-7f){
+    const float envDb=20.f*std::log10(env);
+    const float over=envDb-threshDb;
+    float grDb=0.f;
+    if(over>kHalfKnee)grDb=slope*over;
+    else if(over>-kHalfKnee){const float t=over+kHalfKnee;grDb=slope*(t*t)/(2.f*kKnee);}
+    if(grDb>0.f)target=std::pow(10.f,-grDb/20.f);
+   }
    if(eq)target=std::max(floorGain,target);
-   gain+=(target-gain)*.07f;
+   gain+=(target-gain)*smoothA;
    for(int c=0;c<o.channels;c++){
-    const float x=in.silent?0:in.ch[c][i];
-    if(eq){auto& b=bands[c];b.tick(x,g,k);o.ch[c][i]=x+(gain-1)*(shelf?b.low:b.band);}
+    const float x=in.silent?0.f:in.ch[c][i];
+    if(eq){auto& b=bands[c];b.tick(x,g,k);o.ch[c][i]=x+(gain-1.f)*(shelf?b.low:b.band);}
     else o.ch[c][i]=x*gain;
    }
   }
@@ -81,20 +143,30 @@ struct StudioRoom final:StudioBase {
   std::vector<float> buf;
   int pos=0,delay=0;
   float lpLow=0,lpHigh=0,phase=0,step=0;
+  // Stateless 4-point Catmull-Rom Hermite interpolation eliminates linear-interp HF flutter.
   float read(float d) const {
    const int sz=int(buf.size());
    const int a=int(d);
-   int j=pos-a;if(j<0)j+=sz;
-   const int j1=j?j-1:sz-1;
-   return buf[j]+(d-a)*(buf[j1]-buf[j]);
+   const float f=d-float(a);
+   int i0=pos-a;if(i0<0)i0+=sz;if(i0>=sz)i0-=sz;
+   int im1=i0+1;if(im1>=sz)im1=0;
+   int ip1=i0-1;if(ip1<0)ip1=sz-1;
+   int ip2=ip1-1;if(ip2<0)ip2=sz-1;
+   const float y0=buf[im1],y1=buf[i0],y2=buf[ip1],y3=buf[ip2];
+   const float c0=y1;
+   const float c1=0.5f*(y2-y0);
+   const float c2=y0-2.5f*y1+2.f*y2-0.5f*y3;
+   const float c3=0.5f*(y3-y0)+1.5f*(y1-y2);
+   return ((c3*f+c2)*f+c1)*f+c0;
   }
   void put(float x){buf[pos]=x;if(++pos==int(buf.size()))pos=0;}
  };
  Line line[kLines],ap[2][4],pre[2];
  std::vector<float> erBuf[2];
  int erPos=0,erTap[2][kErTaps]={};
+ float erBaseMs[2][kErTaps]={};
  float erGain[2][kErTaps]={};
- float erLp[2]={},hpState[2]={},sideHp=0,preDelaySmooth=0;
+ float erLp[2]={},hpState[2]={},sideHp=0,preDelaySmooth=0,earlySmooth=0.35f,widthSmooth=1.f;
  int remaining=0;
  explicit StudioRoom(Engine& e):StudioBase(e,NodeType::Room,1,1){
   // Param indices 0/1/2 kept identical to 8-line version for backward compatibility.
@@ -111,17 +183,20 @@ struct StudioRoom final:StudioBase {
    while(!isPrime(n))++n;
    prev=n;
    l.delay=n;
-   l.buf.assign(n+int(std::ceil(sr*0.0015))+4,0.f);
+   l.buf.assign(n+int(std::ceil(sr*0.0015))+8,0.f);
    l.phase=float(2.0*kPi*i/kLines);
    l.step=float(2.0*kPi*(0.27+0.043*i)/sr);
   }
   for(int c=0;c<2;c++){
+   int prevAp=0;
    for(int m=0;m<4;m++){
-    const int an=std::max(8,int(sr*(0.0023+0.00117*m+0.00017*c)));
+    int an=std::max({prevAp+1,8,int(std::lround(sr*(0.0023+0.00117*m+0.00017*c)))});
+    while(!isPrime(an))++an;
+    prevAp=an;
     ap[c][m].buf.assign(an,0.f);
    }
    pre[c].buf.assign(std::max(16,int(std::ceil(sr*0.130))+4),0.f);
-   erBuf[c].assign(std::max(16,int(std::ceil(sr*0.048))+4),0.f);
+   erBuf[c].assign(std::max(16,int(std::ceil(sr*0.062))+4),0.f);
   }
   // Asymmetric 6-tap L / 6-tap R wall+ceiling early reflections (7..43 ms).
   static constexpr float kErMsL[kErTaps]={7.3f,12.7f,19.1f,25.3f,32.9f,40.7f};
@@ -130,6 +205,7 @@ struct StudioRoom final:StudioBase {
   static constexpr float kErGR[kErTaps]={-0.50f,0.42f,-0.34f,0.28f,-0.22f,0.16f};
   const int erMax=int(erBuf[0].size())-2;
   for(int t=0;t<kErTaps;t++){
+   erBaseMs[0][t]=kErMsL[t];erBaseMs[1][t]=kErMsR[t];
    erTap[0][t]=std::clamp(int(std::lround(sr*kErMsL[t]*0.001)),1,erMax);
    erTap[1][t]=std::clamp(int(std::lround(sr*kErMsR[t]*0.001)),1,erMax);
    erGain[0][t]=kErGL[t];
@@ -138,7 +214,7 @@ struct StudioRoom final:StudioBase {
  }
  void process(int64_t frame)override{
   computeParams(frame);const auto& in=inputBus[0];auto& o=outputBus[0];
-  const float sr=eng.sampleRate;
+  const float sr=float(eng.sampleRate);
   const float rt=std::clamp(v(0),0.2f,12.f);
   const float high=std::clamp(v(1),0.1f,1.f);
   const float depth=0.0006f*sr*std::clamp(v(2),0.f,1.f);
@@ -148,15 +224,25 @@ struct StudioRoom final:StudioBase {
   const float width=std::clamp(v(6),0.f,1.4f);
   const float lowcutHz=std::clamp(v(7),20.f,600.f);
   const float rtLow=std::clamp(rt*lowDecay,0.15f,16.f);
+  // Jot per-line HF RT60 scaling: all 16 lines decay highs uniformly per second (no 2s cap on 12s halls).
+  const float rtHigh=std::clamp(rt*(0.18f+0.82f*high),0.10f,rt);
   const float maxRt=std::max(rt,rtLow);
   if(!in.silent)remaining=int((maxRt*1.6f+predelayMs*0.001f+0.30f)*sr);
   if(remaining<=0){o.setSilent(2);return;}
   remaining-=kQ;o.channels=2;o.silent=false;
-  float gMid[kLines],gLow[kLines],offset[kLines],inc[kLines];
+  const float erSizeScale=std::clamp(0.75f+0.12f*rt,0.75f,1.25f);
+  const int erMax=int(erBuf[0].size())-2;
+  for(int t=0;t<kErTaps;t++){
+   erTap[0][t]=std::clamp(int(std::lround(sr*erBaseMs[0][t]*erSizeScale*0.001f)),1,erMax);
+   erTap[1][t]=std::clamp(int(std::lround(sr*erBaseMs[1][t]*erSizeScale*0.001f)),1,erMax);
+  }
+  alignas(16) float gMid[kLines],gLow[kLines],gHigh[kLines];
+  float offset[kLines],inc[kLines];
   for(int j=0;j<kLines;j++){
    auto& l=line[j];
    gMid[j]=std::pow(0.001f,l.delay/(rt*sr));
    gLow[j]=std::pow(0.001f,l.delay/(rtLow*sr));
+   gHigh[j]=std::pow(0.001f,l.delay/(rtHigh*sr));
    offset[j]=depth*std::sin(l.phase);
    l.phase+=l.step*kQ;
    if(l.phase>=float(2.0*kPi))l.phase-=float(2.0*kPi);
@@ -166,16 +252,19 @@ struct StudioRoom final:StudioBase {
   const float aLow=1.f-std::exp(-2.f*float(kPi)*250.f/sr);
   const float fcHigh=std::min(sr*0.45f,1600.f+high*10400.f);
   const float aHigh=1.f-std::exp(-2.f*float(kPi)*fcHigh/sr);
-  const float highDampGain=0.25f+0.70f*high;
   const float erAlpha=1.f-std::exp(-2.f*float(kPi)*4800.f/sr);
   const float sideHpAlpha=1.f-std::exp(-2.f*float(kPi)*120.f/sr);
   const float preMax=float(pre[0].buf.size()-4);
   const float preTarget=std::clamp(predelayMs*0.001f*sr,0.f,preMax);
   const float preStep=(preTarget-preDelaySmooth)/kQ;
+  const float earlyStep=(early-earlySmooth)/kQ;
+  const float widthStep=(width-widthSmooth)/kQ;
   const int erSz=int(erBuf[0].size());
-  const float erScale=0.45f*early;
   for(int i=0;i<kQ;i++){
    preDelaySmooth+=preStep;
+   earlySmooth+=earlyStep;
+   widthSmooth+=widthStep;
+   const float erScale=0.45f*earlySmooth;
    const float pd=std::clamp(preDelaySmooth,0.f,preMax);
    const int pdA=int(pd);
    const float pdFrac=pd-pdA;
@@ -211,33 +300,64 @@ struct StudioRoom final:StudioBase {
     erSum[1]=erScale*(0.85f*eR+0.15f*eL);
    }
    if(++erPos==erSz)erPos=0;
-   float y[kLines],damped[kLines];
+   alignas(16) float y[kLines],damped[kLines];
    for(int j=0;j<kLines;j++){
     auto& l=line[j];
     const float x=l.read(l.delay+offset[j]);
     offset[j]+=inc[j];
     y[j]=x;
-    // 2-band shelving split: lo (<250 Hz), mid (250..fcHigh), hi (>fcHigh).
+   }
+#if defined(__aarch64__)
+   // 4-lane NEON Jot 3-band shelving damping across all 16 lines.
+   const float32x4_t vALow=vdupq_n_f32(aLow),vAHigh=vdupq_n_f32(aHigh);
+   for(int j=0;j<kLines;j+=4){
+    const float32x4_t x=vld1q_f32(y+j);
+    float32x4_t lpL={line[j].lpLow,line[j+1].lpLow,line[j+2].lpLow,line[j+3].lpLow};
+    float32x4_t lpH={line[j].lpHigh,line[j+1].lpHigh,line[j+2].lpHigh,line[j+3].lpHigh};
+    lpL=vfmaq_f32(lpL,vALow,vsubq_f32(x,lpL));
+    const float32x4_t rest=vsubq_f32(x,lpL);
+    lpH=vfmaq_f32(lpH,vAHigh,vsubq_f32(rest,lpH));
+    const float32x4_t hi=vsubq_f32(rest,lpH);
+    const float32x4_t d=vfmaq_f32(vfmaq_f32(vmulq_f32(vld1q_f32(gLow+j),lpL),vld1q_f32(gMid+j),lpH),vld1q_f32(gHigh+j),hi);
+    vst1q_f32(damped+j,d);
+    line[j].lpLow=vgetq_lane_f32(lpL,0);line[j+1].lpLow=vgetq_lane_f32(lpL,1);line[j+2].lpLow=vgetq_lane_f32(lpL,2);line[j+3].lpLow=vgetq_lane_f32(lpL,3);
+    line[j].lpHigh=vgetq_lane_f32(lpH,0);line[j+1].lpHigh=vgetq_lane_f32(lpH,1);line[j+2].lpHigh=vgetq_lane_f32(lpH,2);line[j+3].lpHigh=vgetq_lane_f32(lpH,3);
+   }
+#else
+   for(int j=0;j<kLines;j++){
+    auto& l=line[j];
+    const float x=y[j];
     l.lpLow+=aLow*(x-l.lpLow);
     const float lo=l.lpLow;
     const float rest=x-lo;
     l.lpHigh+=aHigh*(rest-l.lpHigh);
     const float mid=l.lpHigh;
     const float hi=rest-mid;
-    damped[j]=gLow[j]*lo+gMid[j]*(mid+highDampGain*hi);
+    damped[j]=gLow[j]*lo+gMid[j]*mid+gHigh[j]*hi;
    }
+#endif
    const float outL=0.35f*(y[0]+y[2]-y[4]-y[6]+y[8]-y[10]-y[12]+y[14])+erSum[0];
    const float outR=0.35f*(y[1]-y[3]+y[5]-y[7]-y[9]+y[11]-y[13]+y[15])+erSum[1];
    // M/S stereo width with bass mono coherence (HPF on Side at ~120 Hz).
    const float m=0.5f*(outL+outR);
    const float s=0.5f*(outL-outR);
    sideHp+=sideHpAlpha*(s-sideHp);
-   const float sCoh=(s-sideHp)*width;
+   const float sCoh=(s-sideHp)*widthSmooth;
    o.ch[0][i]=m+sCoh;
    o.ch[1][i]=m-sCoh;
    // Orthogonal 16x16 Fast Walsh-Hadamard Transform (4 butterfly stages, scale 0.25f).
    for(int h=1;h<kLines;h<<=1){
     for(int a=0;a<kLines;a+=h<<1){
+#if defined(__aarch64__)
+     if(h>=4){
+      for(int j=a;j<a+h;j+=4){
+       const float32x4_t u=vld1q_f32(damped+j),w=vld1q_f32(damped+j+h);
+       vst1q_f32(damped+j,vaddq_f32(u,w));
+       vst1q_f32(damped+j+h,vsubq_f32(u,w));
+      }
+      continue;
+     }
+#endif
      for(int j=a;j<a+h;j++){
       const float u=damped[j],w=damped[j+h];
       damped[j]=u+w;

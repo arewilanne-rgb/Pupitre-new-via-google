@@ -5,7 +5,7 @@ import android.webkit.JavascriptInterface;
 import java.io.File;
 import org.json.JSONObject;
 
-/** All JNI control, snapshots and lifecycle changes use the same monitor. */
+/** JNI control separated across engineLock (live engine), streamLock (streaming export), and internally synchronized DiskSampleCache. */
 public final class NativeEngine {
     private static final boolean loaded;
     static {
@@ -20,6 +20,8 @@ public final class NativeEngine {
 
     private final DiskSampleCache cache;
     private final File streamDir;
+    private final Object engineLock = new Object();
+    private final Object streamLock = new Object();
     private long handle = 0;
     private long streamHandle = 0;
 
@@ -65,8 +67,8 @@ public final class NativeEngine {
     @JavascriptInterface public boolean engineAvailable() { return loaded; }
 
     @JavascriptInterface public String engineStart(String json) {
-        synchronized (this) {
-            engineStop();
+        synchronized (engineLock) {
+            stopEngineLocked();
             if (!loaded) return "{\"ok\":false,\"error\":\"bibliotheque absente\"}";
             try {
                 JSONObject o = new JSONObject(json != null ? json : "{}");
@@ -77,17 +79,17 @@ public final class NativeEngine {
                 handle = create(o.optInt("sampleRate", 0), Math.max(0.004, Math.min(0.25, seconds)));
                 return handle == 0 ? "{\"ok\":false,\"error\":\"sortie audio indisponible\"}" : state(handle);
             } catch (Exception e) {
-                engineStop();
+                stopEngineLocked();
                 return "{\"ok\":false,\"error\":\"demarrage impossible\"}";
             }
         }
     }
 
     @JavascriptInterface public String engineSubmit(String base64) {
-        synchronized (this) {
+        byte[] bytes = decodeBase64(base64);
+        if (bytes == null) return "commande invalide";
+        synchronized (engineLock) {
             if (handle == 0) return "moteur ferme";
-            byte[] bytes = decodeBase64(base64);
-            if (bytes == null) return "commande invalide";
             try {
                 return submit(handle, bytes);
             } catch (Exception e) {
@@ -97,7 +99,7 @@ public final class NativeEngine {
     }
 
     @JavascriptInterface public String engineState() {
-        synchronized (this) {
+        synchronized (engineLock) {
             return handle == 0 ? "{\"failed\":true}" : state(handle);
         }
     }
@@ -105,80 +107,81 @@ public final class NativeEngine {
     @JavascriptInterface public double engineNow() { return (double) System.nanoTime(); }
 
     @JavascriptInterface public String engineAnalyser(int id, int n) {
-        synchronized (this) {
+        byte[] out;
+        synchronized (engineLock) {
             if (handle == 0 || !loaded) return "";
-            byte[] out = read(handle, id, n, false);
-            return out == null || out.length == 0 ? "" : Base64.encodeToString(out, Base64.NO_WRAP);
+            out = read(handle, id, n, false);
         }
+        return out == null || out.length == 0 ? "" : Base64.encodeToString(out, Base64.NO_WRAP);
     }
 
     @JavascriptInterface public String engineCapture(int id) {
-        synchronized (this) {
+        byte[] out;
+        synchronized (engineLock) {
             if (handle == 0 || !loaded) return "";
-            byte[] out = read(handle, id, 0, true);
-            return out == null || out.length == 0 ? "" : Base64.encodeToString(out, Base64.NO_WRAP);
+            out = read(handle, id, 0, true);
         }
+        return out == null || out.length == 0 ? "" : Base64.encodeToString(out, Base64.NO_WRAP);
     }
 
     @JavascriptInterface public void engineSuspend(boolean on) {
-        synchronized (this) {
+        synchronized (engineLock) {
             if (handle != 0 && loaded) suspend(handle, on);
         }
     }
 
+    private void stopEngineLocked() {
+        if (handle != 0) {
+            long p = handle;
+            handle = 0;
+            if (loaded) destroy(p);
+        }
+    }
+
     @JavascriptInterface public void engineStop() {
-        synchronized (this) {
-            cache.abortAll();
+        cache.abortAll();
+        synchronized (streamLock) {
             if (streamHandle != 0) {
                 long s = streamHandle;
                 streamHandle = 0;
                 if (loaded) streamFree(s);
             }
-            if (handle != 0) {
-                long p = handle;
-                handle = 0;
-                if (loaded) destroy(p);
-            }
+        }
+        synchronized (engineLock) {
+            stopEngineLocked();
         }
     }
 
     @JavascriptInterface public String diskSampleBegin(String hash, long expected) {
-        synchronized (this) {
-            try {
-                String token = cache.begin(hash, expected);
-                return token != null ? token : "";
-            } catch (Exception e) {
-                return "";
-            }
+        try {
+            String token = cache.begin(hash, expected);
+            return token != null ? token : "";
+        } catch (Exception e) {
+            return "";
         }
     }
 
     @JavascriptInterface public boolean diskSampleAppend(String token, String base64) {
-        synchronized (this) {
-            if (token == null || token.isEmpty()) return false;
-            byte[] bytes = decodeBase64(base64);
-            if (bytes == null || bytes.length == 0) return false;
-            return cache.append(token, bytes);
-        }
+        if (token == null || token.isEmpty()) return false;
+        byte[] bytes = decodeBase64(base64);
+        if (bytes == null || bytes.length == 0) return false;
+        return cache.append(token, bytes);
     }
 
     @JavascriptInterface public boolean diskSampleCommit(String token) {
-        synchronized (this) {
-            return token != null && !token.isEmpty() && cache.commit(token);
-        }
+        return token != null && !token.isEmpty() && cache.commit(token);
     }
 
     @JavascriptInterface public void diskSampleAbort(String token) {
-        synchronized (this) {
-            if (token != null && !token.isEmpty()) cache.abort(token);
-        }
+        if (token != null && !token.isEmpty()) cache.abort(token);
     }
 
     @JavascriptInterface public String engineLoadCachedSample(int bufId, String hash, int offset, int loopStart, int loopEnd, int crossfade, boolean linear, boolean levels) {
-        synchronized (this) {
-            if (handle == 0 || !loaded || bufId <= 0) return "{\"ok\":false}";
-            File file = cache.ready(hash);
-            if (file == null) return "{\"ok\":false}";
+        if (!loaded || bufId <= 0) return "{\"ok\":false}";
+        File file = cache.ready(hash);
+        if (file == null) return "{\"ok\":false}";
+        synchronized (engineLock) {
+            if (handle == 0) return "{\"ok\":false}";
             try {
                 String res = loadPreparedSample(handle, bufId, file.getAbsolutePath(), offset, loopStart, loopEnd, crossfade, linear, levels);
                 return res != null ? res : "{\"ok\":false}";
@@ -189,10 +192,11 @@ public final class NativeEngine {
     }
 
     @JavascriptInterface public String engineLoadWavBytes(int bufId, String base64) {
-        synchronized (this) {
-            if (handle == 0 || !loaded || bufId <= 0) return "{\"ok\":false}";
-            byte[] bytes = decodeBase64(base64);
-            if (bytes == null || bytes.length < 42) return "{\"ok\":false}";
+        if (!loaded || bufId <= 0) return "{\"ok\":false}";
+        byte[] bytes = decodeBase64(base64);
+        if (bytes == null || bytes.length < 42) return "{\"ok\":false}";
+        synchronized (engineLock) {
+            if (handle == 0) return "{\"ok\":false}";
             try {
                 String res = loadWavBytes(handle, bufId, bytes);
                 return res != null ? res : "{\"ok\":false}";
@@ -203,15 +207,16 @@ public final class NativeEngine {
     }
 
     @JavascriptInterface public String engineSpectrum(int id, int bins) {
-        synchronized (this) {
+        byte[] out;
+        synchronized (engineLock) {
             if (handle == 0 || !loaded) return "";
-            byte[] out = spectrum(handle, id, bins);
-            return out == null || out.length == 0 ? "" : Base64.encodeToString(out, Base64.NO_WRAP);
+            out = spectrum(handle, id, bins);
         }
+        return out == null || out.length == 0 ? "" : Base64.encodeToString(out, Base64.NO_WRAP);
     }
 
     @JavascriptInterface public String engineClock() {
-        synchronized (this) {
+        synchronized (engineLock) {
             if (handle == 0 || !loaded) return "";
             String out = clock(handle);
             return out != null ? out : "";
@@ -219,48 +224,44 @@ public final class NativeEngine {
     }
 
     @JavascriptInterface public boolean engineScheduleSeq(long atFrame, int nodeId, int kind, int paramIdx, double arg0, double arg1, float val) {
-        synchronized (this) {
+        synchronized (engineLock) {
             if (handle == 0 || !loaded || nodeId <= 0) return false;
             return scheduleSeq(handle, atFrame, nodeId, kind, paramIdx, arg0, arg1, val);
         }
     }
 
     @JavascriptInterface public void engineClearSeq() {
-        synchronized (this) {
+        synchronized (engineLock) {
             if (handle != 0 && loaded) clearSeq(handle);
         }
     }
 
     @JavascriptInterface public String engineRenderOfflineWav24(int sr, double durationSec, String cmdBase64, boolean tpdfDither) {
-        synchronized (this) {
-            if (!loaded || sr < 8000 || sr > 192000 || durationSec <= 0.0 || durationSec > 600.0) return "";
-            byte[] cmd = decodeBase64(cmdBase64);
-            if (cmd == null) return "";
-            try {
-                byte[] wav = renderOfflineWav24(sr, durationSec, cmd, tpdfDither);
-                return wav == null || wav.length == 0 ? "" : Base64.encodeToString(wav, Base64.NO_WRAP);
-            } catch (Exception e) {
-                return "";
-            }
+        if (!loaded || sr < 8000 || sr > 192000 || durationSec <= 0.0 || durationSec > 600.0) return "";
+        byte[] cmd = decodeBase64(cmdBase64);
+        if (cmd == null) return "";
+        try {
+            byte[] wav = renderOfflineWav24(sr, durationSec, cmd, tpdfDither);
+            return wav == null || wav.length == 0 ? "" : Base64.encodeToString(wav, Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "";
         }
     }
 
     @JavascriptInterface public String engineStretchPCM(String pcmBase64, int sr, int channels, double rate) {
-        synchronized (this) {
-            if (!loaded) return "";
-            byte[] pcm = decodeBase64(pcmBase64);
-            if (pcm == null || pcm.length == 0) return "";
-            try {
-                byte[] out = stretchPCM(pcm, sr, channels, rate);
-                return out == null || out.length == 0 ? "" : Base64.encodeToString(out, Base64.NO_WRAP);
-            } catch (Exception e) {
-                return "";
-            }
+        if (!loaded) return "";
+        byte[] pcm = decodeBase64(pcmBase64);
+        if (pcm == null || pcm.length == 0) return "";
+        try {
+            byte[] out = stretchPCM(pcm, sr, channels, rate);
+            return out == null || out.length == 0 ? "" : Base64.encodeToString(out, Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "";
         }
     }
 
     @JavascriptInterface public boolean engineStreamBegin(int sr, int frames, boolean dither) {
-        synchronized (this) {
+        synchronized (streamLock) {
             if (!loaded || streamHandle != 0 || sr < 8000 || sr > 192000 || frames < 1) return false;
             try {
                 if (!streamDir.isDirectory() && !streamDir.mkdirs()) return false;
@@ -274,37 +275,38 @@ public final class NativeEngine {
     }
 
     @JavascriptInterface public boolean engineStreamPush(String base64) {
-        synchronized (this) {
+        byte[] bytes = decodeBase64(base64);
+        if (bytes == null || bytes.length == 0) return false;
+        synchronized (streamLock) {
             if (!loaded || streamHandle == 0) return false;
-            byte[] bytes = decodeBase64(base64);
-            if (bytes == null || bytes.length == 0) return false;
             return streamPush(streamHandle, bytes);
         }
     }
 
     @JavascriptInterface public boolean engineStreamRender() {
-        synchronized (this) {
+        synchronized (streamLock) {
             if (!loaded || streamHandle == 0) return false;
             return streamRender(streamHandle);
         }
     }
 
     @JavascriptInterface public String engineStreamRead() {
-        synchronized (this) {
+        byte[] out;
+        synchronized (streamLock) {
             if (!loaded || streamHandle == 0) return "";
-            byte[] out = streamRead(streamHandle);
+            out = streamRead(streamHandle);
             if (out == null || out.length == 0) {
                 long s = streamHandle;
                 streamHandle = 0;
                 streamFree(s);
                 return "";
             }
-            return Base64.encodeToString(out, Base64.NO_WRAP);
         }
+        return Base64.encodeToString(out, Base64.NO_WRAP);
     }
 
     @JavascriptInterface public void engineStreamEnd() {
-        synchronized (this) {
+        synchronized (streamLock) {
             if (streamHandle != 0) {
                 long s = streamHandle;
                 streamHandle = 0;

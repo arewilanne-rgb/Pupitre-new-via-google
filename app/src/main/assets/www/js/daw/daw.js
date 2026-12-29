@@ -38,7 +38,7 @@ import { tempoCurveSection } from './tempo-curve-ui.js';
 import { bankArtsBlock } from './bank-arts-ui.js';
 import { state, update, updateQuiet, onChange, undo, redo, canUndo, canRedo, saveToCarnet, updateSettings, recoveryStatus, recoveryCopies, restoreRecovery, save as saveState } from '../state.js';
 import { encodeWavBlob } from '../wav.js';
-import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing, outputInfo } from '../audio.js';
+import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, setBusPitch, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing, outputInfo } from '../audio.js';
 import { getKey, keyShort, chordsOf, chordById, suggestChords, noteName, scaleNotes, isChordTone, mapProgression, scaleChords, chordFitsScale, FN_LABEL } from '../theory.js';
 import { inst, variantsOf, variantOf, gmOf, hitLabel, ART_INFO } from '../instruments.js';
 import { buildMidi, toBase64, parseMidi } from '../midi.js';
@@ -1418,6 +1418,8 @@ export function renderDaw(root, { go }) {
         modName:sampleMeta(inst(t.inst)?.sample)?.mark?'Experimental':null,
         modValue:modLive[t.id]??(sampleMeta(inst(t.inst)?.sample)?.mark?(t.external?.mix??0):((t.modMode||'nuance')==='vibrato'?0:1)),modMode:t.modMode||'nuance',
         onMod:(v,mode)=>modWheel(v,mode),
+        onPitch:v=>pitchWheel(v),
+        pitchRange:t.pitchRange===12?12:2,
         expressionValue:expressionLive[t.id]??1,pressureValue:pressureLive[t.id]??1,
         onExpression:v=>expressionWheel('expr',v),onPressure:v=>expressionWheel('pressure',v),
         onModMode:mode=>{update(pr=>{const x=pr.song.tracks.find(y=>y.id===selTrack);if(x)x.modMode=mode;});toast({nuance:'Roue : nuance (volume et brillance, comme le CC1 des banques orchestrales)',vibrato:'Roue : vibrato de plus en plus large',filtre:'Roue : filtre résonant qui s\'ouvre'}[mode]);},
@@ -1502,10 +1504,26 @@ export function renderDaw(root, { go }) {
     if(param==='pressure'){pressureLive[selTrack]=v;setBusPressure(selTrack,v);keyboardEl?.setPressure?.(v);}else{expressionLive[selTrack]=v;setBusExpression(selTrack,v);keyboardEl?.setExpression?.(v);}
     if(armed&&transport.playing){const last=[...recMod].reverse().find(p=>p.trackId===selTrack&&p.param===param),b=songPosition();if(!last||b-last.b>=.04||Math.abs(last.v-v)>.015)recMod.push({trackId:selTrack,param,b,v});}
   }
+  function pitchWheel(value){
+    if(!selTrack)return;
+    const v=Math.max(0,Math.min(1,value));
+    ensureAudio();
+    if(armed&&transport.playing)beginControllerTouch(selTrack,'pitch');
+    const tr=trackById(selTrack);
+    const range=tr?.pitchRange===12?12:2;
+    setBusPitch(selTrack,v,range);
+    keyboardEl?.setPitch?.(v);
+    if(armed&&transport.playing){
+      const last=[...recMod].reverse().find(p=>p.trackId===selTrack&&p.param==='pitch'),b=songPosition();
+      if(!last||b-last.b>=.03||Math.abs(last.v-v)>.01||Math.abs(v-.5)<.005)recMod.push({trackId:selTrack,param:'pitch',b,v});
+    }
+  }
   const offMidi = onMidi(msg => {
     if(keyboardEl?.liveMidi?.(msg))return;
+    if(msg.type==='pitch'){pitchWheel(msg.val);return;}
+    if(msg.type==='program')return;
     if(msg.type==='cc'&&msg.cc!==1){const tr=trackById(selTrack);if(tr&&setBankMidiCC(tr.id,tr.inst,msg.cc,msg.val)){updateQuiet(pr=>{const x=pr.song.tracks.find(t=>t.id===tr.id);if(x)x.instCtl={inst:x.inst,v:{...trackControlValues(tr.id)}};});if(msg.cc!==64)return;}}
-    if((msg.type==='cc'&&msg.cc===11)||msg.type==='pressure'){expressionWheel(msg.type==='pressure'?'pressure':'expr',msg.val);return;}
+    if((msg.type==='cc'&&msg.cc===11)||msg.type==='pressure'||msg.type==='polypressure'){expressionWheel(msg.type==='cc'?'expr':'pressure',msg.val);return;}
     if (msg.type === 'cc' && msg.cc === 1) { modWheel(msg.val); keyboardEl?.setMod(msg.val); return; }
     const release = key => { held.get(key)?.(); held.delete(key); deferred.delete(key); const m=+key.split(':')[1]; keyboardEl?.markMidi(m,[...held.keys()].some(k=>+k.split(':')[1]===m)); };
     if (msg.type === 'panic') { [...held.keys()].forEach(release); sustain.clear(); return; }
@@ -1513,7 +1531,12 @@ export function renderDaw(root, { go }) {
     const channel = msg.channel || 0;
     const key = channel + ':' + msg.note;
     if (msg.type === 'cc' && msg.cc === 64) {
-      if (msg.val >= .5) sustain.add(channel);
+      const on = msg.val >= .5;
+      if (armed && transport.playing && selTrack) {
+        beginControllerTouch(selTrack, 'sustain');
+        recMod.push({ trackId: selTrack, param: 'sustain', b: songPosition(), v: on ? 1 : 0 });
+      }
+      if (on) sustain.add(channel);
       else { sustain.delete(channel); [...deferred].filter(k => k.startsWith(channel + ':')).forEach(release); }
     } else if (msg.type === 'on') {
       release(key);
@@ -2728,13 +2751,13 @@ export function renderDaw(root, { go }) {
     const timer=setInterval(()=>{if(!finished)paint();},1000);
     (async()=>{let s=null;try{
       s=sourceSongForExport(originals);await syncBuses(s);
-      const ev=songEvents(s).concat(audioEvents(s,state.project.bpm));if(!ev.length)throw Error('Aucun son à exporter : le morceau est vide ou toutes les pistes sont muettes.');
+      const ev=songEvents(s,{bpm:state.project.bpm}).concat(audioEvents(s,state.project.bpm));if(!ev.length)throw Error('Aucun son à exporter : le morceau est vide ou toutes les pistes sont muettes.');
       const end=Math.max(...ev.map(e=>e.beat+e.dur));ev.push(...autoEvents(s,0,end));
       await new Promise(r=>setTimeout(r,30));
-      const buf=await renderOffline(ev,state.project.bpm,end,rate,songTimeMap(s,state.project.bpm),{...(mode==='raw'?{mastering:[],raw:true}:mode==='master'?{mastering:(s.mastering&&s.mastering.on!==false?(s.mastering.fx||[]).filter(f=>f&&f.type):[])}:{}),exporting:true,onProgress:x=>set(x.phase,x.p??null)});
+      const buf=await renderOffline(ev,state.project.bpm,end,rate,songTimeMap(s,state.project.bpm),{...(mode==='raw'?{mastering:[],raw:true}:mode==='master'?{mastering:(s.mastering&&s.mastering.on!==false?(s.mastering.fx||[]).filter(f=>f&&f.type):[])}:{finish:true}),exporting:true,native24:bits===24&&mode!=='raw',onProgress:x=>set(x.phase,x.p??null)});
       set('encode');await new Promise(r=>setTimeout(r,30));
       const wavBlob=encodeWavBlob(buf,{bitDepth:bits,float:bits===32,normalize:false,dither:dither&&bits!==32,attribution:creditsForSong(s,state.project.variants)}),bytes={byteLength:wavBlob.size};
-      let peak=0;for(let c=0;c<buf.numberOfChannels;c++){const d=buf.getChannelData(c);for(let i=0;i<d.length;i+=2)peak=Math.max(peak,Math.abs(d[i]));}
+      let peak=0;for(let c=0;c<buf.numberOfChannels;c++){const d=buf.getChannelData(c);for(let i=0;i<d.length;i++)peak=Math.max(peak,Math.abs(d[i]));}
       set('save');const name=baseName()+(mode==='master'?'-master':mode==='raw'?'-brut':'')+'.wav';
       await saveBlob(wavBlob,name,'audio/wav');
       finished=true;bar.value=1;title.textContent='Export terminé : '+name;
@@ -2754,18 +2777,19 @@ export function renderDaw(root, { go }) {
   async function exportStems(ids) {
     const s = sourceSongForExport(true);
     const open = { ...s, tracks: s.tracks.map(t => ({ ...t, mute: false, solo: false })) };
-    const all = songEvents(open).concat(audioEvents(open, state.project.bpm));
+    const all = songEvents(open, { bpm: state.project.bpm }).concat(audioEvents(open, state.project.bpm));
     const list = s.tracks.filter(t => (!ids || ids.includes(t.id)) && all.some(e => e.opts && e.opts.bus === t.id));
     if (!list.length) { toast('Aucune piste avec des notes à exporter'); return; }
     const end = Math.max(...all.map(e => e.beat + e.dur));
+    const stemRate = outputInfo().rate || 48000;
     stopSong();
-    syncBuses(open);
+    await syncBuses(open);
     try {
       for (let i = 0; i < list.length; i++) {
         const t = list[i];
         toast(`Rendu ${i + 1}/${list.length} : ${t.name}…`);
         const ev = all.filter(e => e.opts && e.opts.bus === t.id).concat(autoEvents(open, 0, end).filter(e => e.bus === t.id));
-        const buf = await renderOffline(ev, state.project.bpm, end, 44100, songTimeMap(song(), state.project.bpm), { mastering: [] }); // pistes séparées : sans mastering
+        const buf = await renderOffline(ev, state.project.bpm, end, stemRate, songTimeMap(song(), state.project.bpm), { mastering: [], raw: true, exporting: true }); // pistes séparées brutes : sommation exacte
         const safe = t.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'piste';
         await saveBlob(encodeWavBlob(buf, { normalize: false, attribution:creditsForSong({...s,tracks:[t]},state.project.variants) }), `${baseName()}-${String(i + 1).padStart(2, '0')}-${safe}.wav`, 'audio/wav').catch(e=>toast(e.message));
       }

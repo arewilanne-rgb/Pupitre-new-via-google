@@ -68,7 +68,7 @@ export async function importCustomIR(file, ctx) {
   const ab = await file.arrayBuffer();
   const decoded = await ctx.decodeAudioData(ab.slice(0));
   const sr = decoded.sampleRate || ctx.sampleRate || 48000;
-  const ch = Math.min(2, Math.max(1, decoded.numberOfChannels || 1));
+  const ch = Math.min(4, Math.max(1, decoded.numberOfChannels || 1));
   const totalLen = decoded.length || 0;
   if (!totalLen) throw Error('Réponse impulsionnelle vide.');
 
@@ -123,7 +123,7 @@ export async function importCustomIR(file, ctx) {
     throw Error('Réponse impulsionnelle silencieuse.');
   }
 
-  // Normalisation énergétique alignée sur studio-ir-data.js, avec plafond crête pour WAV PCM16.
+  // Normalisation énergétique alignée sur studio-ir-data.js, avec plafond crête pour WAV PCM24.
   let gain = TARGET_IR_ENERGY / Math.sqrt(meanEnergy);
   if (peak * gain > MAX_PEAK) gain = MAX_PEAK / peak;
   for (let c = 0; c < ch; c++) {
@@ -133,7 +133,7 @@ export async function importCustomIR(file, ctx) {
 
   const wavBytes = encodeWav(
     { numberOfChannels: ch, length: n, sampleRate: sr, getChannelData: c => outChans[c] },
-    { bitDepth: 16, dither: false }
+    { bitDepth: 24, dither: true }
   );
 
   const entry = {

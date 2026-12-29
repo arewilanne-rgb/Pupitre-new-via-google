@@ -62,7 +62,7 @@ test('Analyse court terme K et nouvelles valeurs du compresseur de mastering', (
   assert.ok(result.crest>5);
   const fx=proposeChain(result,-14);
   const {threshold,ratio,attack,release}=fx.find(f=>f.type==='glue').params;
-  assert.deepEqual([threshold,ratio,attack,release],[-12,'1,8:1','30 ms','0,3 s']);
+  assert.deepEqual([threshold,ratio,attack,release],[-12,'2:1','30 ms','0,3 s']);
   assert.equal(fx.at(-1).params.ceiling,-1);
 });
 

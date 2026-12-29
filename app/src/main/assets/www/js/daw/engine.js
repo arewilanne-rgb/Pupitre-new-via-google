@@ -1,7 +1,7 @@
 import {faithfulPlayback} from '../playback-fidelity.js';
 // Moteur du DAW : lecture du morceau depuis le curseur ou en boucle, bus de pistes, enregistrement MIDI.
 import {performanceSettings} from '../performance.js';
-import { setBusExpression, setTrackControls, setEmotionTrack, transport, outputDelay, ensureAudio, preload, setBusParams, retainTrackBuses, setTrackTone, setTrackExternal, setTrackFx, setTrackModMode, setMasterFx, setMastering, setSendRoom, resetTrackBus, setTrackStage, setTrackSection, setTrackAmbiance, getEngine, getVariants,prepareAmbianceRooms,cancelInstrumentPreload } from '../audio.js';
+import { setBusExpression, setTrackControls, setEmotionTrack, setStrip, setTrackGroup, transport, outputDelay, ensureAudio, preload, setBusParams, retainTrackBuses, setTrackTone, setTrackExternal, setTrackFx, setTrackModMode, setMasterFx, setMastering, setSendRoom, resetTrackBus, setTrackStage, setTrackSection, setTrackAmbiance, getEngine, getVariants,prepareAmbianceRooms,cancelInstrumentPreload, stageDepthOf } from '../audio.js';
 import { trackPlan, ambBypass } from './ambiances.js';
 import { segmentAt, layersFor, lifeKind } from './ambx.js';
 import { inst } from '../instruments.js';
@@ -59,6 +59,8 @@ export function syncBuses(song){
 function applyBuses(song,plans) {
   const currentIds=new Set(song.tracks.map(t=>t.id));for(const id of frozenBuses.keys())if(!currentIds.has(id))frozenBuses.delete(id);
   retainTrackBuses(song.tracks.map(t=>t.id));
+  const stageScale = Number.isFinite(+song.stageDepthScale) ? Math.max(0, Math.min(2, +song.stageDepthScale)) : 1;
+  const globalEmotion = Number.isFinite(+song.emotionGlobal) ? Math.max(0, Math.min(1, +song.emotionGlobal)) : 0;
   song.tracks.forEach(t => {
     // 3.18.2 : la 3.18.2 de test imposait le mode de jeu de certains presets cinéma (trémolo, pizzicato…) : retiré
     if (/^cin_/.test(t.preset || '') && ['trem', 'pizz', 'stac', 'marc', 'spic', 'accent'].includes(t.art)) t.art = null;
@@ -75,6 +77,7 @@ function applyBuses(song,plans) {
       setTrackExternal(t.id, null, {});
       setTrackStage(t.id, null, null);
       setTrackSection(t.id, false);
+      setStrip(t.id, null);
       setEmotionTrack({ id: t.id, inst: t.inst, type: 'audio' });
       return;
     }
@@ -88,10 +91,19 @@ function applyBuses(song,plans) {
     if(t.live?.inst===t.inst&&!t.freeze&&(!transport.playing||!hasAuto(t,'expr')))setBusExpression(t.id,t.live.gain??1);
     setTrackExternal(t.id,t.freeze?null:t.inst,t.external||{});
     setTrackModMode(t.id, t.modMode || 'nuance');
-    // 3.29.34 : profondeur sur la scène : celle de l'ambiance de la section, sinon celle du mixage automatique
-    setTrackStage(t.id, t.type === 'audio' || t.freeze ? null : t.inst, Number.isFinite(seg.x.stageD) ? seg.x.stageD : Number.isFinite(t.stageDepth) ? t.stageDepth : null);
+    if (typeof setTrackGroup === 'function' && t.subgroup !== undefined) setTrackGroup(t.id, t.subgroup || '');
+    // Wire AutoMix dynamicKey / studio-bus channel strip settings into audio.js
+    const stripCfg = t.strip || (t.dynamicKey ? { dynamicKey: t.dynamicKey } : null);
+    setStrip(t.id, t.freeze ? null : stripCfg);
+    // 3.29.34 : profondeur sur la scène : celle de l'ambiance de la section, sinon celle du mixage automatique, modulée par stageDepthScale de la Signature
+    const baseDepth = Number.isFinite(seg.x.stageD) ? seg.x.stageD : Number.isFinite(t.stageDepth) ? t.stageDepth : null;
+    const effectiveDepth = t.type === 'audio' || t.freeze ? null
+      : baseDepth !== null ? Math.max(0, Math.min(1, baseDepth * stageScale))
+      : stageScale !== 1 ? Math.max(0, Math.min(1, (stageDepthOf(t.inst) || 0) * stageScale))
+      : null;
+    setTrackStage(t.id, t.type === 'audio' || t.freeze ? null : t.inst, effectiveDepth);
     setTrackSection(t.id, t.type !== 'audio' && !t.freeze && stringSection(t));
-    setEmotionTrack(t);
+    setEmotionTrack(t, false, globalEmotion);
   });
   setMasterFx(song.masterFx || []);
   setMastering(song.mastering || null);
@@ -131,7 +143,7 @@ export function buildScore(song, from, bpm=transport.bpm) {
   const L = focus ? { on: true, start: focus.start, end: focus.end } : song.loop;
   if (focus && focus.only) song = { ...song, tracks: song.tracks.filter(t => t.id === focus.only) };
   if (L.on && L.end > L.start) {
-    const ev = songEvents(song, { from: L.start, to: L.end }).concat(audioEvents(song,bpm,{from:L.start,to:L.end})).map(e => ({ ...e, beat: e.beat - L.start })).concat(autoEvents(song, L.start, L.end));
+    const ev = songEvents(song, { from: L.start, to: L.end, bpm }).concat(audioEvents(song,bpm,{from:L.start,to:L.end})).map(e => ({ ...e, beat: e.beat - L.start })).concat(autoEvents(song, L.start, L.end));
     if (song.metro) metronomeEvents(L.start, L.end).forEach(e => ev.push({ ...e, beat: e.beat - L.start }));
     return { events: ev, length: L.end - L.start, loop: true, offset: L.start };
   }
@@ -139,7 +151,7 @@ export function buildScore(song, from, bpm=transport.bpm) {
   const reach = recordReach > from ? recordReach : 0;
   const end = Math.max(lastNoteEnd(song), from + BEATS_PER_BAR, reach);
   const to = reach ? Math.ceil(end / BEATS_PER_BAR) * BEATS_PER_BAR : Math.min(songLength(song), Math.ceil(end / BEATS_PER_BAR) * BEATS_PER_BAR);
-  const ev = songEvents(song, { from, to }).concat(audioEvents(song,bpm,{from,to})).map(e => ({ ...e, beat: e.beat - from })).concat(autoEvents(song, from, to));
+  const ev = songEvents(song, { from, to, bpm }).concat(audioEvents(song,bpm,{from,to})).map(e => ({ ...e, beat: e.beat - from })).concat(autoEvents(song, from, to));
   if (song.metro) metronomeEvents(from, to).forEach(e => ev.push({ ...e, beat: e.beat - from }));
   return { events: ev, length: Math.max(1, to - from), loop: false, offset: from };
 }

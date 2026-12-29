@@ -184,7 +184,10 @@ export function sceneProfile(k){return SCENE_PROFILES[sceneKey(k)];}
 export function emotionConfig(t,family,extra={}){
  const l=t.live&&t.live.inst===t.inst?t.live:{};
  if(t.type==='audio'||t.freeze||l.emotionBypass)return null;
- const amount=unit(l.emotion),lane=!!t.auto?.emotion?.length;
+ const globalAmt=Number.isFinite(extra.globalAmount)?unit(extra.globalAmount):0;
+ const explicit=l.emotion!==undefined&&l.emotion!==null;
+ const amount=explicit?unit(l.emotion):globalAmt;
+ const lane=!!t.auto?.emotion?.length;
  if(!amount&&!lane)return null;
  const hasAmbiance=!!t.ambiance||(Number(t.rev)||0)>0.18;
  return {
@@ -280,14 +283,16 @@ function frissonCandidateScore(cand){
 
 // Note onsets remain absolute until the transport subtracts the region start.
 // Evaluate the written score in beat order, even when clips were inserted out of order.
-export function scoreEmotion(events,song,resolve,valueAt){
+export function scoreEmotion(events,song,resolve,valueAt,bpm=null,map=null){
  const tracks=new Map(),energy=new Map(),groups=new Map();
  for(const t of song.tracks){
-  if(!t.live?.emotion&&!t.auto?.emotion?.length)continue;
-  const cfg=emotionConfig(t,resolve(t.inst)?.fam);
+  if(!t.live?.emotion&&!t.auto?.emotion?.length&&!(song.emotionGlobal>0))continue;
+  const cfg=emotionConfig(t,resolve(t.inst)?.fam,{globalAmount:song.emotionGlobal||0});
   if(cfg)tracks.set(t.id,{t,cfg});
  }
  if(!tracks.size)return events;
+ const effBpm=Number.isFinite(+bpm)&&+bpm>0?+bpm:Number.isFinite(+song?.bpm)&&+song.bpm>0?+song.bpm:120;
+ const toSec=b=>(map&&typeof map.bt==='function')?map.bt(b):(b*60/effBpm);
  const solo=song.tracks.some(t=>t.solo);
  const audible=new Set(song.tracks.filter(t=>!t.mute&&(!solo||t.solo)&&t.vol!==0).map(t=>t.id));
  for(const e of events){
@@ -306,17 +311,20 @@ export function scoreEmotion(events,song,resolve,valueAt){
   let prev=null;
   for(let i=0;i<notes.length;i++){
    const e=notes[i],beat=e.beat,bar=Math.floor(beat);
+   const atSec=toSec(beat),durSec=Math.max(.001,toSec(beat+e.dur)-atSec);
    const v=unit(valueAt(t.auto?.emotion||[],beat,cfg.amount));
-   const chord=Math.abs(notes[i-1]?.beat-e.beat)<.024||Math.abs(notes[i+1]?.beat-e.beat)<.024;
+   const prevDt=notes[i-1]?Math.abs(atSec-toSec(notes[i-1].beat)):Infinity;
+   const nextDt=notes[i+1]?Math.abs(toSec(notes[i+1].beat)-atSec):Infinity;
+   const chord=prevDt<.045||nextDt<.045;
    const now=energy.get(bar)||0,prior=((energy.get(bar-1)||0)+(energy.get(bar-2)||0))*.5;
    const crest=cfg.frisson&&audible.has(id)&&bar>0?unit((now/top-.52)*2.1)*unit((now-prior)/top*2.7)*unit((e.vel-.48)*2.4):0;
-   const last=!(notes[i+1]?.beat<=e.beat+e.dur+.25);
-   const n=nuance(prev,e.midi,beat,e.dur,e.vel,v,cfg.scene,chord,last,crest,cfg.detached);
+   const last=!(notes[i+1]&&toSec(notes[i+1].beat)<=atSec+durSec+.25);
+   const n=nuance(prev,e.midi,atSec,durSec,e.vel,v,cfg.scene,chord,last,crest,cfg.detached);
    e.opts.emotional=n;
-   const gap=prev?beat-prev.at:1;
-   const cadence=prev?prev.cadence*.55+Math.min(1.5,gap)*.45:Math.min(1.5,e.dur);
-   prev={midi:e.midi,at:beat,end:beat+e.dur,chord,cadence};
-   if(!cfg.frissonBass||n.octave<.28||e.midi<48||e.midi>93||e.dur<.4||e.opts.layer?.length||e.opts.stac||e.opts.pizz||cfg.family==='percu')continue;
+   const gap=prev?atSec-prev.at:1;
+   const cadence=prev?prev.cadence*.55+Math.min(1.5,gap)*.45:Math.min(1.5,durSec);
+   prev={midi:e.midi,at:atSec,end:atSec+durSec,chord,cadence};
+   if(!cfg.frissonBass||n.octave<.28||e.midi<48||e.midi>93||durSec<.2||e.opts.layer?.length||e.opts.stac||e.opts.pizz||cfg.family==='percu')continue;
    if(!resolve('vc'))continue;
    if(!candidatesByBar.has(bar))candidatesByBar.set(bar,[]);
    candidatesByBar.get(bar).push({id:String(id),e,n,cfg,t,score:frissonCandidateScore({e,n,cfg,t})});

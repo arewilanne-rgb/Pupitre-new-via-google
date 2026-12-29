@@ -320,7 +320,7 @@ function applyDecodedEnrichment(name,meta,region,buf,key,disk=false){
  if(meta?.mapped&&meta.pack)observePeak(name,region,buf,disk);
  // Lot 8 : repli sur les points de boucle WAV smpl si absents du manifeste
  if(region&&!region.loopExplicit&&region.loopStart==null&&buf.wavSmpl&&buf.wavSmpl.loopEnd>buf.wavSmpl.loopStart&&buf.wavSmpl.loopEnd<=buf.length){
-  region.loopStart=buf.wavSmpl.loopStart;region.loopEnd=buf.wavSmpl.loopEnd;if(!region.loop)region.loop='loop_continuous';
+  region.loopStart=buf.wavSmpl.loopStart;region.loopEnd=buf.wavSmpl.loopEnd;if(!region.loopMode||region.loopMode==='no_loop')region.loopMode='loop_continuous';
  }
  // Lot 1 : calibration RMS auto-makeup à la volée pour les banques déjà installées sans autoMakeupGainDb précalculé
  if(name&&meta&&meta.autoMakeupGainDb==null&&(!region||(region.art!=='__ir'&&region.trigger!=='release'&&region.trigger!=='release_key'&&(region.hivel??127)>=90))){
