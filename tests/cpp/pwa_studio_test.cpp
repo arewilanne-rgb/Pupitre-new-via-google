@@ -103,6 +103,172 @@ int main(int argc,char** argv){
   }
  }
  std::cout<<"Stopband 18-24 kHz "<<20*log10(worst)<<" dB"<<std::endl;assert(worst<.0003162);
+ // Wave 2.1: studio::eval64 SNR @ 1 kHz (>100 dB) & 15 kHz (>75 dB) + Bank16 44.1->48 kHz 10 kHz flatness (>-0.15 dB)
+ {
+  const double srIn=48000.0;
+  for(double freq : {1000.0, 15000.0}){
+   std::vector<float> sig(2048);
+   for(int i=0;i<2048;i++)sig[i]=0.5f*float(std::sin(tau*freq*i/srIn));
+   double errE=0,sigE=0;
+   for(int i=128;i<1900;i++){
+    const double pos=double(i)+0.37;
+    const int base=int(std::floor(pos));
+    const double frac=pos-base;
+    const float got=studio::eval64(&sig[base-31],1.0,frac);
+    const double ref=0.5*std::sin(tau*freq*pos/srIn);
+    const double d=double(got)-ref;
+    errE+=d*d;sigE+=ref*ref;
+   }
+   const double snr=10.0*std::log10(sigE/std::max(1e-30,errE));
+   std::cout<<"eval64 "<<freq<<" Hz SNR "<<snr<<" dB"<<std::endl;
+   assert(snr>(freq<5000.0?100.0:75.0));
+  }
+  const double sr44=44100.0,sr48=48000.0;
+  const double rate44=sr44/sr48;
+  std::vector<float> sig10k(4096);
+  for(int i=0;i<4096;i++)sig10k[i]=0.5f*float(std::sin(tau*10000.0*i/sr44));
+  double outE=0,refE=0;
+  for(int i=0;i<2048;i++){
+   const double pos=256.0+double(i)*rate44;
+   const int base=int(std::floor(pos));
+   const float got=studio::eval16(&sig10k[base-7],rate44,pos-base);
+   const double ref=0.5*std::sin(tau*10000.0*pos/sr44);
+   outE+=double(got)*got;refE+=ref*ref;
+  }
+  const double droopDb=10.0*std::log10(outE/refE);
+  std::cout<<"Bank16 44.1->48k 10 kHz level "<<droopDb<<" dB"<<std::endl;
+  assert(droopDb>-0.15&&droopDb<0.15);
+ }
+ // Wave 2.2: StudioRoom Jot HF uniformity & 8 s hall brightness (rt=8, high=1)
+ {
+  Engine e(48000);std::unique_ptr<Node> r(createNode(e,NodeType::Room,{}));
+  set(*r,0,8.f);set(*r,1,1.f);set(*r,2,0.2f);set(*r,3,0.f);set(*r,4,1.0f);set(*r,5,0.2f);set(*r,6,1.0f);set(*r,7,40.f);
+  // Alternate high-frequency chirp/impulse energy & measure late tail (1.5-2.0 s) LF vs HF balance
+  double earlyE=0,lateE=0;
+  for(int k=0;k<800;k++){
+   auto& in=r->inputBus[0];in.channels=2;in.silent=false;
+   for(int i=0;i<128;i++){
+    const int n=k*128+i;
+    const float x=n<128?0.5f*float(std::sin(tau*6000.0*n/48000.0)):0.f;
+    in.ch[0][i]=in.ch[1][i]=x;
+   }
+   r->process(k*128);
+   const auto& out=r->outputBus[0];
+   for(int i=0;i<128;i++){
+    const float y=out.ch[0][i];
+    assert(std::isfinite(y)&&std::abs(y)<4.f);
+    if(k>=50&&k<150)earlyE+=double(y)*y;
+    if(k>=600&&k<750)lateE+=double(y)*y;
+   }
+  }
+  const double ratioDb=10.0*std::log10((lateE/150.0)/std::max(1e-20,earlyE/100.0));
+  std::cout<<"StudioRoom 8s high=1 6kHz tail decay (1.6s vs 0.25s) "<<ratioDb<<" dB"<<std::endl;
+  // For RT60=8 s, 1.35 s decay is ~-10.1 dB; with Jot HF uniformity (no 2s cap), must stay well above -20 dB
+  assert(earlyE>1e-4&&ratioDb>-20.0&&ratioDb<-4.0);
+ }
+ // Wave 2.3: StudioDynamics zero RMS drift after +12 dBFS burst + long silence
+ {
+  Engine e(48000);std::unique_ptr<Node> d(createNode(e,NodeType::Pro,{}));
+  set(*d,0,-18.f);set(*d,1,4.f);set(*d,2,2.f);set(*d,3,30.f);
+  for(int k=0;k<400;k++){
+   auto& in=d->inputBus[0];in.channels=2;in.silent=(k>=40);
+   for(int i=0;i<128;i++){
+    const float x=k<40?4.f*float(std::sin(tau*440.0*(k*128+i)/48000.0)):0.f;
+    in.ch[0][i]=in.ch[1][i]=x;
+   }
+   d->process(k*128);
+  }
+  auto& in=d->inputBus[0];in.channels=2;in.silent=false;
+  for(int i=0;i<128;i++)in.ch[0][i]=in.ch[1][i]=0.01f;
+  d->process(400*128);
+  const float outSample=d->outputBus[0].ch[0][127];
+  std::cout<<"StudioDynamics post-burst recovery gain "<<(outSample/0.01f)<<std::endl;
+  assert(outSample>0.0098f&&outSample<0.0102f);
+ }
+ // Wave 2.4: TruePeakLimiterNode catches [-1,+1,+1,-1] 4x ISP within ceiling & unity-mono crossfeed
+ {
+  Engine e(48000);std::unique_ptr<Node> lim(createNode(e,NodeType::TruePeakLimiter,{}));
+  set(*lim,0,-1.0f);set(*lim,1,0.08f);set(*lim,2,0.0f);
+  const float ceil=std::pow(10.f,-1.f/20.f);
+  static constexpr float pat[4]={-1.f,1.f,1.f,-1.f};
+  double maxOut=0,maxMid=0;
+  for(int k=0;k<60;k++){
+   auto& in=lim->inputBus[0];in.channels=2;in.silent=false;
+   for(int i=0;i<128;i++){const float x=pat[(k*128+i)&3];in.ch[0][i]=in.ch[1][i]=x;}
+   lim->process(k*128);
+   const auto& out=lim->outputBus[0];
+   for(int i=0;i<128;i++){
+    const float y=std::fabs(out.ch[0][i]);
+    if(y>maxOut)maxOut=y;
+    if(k>=20){
+     const float y1=out.ch[0][i],y2=out.ch[0][(i+1)&127];
+     if(y1>0.1f&&y2>0.1f)maxMid=std::max(maxMid,double(y1));
+    }
+   }
+  }
+  // Steady-state amplitude of [-1,+1,+1,-1] has true peak sqrt(2) -> must reduce below ceil/sqrt(2)+eps
+  std::cout<<"TPL ISP [-1,+1,+1,-1] maxOut="<<maxOut<<" steady="<<maxMid<<" expected<="<<(ceil/std::sqrt(2.f)+0.02f)<<std::endl;
+  assert(maxOut<=ceil+1e-5f&&maxMid<=ceil/std::sqrt(2.f)+0.02f);
+
+  // Unity-mono crossfeed check
+  Engine ec(48000);std::unique_ptr<Node> lc(createNode(ec,NodeType::TruePeakLimiter,{}));
+  set(*lc,0,0.0f);set(*lc,2,-6.0f);
+  setNodeAttr(lc.get(),15,1.0); // crossfeed on
+  double monoDiff=0;
+  const float lin=std::pow(10.f,-6.f/20.f);
+  std::vector<float> origSum(128*40,0.f),gotSum(128*40,0.f);
+  for(int k=0;k<40;k++){
+   auto& in=lc->inputBus[0];in.channels=2;in.silent=false;
+   for(int i=0;i<128;i++){
+    const float l=0.5f*float(std::sin(tau*250.0*(k*128+i)/48000.0));
+    const float r=0.3f*float(std::cos(tau*180.0*(k*128+i)/48000.0));
+    in.ch[0][i]=l;in.ch[1][i]=r;
+    origSum[k*128+i]=(l+r)*lin;
+   }
+   lc->process(k*128);
+   const auto& out=lc->outputBus[0];
+   for(int i=0;i<128;i++)gotSum[k*128+i]=out.ch[0][i]+out.ch[1][i];
+  }
+  const int delay=240+8; // 5 ms lookahead + 8-sample 16-tap sinc delay
+  for(int idx=2048;idx<128*40;idx++)monoDiff=std::max(monoDiff,double(std::fabs(gotSum[idx]-origSum[idx-delay])));
+  std::cout<<"TPL crossfeed unity-mono max diff "<<monoDiff<<std::endl;
+  assert(monoDiff<1e-4);
+ }
+ // Wave 2.5: ConvolverNode in studioOffline=true renders >0.5 s Tier-2 IR tail deterministically with convolverLate==0
+ {
+  Engine e(48000);e.studioOffline=true;
+  const int irLen=48000; // 1.0 s IR (reaches Tier-2)
+  std::vector<float> ir(irLen,0.f);
+  ir[0]=1.f;ir[30000]=0.5f; // impulse at 0.625 s (>0.5 s)
+  std::vector<uint8_t> cmd;
+  auto u8=[&](uint8_t v){cmd.push_back(v);};
+  auto u16=[&](uint16_t v){u8(v&255);u8((v>>8)&255);};
+  auto u32=[&](uint32_t v){for(int i=0;i<4;i++)u8((v>>(8*i))&255);};
+  auto f32=[&](float v){uint32_t x;std::memcpy(&x,&v,4);u32(x);};
+  auto f64=[&](double v){uint64_t x;std::memcpy(&x,&v,8);for(int i=0;i<8;i++)u8((x>>(8*i))&255);};
+  u8(13);u32(1);u16(1);u32(irLen);f64(48000.0);u8(1);for(float s:ir)f32(s); // buf 1 = IR
+  u8(13);u32(2);u16(1);u32(128);f64(48000.0);u8(1);for(int i=0;i<128;i++)f32(i==0?0.5f:0.f); // buf 2 = dry impulse
+  u8(1);u32(10);u8(2);u16(0);  // BufferSource 10
+  u8(8);u32(10);u32(2);u8(0);
+  u8(1);u32(11);u8(11);u16(0); // Convolver 11
+  u8(8);u32(11);u32(1);u8(0); // normalize=0
+  u8(2);u32(10);u16(0);u32(11);u16(0);
+  u8(2);u32(11);u16(0);u32(1);u16(0);
+  u8(10);u32(10);f64(0.0);f64(0.0);f64(-1.0);
+  std::string err;
+  assert(decodeAndSubmit(e,cmd.data(),cmd.size(),err));
+  std::vector<float> out(128*2,0.f);
+  float peakAt625=0.f;
+  for(int q=0;q<260;q++){
+   e.renderQuanta(out.data(),1);
+   if(q>=230&&q<=240){
+    for(int i=0;i<128;i++)peakAt625=std::max(peakAt625,std::fabs(out[i*2]));
+   }
+  }
+  const int late=e.stats.convolutionLate.load(std::memory_order_relaxed);
+  std::cout<<"Offline Convolver Tier-2 peak@0.625s="<<peakAt625<<" late="<<late<<std::endl;
+  assert(peakAt625>0.1f&&late==0);
+ }
  assert(argc==2);std::ifstream fs(argv[1],std::ios::binary);
  std::vector<uint8_t> cmd((std::istreambuf_iterator<char>(fs)),{});
  Stream45 session(std::tmpfile(),48000,48000*240,false);std::string err;
