@@ -20,8 +20,8 @@ android {
         applicationId = (findProperty("appId") as String?) ?: "fr.pupitre.atelier.cinematic"
         minSdk = 24
         targetSdk = 36
-        versionCode = 227
-        versionName = "5.7.2"
+        versionCode = 228
+        versionName = "5.8.0"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
     }
