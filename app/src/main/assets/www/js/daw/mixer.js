@@ -1,6 +1,6 @@
 // Table de mixage du DAW : une tranche par piste (fader, panoramique, mute, solo, vu-mètre) et le master.
 import { h, svg, ICONS, haptic, toast, sheet } from '../ui.js';
-import { busLevel, masterLevel, setVolume, transport, setTrackStage, stageDepthOf } from '../audio.js';
+import { busLevel, masterLevel, activeVoices, setVolume, transport, setTrackStage, stageDepthOf } from '../audio.js';
 import { state, update, updateSettings, save } from '../state.js';
 import { inst } from '../instruments.js';
 import { syncBuses } from './engine.js';
@@ -94,6 +94,9 @@ function fader(value, onInput, onCommit, label) {
     track.addEventListener('pointerup', up);
     track.addEventListener('pointercancel', up);
   });
+  track.addEventListener('dblclick', () => {
+    v = 1; place(1); onInput(1); onCommit(1); haptic('select');
+  });
   track.addEventListener('keydown', e => {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { v = Math.max(0, Math.min(MAX, v + (e.key === 'ArrowUp' ? 0.05 : -0.05))); place(v); onInput(v); onCommit(v); }
   });
@@ -105,16 +108,24 @@ export function mixerPanel({ onSelect } = {}) {
   const el = h('div', { class: 'mixer' });
   const meters = [];
   let raf = 0;
+  const makeMeter = id => {
+    const bar = h('span', { class: 'mx-bar' });
+    const peakEl = h('i', { class: 'mx-peak' });
+    const clipEl = h('b', { class: 'mx-clip', title: 'Écrêtage (toucher pour effacer)' });
+    const mObj = { id, el: bar, peakEl, clipEl, k: -1, pk: -1, peakK: 0, peakAt: 0, hot: false, clipped: false };
+    const box = h('div', { class: 'mx-meter', onclick: () => { mObj.clipped = false; clipEl.classList.remove('on'); } }, bar, peakEl, clipEl);
+    meters.push(mObj);
+    return box;
+  };
   const draw = () => {
+    const prevScroll = el.scrollLeft;
     const song = state.project.song;
     el.innerHTML = '';
     meters.length = 0;
     song.tracks.forEach(t => {
       const I = inst(t.inst);
       const val = h('span', { class: 'mx-db mono' }, dB(t.vol));
-      const meter = h('div', { class: 'mx-meter' }, h('span'));
-      meters.push({ id: t.id, el: meter.firstChild });
-      const live = t;
+      const meter = makeMeter(t.id);
       const depth = Number.isFinite(t.stageDepth) ? t.stageDepth : (stageDepthOf(t.inst) ?? 0.35);
       el.append(h('section', { class: 'strip' + (t.mute ? ' muted' : '') + (t.solo ? ' solo' : ''), style: { '--tc': t.color } },
         h('button', { class: 'mx-name', onclick: () => onSelect && onSelect(t.id) }, h('b', {}, t.name), h('small', {}, t.type==='audio'?'Audio':I ? I.nom : '')),
@@ -126,6 +137,7 @@ export function mixerPanel({ onSelect } = {}) {
             type: 'range', min: '-1', max: '1', step: '0.05', value: t.pan || 0, class: 'range', id: 'pan-' + t.id, 'aria-label': 'Panoramique ' + t.name,
             oninput: e => { e.target.nextSibling.textContent = panLabel(+e.target.value); syncBuses({ ...state.project.song, tracks: state.project.song.tracks.map(x => x.id === t.id ? { ...x, pan: +e.target.value } : x) }); },
             onchange: e => { const v = +e.target.value; update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.pan = v; }); },
+            ondblclick: e => { e.target.value = '0'; e.target.nextSibling.textContent = 'C'; haptic('select'); syncBuses({ ...state.project.song, tracks: state.project.song.tracks.map(x => x.id === t.id ? { ...x, pan: 0 } : x) }); update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.pan = 0; }); },
           }),
           h('span', { class: 'mx-panval mono' }, panLabel(t.pan || 0))),
         h('div', { class: 'mx-pan', title: 'Distance 3D sur la scène (Devant / Milieu / Fond)' },
@@ -145,8 +157,7 @@ export function mixerPanel({ onSelect } = {}) {
     });
     // tranche master
     const mval = h('span', { class: 'mx-db mono' }, dB(state.settings.volume));
-    const mmeter = h('div', { class: 'mx-meter' }, h('span'));
-    meters.push({ id: '__master', el: mmeter.firstChild });
+    const mmeter = makeMeter('__master');
     el.append(h('section', { class: 'strip master' },
       h('div', { class: 'mx-name' }, h('b', {}, 'Master'), h('small', {}, 'Sortie')),
       h('button', { class: 'btn small mx-fx mx-auto', title: 'Volumes, panoramiques et espace réglés d\'après le rôle de chaque piste', onclick: () => openAutoMix({ onApplied: () => draw() }) }, svg(ICONS.wand), 'Mixage auto'),
@@ -161,29 +172,48 @@ export function mixerPanel({ onSelect } = {}) {
         fader(state.settings.volume, v => { setVolume(v); mval.textContent = dB(v); }, v => updateSettings(x => { x.volume = Math.round(v * 100) / 100; }), 'Volume général'),
         mmeter),
       mval));
+    el.scrollLeft = prevScroll;
+    if (prevScroll > 0 && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => { if (el.isConnected) el.scrollLeft = prevScroll; });
+    }
   };
-  // vu-mètres : échelle verticale (transform, sans recalcul de mise en page), 30 images/s en lecture,
-  // remis à zéro puis en veille à l'arrêt
+  // vu-mètres : échelle verticale (transform, sans recalcul de mise en page), 30 images/s en lecture
+  // ou lorsqu'une voix live joue, avec maintien crête 1,2 s et voyant clip réinitialisable au toucher
   let last = 0, idle = false, idleT = 0;
   const tick = now => {
-    const playing = transport.playing;
-    if (playing || !idle) {
-      if (playing && now - last < 33) { raf = requestAnimationFrame(tick); return; }
+    const liveActive = transport.playing || activeVoices() > 0;
+    if (liveActive || !idle) {
+      if (liveActive && now - last < 33) { raf = requestAnimationFrame(tick); return; }
       last = now;
       meters.forEach(m => {
-        const lv = playing ? (m.id === '__master' ? masterLevel() : busLevel(m.id)) : 0;
+        const lv = liveActive ? (m.id === '__master' ? masterLevel() : busLevel(m.id)) : 0;
         const k = Math.min(1, Math.max(0, (20 * Math.log10(Math.max(lv, 1e-4)) + 48) / 48));
         const key = Math.round(k * 200);
         if (m.k !== key) { m.k = key; m.el.style.transform = `scaleY(${key / 200})`; }
         const hot = lv > 0.9;
         if (m.hot !== hot) { m.hot = hot; m.el.classList.toggle('hot', hot); }
+        if (k >= m.peakK) { m.peakK = k; m.peakAt = now; }
+        else if (now - m.peakAt > 1200) { m.peakK = Math.max(k, m.peakK - 0.015); }
+        const pk = Math.round(m.peakK * 200);
+        if (m.pk !== pk) {
+          m.pk = pk;
+          m.peakEl.style.bottom = (pk / 2) + '%';
+          m.peakEl.style.opacity = m.peakK > 0.01 ? '1' : '0';
+        }
+        if (lv >= 0.995 && !m.clipped) {
+          m.clipped = true;
+          m.clipEl.classList.add('on');
+        }
       });
-      idle = !playing;
+      idle = !liveActive;
     }
-    if (playing) raf = requestAnimationFrame(tick);
+    if (liveActive) raf = requestAnimationFrame(tick);
     else idleT = setTimeout(() => { raf = requestAnimationFrame(tick); }, 250);
   };
-  const wake = () => { idle = false; clearTimeout(idleT); cancelAnimationFrame(raf); raf = requestAnimationFrame(tick); };
+  const wake = () => {
+    if (transport.playing) meters.forEach(m => { m.clipped = false; m.clipEl.classList.remove('on'); });
+    idle = false; clearTimeout(idleT); cancelAnimationFrame(raf); raf = requestAnimationFrame(tick);
+  };
   document.addEventListener('transport', wake);
   draw();
   raf = requestAnimationFrame(tick);

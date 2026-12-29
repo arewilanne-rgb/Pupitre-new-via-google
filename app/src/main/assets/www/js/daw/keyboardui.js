@@ -5,7 +5,7 @@ import { noteName } from '../theory.js';
 import { pianoKeys } from './keys.js';
 import { keyboardPrefs } from './keyboardprefs.js';
 
-export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=false,onLiveOpen=()=>{},livePane=0,onLivePane=()=>{},prefs,savePrefs,onDown,key,highlight=()=>'',label=null,onScale=null,scaleName='',modValue=1,modName=null,modMode='nuance',onMod=null,onModMode=null,expressionValue=1,pressureValue=1,onExpression=null,onPressure=null,trackName='',full=false,playing=false,recording=false,onFull=()=>{},onPlay=()=>{},onRecord=()=>{},onPanic=()=>{},onClose=()=>{},onInstrument=null,availableHeight=()=>innerHeight-180,optionsOpen=false,onOptionsOpen=()=>{},chordPads=null}={}) {
+export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=false,onLiveOpen=()=>{},livePane=0,onLivePane=()=>{},prefs,savePrefs,onDown,key,highlight=()=>'',label=null,onScale=null,scaleName='',modValue=1,modName=null,modMode='nuance',onMod=null,onModMode=null,onPitch=null,pitchRange=2,expressionValue=1,pressureValue=1,onExpression=null,onPressure=null,trackName='',full=false,playing=false,recording=false,onFull=()=>{},onPlay=()=>{},onRecord=()=>{},onPanic=()=>{},onClose=()=>{},onInstrument=null,availableHeight=()=>innerHeight-180,optionsOpen=false,onOptionsOpen=()=>{},chordPads=null}={}) {
   let settings=keyboardPrefs(prefs),destroyed=false,piano=null,pedal=false,layoutFrame=0,resizeCleanup=null;
   const root=h('div',{class:'kb-panel'+(full?' full':''),'aria-label':'Panneau du clavier'});
   const handle=h('div',{class:'kb-resize',role:'separator',tabindex:'0','aria-orientation':'horizontal','aria-label':'Redimensionner la hauteur du clavier'},h('i'),h('span',{},'Glisse vers le haut pour agrandir'));
@@ -110,8 +110,36 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=fa
   modeBtn.addEventListener('click',()=>{const ks=Object.keys(MODES);mode=ks[(ks.indexOf(mode)+1)%ks.length];haptic('select');drawWheel();onModMode&&onModMode(mode);});
   const wheelCol=h('div',{class:'kbw'},h('span',{class:'kbw-title'},'Mod'),wheel,modVal,modeBtn);
   drawWheel();
+  // Roue de Pitch Bend avec rappel à ressort au centre (0,5)
+  let pitchV=0.5;
+  const pitchFill=h('i',{class:'kbw-fill'}),pitchMark=h('b',{class:'kbw-mark'});
+  const pitchWheelEl=h('div',{class:'kbw-wheel',role:'slider',tabindex:'0','aria-label':'Roue de pitch bend','aria-valuemin':'-100','aria-valuemax':'100'},h('span',{class:'kbw-ridges'}),pitchFill,pitchMark);
+  const pitchVal=h('output',{class:'mono kbw-val'});
+  const drawPitch=()=>{
+    const p=pitchV*100;
+    pitchMark.style.bottom='calc('+p+'% - 3px)';
+    if(pitchV>=0.5){pitchFill.style.bottom='50%';pitchFill.style.top='auto';pitchFill.style.height=((pitchV-0.5)*100)+'%';}
+    else{pitchFill.style.bottom=(pitchV*100)+'%';pitchFill.style.top='auto';pitchFill.style.height=((0.5-pitchV)*100)+'%';}
+    const st=(pitchV-0.5)*2*(pitchRange||2);
+    pitchWheelEl.setAttribute('aria-valuenow',String(Math.round((pitchV-0.5)*200)));
+    pitchVal.textContent=(st>0.05?'+':st<-0.05?'−':'')+Math.abs(st).toFixed(1).replace('.',',');
+  };
+  const setPitchV=v=>{pitchV=Math.max(0,Math.min(1,v));drawPitch();onPitch&&onPitch(pitchV);};
+  pitchWheelEl.addEventListener('pointerdown',e=>{
+    e.preventDefault();try{pitchWheelEl.setPointerCapture(e.pointerId);}catch(_){/* WebView */}
+    const r=pitchWheelEl.getBoundingClientRect(),y0=e.clientY,v0=pitchV;
+    const move=ev=>setPitchV(v0+(y0-ev.clientY)/Math.max(60,r.height));
+    const up=()=>{pitchWheelEl.removeEventListener('pointermove',move);pitchWheelEl.removeEventListener('pointerup',up);pitchWheelEl.removeEventListener('pointercancel',up);setPitchV(0.5);};
+    pitchWheelEl.addEventListener('pointermove',move);pitchWheelEl.addEventListener('pointerup',up);pitchWheelEl.addEventListener('pointercancel',up);
+  });
+  pitchWheelEl.addEventListener('keydown',e=>{
+    if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();setPitchV(pitchV+(e.key==='ArrowUp'?0.05:-0.05));}
+    else if(e.key==='Home'||e.key==='0'){e.preventDefault();setPitchV(0.5);}
+  });
+  const pitchCol=h('div',{class:'kbw kbw-pitch'},h('span',{class:'kbw-title'},'Pitch'),pitchWheelEl,pitchVal);
+  drawPitch();
   const padsBox=h('div',{class:'kb-pads'});
-  const playRow=h('div',{class:'kb-play'},onMod?wheelCol:null,viewport,padsBox);
+  const playRow=h('div',{class:'kb-play'},onPitch?pitchCol:null,onMod?wheelCol:null,viewport,padsBox);
   function setMode(m){
     kbMode=m;haptic('select');
     modeKeys.classList.toggle('on',m==='keys');modeChords.classList.toggle('on',m==='chords');
@@ -128,6 +156,7 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=fa
   root.append(handle,toolbar,sizebar,options,liveDock,playRow,nav);
   root.liveMidi=msg=>{if(!live&&liveConfigured&&liveFactory&&msg.type==='cc'&&msg.cc!==64){ensureLive();live.hidden=true;playRow.append(live);}return live?.midi(msg)||false;};root.liveTrack=()=>live?.currentTrack?.();
   root.setMod=v=>{modV=Math.max(0,Math.min(1,v));drawWheel();};
+  root.setPitch=v=>{pitchV=Math.max(0,Math.min(1,v));drawPitch();};
   const keyVelocity=(m,v)=>onDown(m,settings.dynamics?v:settings.velocity);
   function drawKeys() {
     piano?.destroy();pedal=false;sustain.classList.remove('on');sustain.setAttribute('aria-pressed','false');viewport.innerHTML='';

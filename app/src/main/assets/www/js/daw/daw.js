@@ -1418,6 +1418,8 @@ export function renderDaw(root, { go }) {
         modName:sampleMeta(inst(t.inst)?.sample)?.mark?'Experimental':null,
         modValue:modLive[t.id]??(sampleMeta(inst(t.inst)?.sample)?.mark?(t.external?.mix??0):((t.modMode||'nuance')==='vibrato'?0:1)),modMode:t.modMode||'nuance',
         onMod:(v,mode)=>modWheel(v,mode),
+        onPitch:v=>pitchWheel(v),
+        pitchRange:t.pitchRange===12?12:2,
         expressionValue:expressionLive[t.id]??1,pressureValue:pressureLive[t.id]??1,
         onExpression:v=>expressionWheel('expr',v),onPressure:v=>expressionWheel('pressure',v),
         onModMode:mode=>{update(pr=>{const x=pr.song.tracks.find(y=>y.id===selTrack);if(x)x.modMode=mode;});toast({nuance:'Roue : nuance (volume et brillance, comme le CC1 des banques orchestrales)',vibrato:'Roue : vibrato de plus en plus large',filtre:'Roue : filtre résonant qui s\'ouvre'}[mode]);},
@@ -1510,6 +1512,7 @@ export function renderDaw(root, { go }) {
     const tr=trackById(selTrack);
     const range=tr?.pitchRange===12?12:2;
     setBusPitch(selTrack,v,range);
+    keyboardEl?.setPitch?.(v);
     if(armed&&transport.playing){
       const last=[...recMod].reverse().find(p=>p.trackId===selTrack&&p.param==='pitch'),b=songPosition();
       if(!last||b-last.b>=.03||Math.abs(last.v-v)>.01||Math.abs(v-.5)<.005)recMod.push({trackId:selTrack,param:'pitch',b,v});

@@ -964,9 +964,12 @@ body.in-daw .tabbar { display: none; }
 .fader-thumb::after { content: ''; position: absolute; top: 10px; left: 4px; right: 4px; height: 1px; background: var(--bg); }
 .fader-fill { position: absolute; bottom: 0; width: 100%; background: transparent; background: color-mix(in srgb, var(--tc) 16%, transparent); }
 .fader-unity { position: absolute; left: -4px; right: -4px; height: 1px; background: var(--brass); }
-.mx-meter { position: relative; width: 8px; background: var(--bg); border-radius: 3px; overflow: hidden; }
-.mx-meter span { position: absolute; width: 100%; bottom: 0; height: 100%; background: var(--good); transform: scaleY(0); transform-origin: 50% 100%; will-change: transform; }
+.mx-meter { position: relative; width: 10px; background: var(--bg); border-radius: 3px; overflow: hidden; cursor: pointer; }
+.mx-meter .mx-bar, .mx-meter span { position: absolute; width: 100%; bottom: 0; height: 100%; background: var(--good); transform: scaleY(0); transform-origin: 50% 100%; will-change: transform; }
 .mx-meter span.hot { background: var(--bad); }
+.mx-meter .mx-peak { position: absolute; left: 0; right: 0; height: 2px; bottom: 0; background: var(--brass-hi); opacity: 0; pointer-events: none; }
+.mx-meter .mx-clip { position: absolute; top: 0; left: 0; right: 0; height: 4px; background: var(--bad); opacity: 0; transition: opacity .12s; pointer-events: none; }
+.mx-meter .mx-clip.on { opacity: 1; }
 .mx-db { font-size: 10px; text-align: center; }
 .mx-ms { display: flex; gap: 5px; }
 .mix-btn { flex: 1; height: 28px; border-radius: 4px; font-size: 12px; background: var(--bg); color: var(--muted); }
@@ -1042,6 +1045,7 @@ body.in-daw .tabbar { display: none; }
   .mx-name { font-size: 13px; }
   .mix-btn { height: 36px; }
   .pr-tools .btn, .seg.tiny .seg-btn { min-height: 44px; }
+  .live-chip, .live-emo-frisson { min-height: 36px; padding: 0 10px; }
   .pr-velrow { height: 80px; }
   .sheet { max-width: 760px; }
   .screen { max-width: 960px; }
@@ -1369,6 +1373,7 @@ body.in-daw .tabbar { display: none; }
 .kbw-wheel { position: relative; flex: 1; width: 34px; min-height: 60px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line-2); overflow: hidden; touch-action: none; cursor: ns-resize; box-shadow: inset 0 6px 10px -6px rgba(0, 0, 0, 0.8), inset 0 -6px 10px -6px rgba(0, 0, 0, 0.8); }
 .kbw-ridges { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: repeating-linear-gradient(180deg, transparent 0 7px, var(--line-2) 7px 9px); background: repeating-linear-gradient(180deg, transparent 0 7px, color-mix(in srgb, var(--line-2) 70%, transparent) 7px 9px); background-position: 0 var(--roll, 0px); opacity: 0.8; }
 .kbw-fill { position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(0deg, transparent, transparent); background: linear-gradient(0deg, color-mix(in srgb, var(--brass) 45%, transparent), color-mix(in srgb, var(--brass) 12%, transparent)); pointer-events: none; }
+.kbw-pitch .kbw-fill { background: color-mix(in srgb, #5ec8e8 36%, transparent); }
 .kbw-mark { position: absolute; left: 3px; right: 3px; height: 6px; border-radius: 3px; background: var(--brass-hi); box-shadow: 0 0 8px var(--brass); pointer-events: none; }
 .kbw-val { font-size: 10px; color: var(--muted); }
 .kbw-mode { font-size: 10.5px; font-weight: 700; color: var(--brass-hi); border: 1px solid var(--line-2); border-radius: 8px; padding: 3px 4px; width: 100%; background: var(--bg); }
