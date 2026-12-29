@@ -3,6 +3,8 @@
 #include "studio_kernel.h"
 #include <cfloat>
 #include <climits>
+#include <mutex>
+#include <unordered_map>
 
 #include "pwa.h"
 #include "pwa_disk.h"
@@ -1290,9 +1292,34 @@ std::vector<float> basicCoefs(int type, int n) {
     return b;
 }
 
+// Tables des formes de base, immuables par fréquence d'échantillonnage (sûres multi-threads, zéro verrou sur le fil audio).
+struct BasicWaves {
+    PeriodicWave* w[4] = {};
+    ~BasicWaves() {
+        for (int t = 0; t < 4; ++t) delete w[t];
+    }
+};
+const BasicWaves& basicWaves(double sr) {
+    static std::mutex mu;
+    static std::unordered_map<int, std::unique_ptr<BasicWaves>> cache;
+    const int key = int(std::lround(sr));
+    std::lock_guard<std::mutex> lk(mu);
+    auto it = cache.find(key);
+    if (it != cache.end()) return *it->second;
+    auto bw = std::make_unique<BasicWaves>();
+    const int n = (sr <= 24000 ? 2048 : (sr <= 88200 ? 4096 : 16384)) / 2;
+    for (int t = 0; t < 4; ++t) {
+        bw->w[t] = buildWave(sr, std::vector<float>(size_t(n), 0.f), basicCoefs(t, n), false);
+    }
+    const BasicWaves& ref = *bw;
+    cache.emplace(key, std::move(bw));
+    return ref;
+}
+
 struct OscillatorNode : Scheduled {
     int otype = 0;
     PeriodicWave* custom = nullptr;
+    const BasicWaves* cachedWaves = nullptr;
     double phase = 0;
     bool primed = false;
 
@@ -1301,6 +1328,7 @@ struct OscillatorNode : Scheduled {
         params.emplace_back(new Param(440, -nyq, nyq));
         params.emplace_back(new Param(0, -153600, 153600));
         for (auto& p : params) p->owner = this;
+        cachedWaves = &basicWaves(e.sampleRate);
     }
     void onCollect() override {
         if (custom) eng.trash(custom);
@@ -1308,24 +1336,6 @@ struct OscillatorNode : Scheduled {
     }
     void process(int64_t frame) override;
 };
-
-// Tables des formes de base, construites une fois (fil des commandes).
-struct BasicWaves {
-    PeriodicWave* w[4] = {};
-};
-BasicWaves& basicWaves(double sr) {
-    static BasicWaves bw;
-    static double rate = 0;
-    if (rate != sr) {
-        for (int t = 0; t < 4; ++t) {
-            delete bw.w[t];
-            const int n = (sr <= 24000 ? 2048 : (sr <= 88200 ? 4096 : 16384)) / 2;
-            bw.w[t] = buildWave(sr, std::vector<float>(size_t(n), 0.f), basicCoefs(t, n), false);
-        }
-        rate = sr;
-    }
-    return bw;
-}
 
 void OscillatorNode::process(int64_t frame) {
     Bus& out = outputBus[0];
@@ -1338,7 +1348,7 @@ void OscillatorNode::process(int64_t frame) {
     // Chromium : pendant le premier quantum joué, l'oscillateur lit les valeurs de fréquence depuis le début du
     // quantum (indice 0) pour sa première trame jouée, et non depuis l'indice de cette trame.
     const int shift = primed ? 0 : a;
-    PeriodicWave* w = custom ? custom : basicWaves(eng.sampleRate).w[otype & 3];
+    PeriodicWave* w = custom ? custom : cachedWaves->w[otype & 3];
     const int N = w->size;
     const double sr = eng.sampleRate;
     const double scale = N / sr;

@@ -19,6 +19,28 @@ export function waveInfo(ab){
  const nFrames=frames/fmt.align;if(loop&&loop.loopEnd>nFrames)loop=loop.loopStart<nFrames?{loopStart:loop.loopStart,loopEnd:nFrames}:null;
  return {...fmt,format:'wav',frames:nFrames,...loop};
 }
+export function inferImportedBankFamily(name, program = null, isSf2 = false){
+ const s=String(name||'').toLowerCase();
+ if(/(drum|perc|kit|kick|snare|taiko|timpani|tom|cym|gong|hit|boom|impact)/.test(s))return 'percu';
+ if(/(violin|violon|cello|violoncelle|viola|alto\b|contrebasse|double.?bass|string|corde|fiddle|chamber|erhu|nyckelharpa)/.test(s))return 'cordes';
+ if(/(piano|felt|upright|grand|celesta|clav|harpsi|organ|orgue|rhodes|wurli|electric.?piano|key)/.test(s))return 'claviers';
+ if(/(flute|flûte|oboe|hautbois|clarinet|bassoon|basson|sax|piccolo|recorder|woodwind|bois|duduk|shakuhachi)/.test(s))return 'bois';
+ if(/(horn|cor\b|trumpet|trompette|trombone|tuba|brass|cuivre|flugel|euphonium)/.test(s))return 'cuivres';
+ if(/(choir|choeur|chœur|vocal|voice|voix|soprano|tenor|chant|singer)/.test(s))return 'voix';
+ if(/(harp|harpe|guitar|guitare|lute|luth|pizz|pluck|koto|sitar|mandolin|banjo|oud|cymbalum)/.test(s))return 'pincees';
+ if(/(synth|pad|lead|arp|sub|drone|braam|riser|fx|sfx)/.test(s))return 'synthe';
+ if(isSf2&&Number.isInteger(program)){
+  if((program>=0&&program<=7)||(program>=16&&program<=23))return 'claviers';
+  if((program>=8&&program<=15)||(program>=112&&program<=119))return 'percu';
+  if((program>=24&&program<=31)||program===45||program===46||(program>=104&&program<=111))return 'pincees';
+  if((program>=40&&program<=44)||(program>=48&&program<=51))return 'cordes';
+  if(program>=52&&program<=54)return 'voix';
+  if(program>=56&&program<=63)return 'cuivres';
+  if(program>=64&&program<=79)return 'bois';
+  if(program>=80&&program<=103)return 'synthe';
+ }
+ return 'rares';
+}
 export async function makeForeignPack({name,id,programs,resolve,sourceHash,sourceName,notices=[],sf2Presets=null}){
  const manifest={},instruments=[],entries=[],seen=new Map();let total=0;
  for(let p=0;p<programs.length;p++){
@@ -48,7 +70,7 @@ export async function makeForeignPack({name,id,programs,resolve,sourceHash,sourc
   const keys=[...new Set(regions.map(r=>r.root))].sort((a,b)=>a-b),lo=Math.min(...regions.map(r=>r.lokey)),hi=Math.max(...regions.map(r=>r.hikey)),arts=[...new Set(regions.map(r=>r.art))].filter(x=>x!=='sus');
   for(const art of arts)if(!ART_INFO[art])ART_INFO[art]={nom:'Keyswitch '+art.slice(3),aide:'Articulation enregistrée définie dans la banque importée.',sym:'KS'+art.slice(3),cat:'son'};
   manifest[ident]={reader:{version:1,format:sf2Presets?'sf2':'sfz'},bytes:entries.filter(e=>e.name.startsWith('samples/'+ident+'/')).reduce((n,e)=>n+(e.data.byteLength||e.data.size||0),0),keys,regions,mapped:true,...(!sf2Presets?{releaseImportComplete:true}:{}),...(regions.some(r=>r.trigger==='release'||r.trigger==='release_key')?{releaseTriggerVersion:1}:{}),defaultArt:regions.find(r=>r.keyswitch===r.swDefault&&r.keyswitch!==undefined)?.art||regions[0].art,format:'mixed',maxTranspose:127,source:sourceName,license:'Import utilisateur — consulter la licence de la banque',profile:{kind:'ring',att:.001,rel:.05,lvl:.55}};
-  instruments.push({...(pr.controls?.length?{controls:pr.controls}:{}),id:ident,sample:ident,nom:pr.name||name,court:(pr.name||name).slice(0,12),fam:'rares',cinematic:'Sound Design',range:[lo,hi],comfort:[lo,hi],weight:1,preset:'piano',gm:pr.program||0,pan:0,arts,source:sourceName,license:manifest[ident].license,role:'Import personnel, cartographie convertie vers le lecteur de zones Pupitre ; compatibilité et licences dans Source · qualité'});
+  instruments.push({...(pr.controls?.length?{controls:pr.controls}:{}),id:ident,sample:ident,nom:pr.name||name,court:(pr.name||name).slice(0,12),fam:inferImportedBankFamily(pr.name||name,pr.program,!!sf2Presets),cinematic:'Sound Design',range:[lo,hi],comfort:[lo,hi],weight:1,preset:'piano',gm:pr.program||0,pan:0,arts,source:sourceName,license:manifest[ident].license,role:'Import personnel, cartographie convertie vers le lecteur de zones Pupitre ; compatibilité et licences dans Source · qualité'});
  }
  const meta={notices,...(sf2Presets?{externalType:'sf2',sf2Presets}:{}),format:'pupitre-pack',version:3,minimumEngine:'3.29.24',id:'pk_'+id,nom:name,sourceHash,instruments,manifest,description:'Import personnel : les droits d’utilisation restent ceux de la banque originale.'};
  entries.unshift({name:'pupitre-pack.json',data:JSON.stringify(meta)});entries.push({name:'IMPORT.json',data:JSON.stringify({source:sourceName,sha256:sourceHash,reader:'Pupitre SFZ/SF2/Decent core 3.14.0',redistribution:'Non accordée par cet import ; consulter la licence originale'})});

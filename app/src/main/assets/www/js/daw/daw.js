@@ -38,7 +38,7 @@ import { tempoCurveSection } from './tempo-curve-ui.js';
 import { bankArtsBlock } from './bank-arts-ui.js';
 import { state, update, updateQuiet, onChange, undo, redo, canUndo, canRedo, saveToCarnet, updateSettings, recoveryStatus, recoveryCopies, restoreRecovery, save as saveState } from '../state.js';
 import { encodeWavBlob } from '../wav.js';
-import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing, outputInfo } from '../audio.js';
+import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, setBusPitch, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing, outputInfo } from '../audio.js';
 import { getKey, keyShort, chordsOf, chordById, suggestChords, noteName, scaleNotes, isChordTone, mapProgression, scaleChords, chordFitsScale, FN_LABEL } from '../theory.js';
 import { inst, variantsOf, variantOf, gmOf, hitLabel, ART_INFO } from '../instruments.js';
 import { buildMidi, toBase64, parseMidi } from '../midi.js';
@@ -1502,10 +1502,25 @@ export function renderDaw(root, { go }) {
     if(param==='pressure'){pressureLive[selTrack]=v;setBusPressure(selTrack,v);keyboardEl?.setPressure?.(v);}else{expressionLive[selTrack]=v;setBusExpression(selTrack,v);keyboardEl?.setExpression?.(v);}
     if(armed&&transport.playing){const last=[...recMod].reverse().find(p=>p.trackId===selTrack&&p.param===param),b=songPosition();if(!last||b-last.b>=.04||Math.abs(last.v-v)>.015)recMod.push({trackId:selTrack,param,b,v});}
   }
+  function pitchWheel(value){
+    if(!selTrack)return;
+    const v=Math.max(0,Math.min(1,value));
+    ensureAudio();
+    if(armed&&transport.playing)beginControllerTouch(selTrack,'pitch');
+    const tr=trackById(selTrack);
+    const range=tr?.pitchRange===12?12:2;
+    setBusPitch(selTrack,v,range);
+    if(armed&&transport.playing){
+      const last=[...recMod].reverse().find(p=>p.trackId===selTrack&&p.param==='pitch'),b=songPosition();
+      if(!last||b-last.b>=.03||Math.abs(last.v-v)>.01||Math.abs(v-.5)<.005)recMod.push({trackId:selTrack,param:'pitch',b,v});
+    }
+  }
   const offMidi = onMidi(msg => {
     if(keyboardEl?.liveMidi?.(msg))return;
+    if(msg.type==='pitch'){pitchWheel(msg.val);return;}
+    if(msg.type==='program')return;
     if(msg.type==='cc'&&msg.cc!==1){const tr=trackById(selTrack);if(tr&&setBankMidiCC(tr.id,tr.inst,msg.cc,msg.val)){updateQuiet(pr=>{const x=pr.song.tracks.find(t=>t.id===tr.id);if(x)x.instCtl={inst:x.inst,v:{...trackControlValues(tr.id)}};});if(msg.cc!==64)return;}}
-    if((msg.type==='cc'&&msg.cc===11)||msg.type==='pressure'){expressionWheel(msg.type==='pressure'?'pressure':'expr',msg.val);return;}
+    if((msg.type==='cc'&&msg.cc===11)||msg.type==='pressure'||msg.type==='polypressure'){expressionWheel(msg.type==='cc'?'expr':'pressure',msg.val);return;}
     if (msg.type === 'cc' && msg.cc === 1) { modWheel(msg.val); keyboardEl?.setMod(msg.val); return; }
     const release = key => { held.get(key)?.(); held.delete(key); deferred.delete(key); const m=+key.split(':')[1]; keyboardEl?.markMidi(m,[...held.keys()].some(k=>+k.split(':')[1]===m)); };
     if (msg.type === 'panic') { [...held.keys()].forEach(release); sustain.clear(); return; }
@@ -1513,7 +1528,12 @@ export function renderDaw(root, { go }) {
     const channel = msg.channel || 0;
     const key = channel + ':' + msg.note;
     if (msg.type === 'cc' && msg.cc === 64) {
-      if (msg.val >= .5) sustain.add(channel);
+      const on = msg.val >= .5;
+      if (armed && transport.playing && selTrack) {
+        beginControllerTouch(selTrack, 'sustain');
+        recMod.push({ trackId: selTrack, param: 'sustain', b: songPosition(), v: on ? 1 : 0 });
+      }
+      if (on) sustain.add(channel);
       else { sustain.delete(channel); [...deferred].filter(k => k.startsWith(channel + ':')).forEach(release); }
     } else if (msg.type === 'on') {
       release(key);

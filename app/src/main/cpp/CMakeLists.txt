@@ -13,6 +13,6 @@ add_library(pupitre_audio SHARED
 )
 target_compile_features(pupitre_audio PRIVATE cxx_std_17)
 target_include_directories(pupitre_audio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_options(pupitre_audio PRIVATE -O3 -fvisibility=hidden)
+target_compile_options(pupitre_audio PRIVATE -O3 -fno-math-errno -fvisibility=hidden)
 target_link_options(pupitre_audio PRIVATE -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
 target_link_libraries(pupitre_audio PRIVATE oboe::oboe android log m)

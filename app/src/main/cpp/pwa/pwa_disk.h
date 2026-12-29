@@ -86,6 +86,9 @@ public:
     AudioCodec codec() const { return hdr_.codec; }
     uint64_t cacheHits() const { return hits_.load(std::memory_order_relaxed); }
     uint64_t cacheMisses() const { return misses_.load(std::memory_order_relaxed); }
+    bool hasPending() const { return pendingHint_.load(std::memory_order_acquire); }
+    void setStreamSlot(int slot) { streamSlot_.store(slot, std::memory_order_release); }
+    int streamSlot() const { return streamSlot_.load(std::memory_order_acquire); }
 
 private:
     struct Page {
@@ -104,6 +107,8 @@ private:
     // 0 = free. Store page+1 to keep page zero addressable.
     mutable std::atomic<int> requests_[kRequests]{};
     mutable std::atomic<bool> servicing_{false};
+    mutable std::atomic<bool> pendingHint_{false};
+    std::atomic<int> streamSlot_{-1};
     mutable std::atomic<uint64_t> clock_{1};
     mutable std::atomic<uint64_t> hits_{0};
     mutable std::atomic<uint64_t> misses_{0};

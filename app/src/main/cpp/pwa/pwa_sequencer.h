@@ -24,6 +24,7 @@ struct SeqEvent {
     double arg0 = 0.0;  // offset (Start)
     double arg1 = -1.0; // duration (Start)
     float value = 0.f;  // param value (SetParam)
+    ParamEvent* preAlloc = nullptr;
 };
 
 class SampleSequencer {
@@ -34,13 +35,40 @@ public:
         active_.reserve(kMaxPending);
     }
 
+    ~SampleSequencer() {
+        SeqEvent ev;
+        while (inbox_.pop(ev)) {
+            delete ev.preAlloc;
+        }
+        for (auto& e : active_) {
+            delete e.preAlloc;
+        }
+    }
+
     // Fil des commandes : pousse un événement dans la file sans verrou.
     bool enqueue(SeqEvent ev) {
-        ev.generation=generation_.load();
-        if(count_.fetch_add(1)>=kMaxPending){count_.fetch_sub(1);return false;}
-        if(!ev.node){count_.fetch_sub(1);return false;}
+        ev.generation = generation_.load();
+        if (count_.fetch_add(1) >= kMaxPending) {
+            delete ev.preAlloc;
+            count_.fetch_sub(1);
+            return false;
+        }
+        if (!ev.node) {
+            delete ev.preAlloc;
+            count_.fetch_sub(1);
+            return false;
+        }
+        if (ev.kind == SeqKind::SetParam && !ev.preAlloc) {
+            ev.preAlloc = new ParamEvent();
+        }
         ev.node->seqRefs.fetch_add(1);
-        if(!inbox_.push(ev)){ev.node->seqRefs.fetch_sub(1);count_.fetch_sub(1);return false;}return true;
+        if (!inbox_.push(ev)) {
+            ev.node->seqRefs.fetch_sub(1);
+            delete ev.preAlloc;
+            count_.fetch_sub(1);
+            return false;
+        }
+        return true;
     }
 
     // Fil temps réel : draine la boîte de réception et déclenche les événements du quantum [frame, frame + kQ).
@@ -51,6 +79,8 @@ public:
             if (active_.size() < kMaxPending) {
                 active_.push_back(ev);
                 added = true;
+            } else {
+                retire(ev, eng);
             }
         }
         if (added) {
@@ -63,13 +93,14 @@ public:
         int fired = 0;
         size_t keep = 0;
         for (size_t i = 0; i < active_.size(); ++i) {
-            const SeqEvent& e = active_[i];
-            if(e.generation!=generation_.load()){
-                if(e.kind==SeqKind::Start){
-                    scheduleStart(e.node,double(frame)/sampleRate,0,0);
-                    scheduleStop(e.node,double(frame)/sampleRate);
+            SeqEvent& e = active_[i];
+            if (e.generation != generation_.load()) {
+                if (e.kind == SeqKind::Start) {
+                    scheduleStart(e.node, double(frame) / sampleRate, 0, 0);
+                    scheduleStop(e.node, double(frame) / sampleRate);
                 }
-                retire(e,eng);continue;
+                retire(e, eng);
+                continue;
             }
             if (e.frame < endFrame) {
                 const double t = double(std::max<int64_t>(frame, e.frame)) / sampleRate;
@@ -79,14 +110,17 @@ public:
                     scheduleStop(e.node, t);
                 } else if (e.kind == SeqKind::SetParam) {
                     if (Param* p = e.node->param(int(e.paramIndex))) {
-                        auto* pe = new ParamEvent();
-                        pe->type = EventType::SetValue;
-                        pe->time = t;
-                        pe->value = e.value;
-                        p->insert(pe, double(frame) / sampleRate, eng);
+                        if (ParamEvent* pe = e.preAlloc) {
+                            e.preAlloc = nullptr;
+                            pe->type = EventType::SetValue;
+                            pe->time = t;
+                            pe->value = e.value;
+                            p->insert(pe, double(frame) / sampleRate, eng);
+                        }
                     }
                 }
-                retire(e,eng);++fired;
+                retire(e, eng);
+                ++fired;
             } else {
                 active_[keep++] = e;
             }
@@ -102,11 +136,15 @@ public:
     size_t pendingCount() const { return active_.size(); }
 
 private:
-    void retire(const SeqEvent& e,Engine& eng){
+    void retire(SeqEvent& e, Engine& eng) {
+        if (e.preAlloc) {
+            eng.trash(e.preAlloc);
+            e.preAlloc = nullptr;
+        }
         count_.fetch_sub(1);
-        if(e.node->seqRefs.fetch_sub(1)==1)eng.considerRelease(e.node);
+        if (e.node->seqRefs.fetch_sub(1) == 1) eng.considerRelease(e.node);
     }
-    std::atomic<uint32_t> generation_{0},count_{0};
+    std::atomic<uint32_t> generation_{0}, count_{0};
     SpscQueue<SeqEvent> inbox_{1 << 14};
     std::vector<SeqEvent> active_;
 };

@@ -1813,6 +1813,39 @@ export function setBusPressure(id,v){if(ctx&&!offline){const b=busFor(id),value=
  const at=ctx.currentTime;
  for(const voice of active)if(voice.busId===id)voice.pressureTimbre?.(value,at);
 }}
+export function setBusPitch(id, value, rangeSemitones = 2) {
+  if (!ctx || offline) return;
+  const b = busFor(id);
+  let created = false;
+  if (!b.bend) {
+    b.bend = ctx.createConstantSource();
+    b.bend.offset.value = 0;
+    b.bend.start();
+    created = true;
+  }
+  if (created) {
+    for (const voice of active) {
+      if (voice.busId !== id || !voice.nodes) continue;
+      for (const n of voice.nodes) {
+        if (n && n.detune) {
+          try {
+            b.bend.connect(n.detune);
+            (voice.cleanup ??= []).push({ disconnect: () => { try { b.bend.disconnect(n.detune); } catch (_) { /* ok */ } } });
+          } catch (_) { /* ok */ }
+        }
+      }
+    }
+  }
+  const norm = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0.5));
+  const cents = (norm - 0.5) * 2 * (rangeSemitones || 2) * 100;
+  const now = ctx.currentTime;
+  try {
+    b.bend.offset.cancelScheduledValues(now);
+    b.bend.offset.setTargetAtTime(cents, now, 0.008);
+  } catch (_) {
+    b.bend.offset.value = cents;
+  }
+}
 // Valeur de la roue jouée en direct (0 à 1)
 export function setBusMod(id, value, mode) {
   if(ctx&&!offline&&(trackExternal[id]||buses[id]?.mark)){const b=busFor(id);busMod[id]={mode:'nuance',value:Math.max(0,Math.min(1,value))};b.mark?.liveMix(value);if(trackExternal[id])trackExternal[id].settings.mix=value;return;}
@@ -4749,7 +4782,7 @@ function trySample(v, instId, midi, t, dur, vel, opts, fallback = null) {
       }
       if(kept.length===1){v.selection=kept[0].r;}
       else{
-        const group=[];dropVoice(v);for(const {r} of kept){const child=voiceOut(inst(instId),t,opts.bus||null,null,group,{midi,vel});child.joinParent=v;child.noteRelease=v.noteRelease;child.scheduledStart=t;child.noteOff=t+dur;child.instId=instId;child.selection=r;child.decentEvent=event;trySample(child,instId,midi,t,dur,vel,opts,fallback);group.push(child);}v.group=group;return true;
+        const group=[];dropVoice(v);for(const {r} of kept){const child=voiceOut(inst(instId),t,opts.bus||null,null,group,{midi,vel});child.joinParent=v;child.noteGroup=group;child.liveHeld=!!opts.liveHeld;child.noteRelease=v.noteRelease;child.scheduledStart=t;child.noteOff=t+dur;child.instId=instId;child.selection=r;child.decentEvent=event;trySample(child,instId,midi,t,dur,vel,opts,fallback);group.push(child);}v.group=group;return true;
       }
     }
     if(!selected.length){if(!offline&&dur>=119){const rs=sampleMeta(name).regions.filter(r=>!r.recordedInterval);document.dispatchEvent(new CustomEvent('sample-note-unmapped',{detail:'Note MIDI '+midi+' · vélocité '+Math.round(vel*127)+' sans zone dans cette banque'+(rs.length?' (notes '+Math.min(...rs.map(r=>r.lokey))+'–'+Math.max(...rs.map(r=>r.hikey))+')':'')}));}dropVoice(v);return true;}if(!v.selection)v.selection=selected[0];

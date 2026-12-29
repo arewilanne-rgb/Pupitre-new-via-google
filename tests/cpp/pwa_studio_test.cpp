@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 #include <complex>
+#include <thread>
 using namespace pwa;
 constexpr double tau=6.283185307179586;
 void set(Node& n,int i,float value){
@@ -268,6 +269,89 @@ int main(int argc,char** argv){
   const int late=e.stats.convolutionLate.load(std::memory_order_relaxed);
   std::cout<<"Offline Convolver Tier-2 peak@0.625s="<<peakAt625<<" late="<<late<<std::endl;
   assert(peakAt625>0.1f&&late==0);
+ }
+ // Wave 3.1: Thread-safe immutable basicWaves cache under concurrent 44.1 kHz & 48 kHz OscillatorNodes
+ {
+  auto runOsc=[](int sr){
+   Engine e(sr);
+   std::unique_ptr<Node> osc(createNode(e,NodeType::Oscillator,{}));
+   setNodeAttr(osc.get(),2,2); // sawtooth
+   set(*osc,0,440.f);
+   scheduleStart(osc.get(),0.0,0.0,-1.0);
+   double eSum=0;
+   for(int k=0;k<20;k++){
+    osc->process(k*128);
+    const auto& out=osc->outputBus[0];
+    for(int i=0;i<128;i++){const float x=out.ch[0][i];assert(std::isfinite(x));eSum+=double(x)*x;}
+   }
+   assert(eSum>1.0);
+  };
+  std::thread t1(runOsc,44100),t2(runOsc,48000),t3(runOsc,44100),t4(runOsc,96000);
+  t1.join();t2.join();t3.join();t4.join();
+  std::cout<<"Wave3 basicWaves concurrent 44.1/48/96 kHz: OK"<<std::endl;
+ }
+ // Wave 3.2: SampleSequencer pre-allocated SetParam firing + clear() retirement
+ {
+  Engine e(48000);
+  std::vector<uint8_t> cmd;
+  auto u8=[&](uint8_t v){cmd.push_back(v);};
+  auto u16=[&](uint16_t v){u8(v&255);u8((v>>8)&255);};
+  auto u32=[&](uint32_t v){for(int i=0;i<4;i++)u8((v>>(8*i))&255);};
+  auto f32=[&](float v){uint32_t x;std::memcpy(&x,&v,4);u32(x);};
+  auto f64=[&](double v){uint64_t x;std::memcpy(&x,&v,8);for(int i=0;i<8;i++)u8((x>>(8*i))&255);};
+  u8(13);u32(1);u16(1);u32(4096);f64(48000.0);u8(1);for(int i=0;i<4096;i++)f32(0.5f); // DC 0.5 buffer
+  u8(1);u32(10);u8(2);u16(0); // BufferSource 10
+  u8(8);u32(10);u32(1);u8(0);
+  u8(1);u32(11);u8(1);u16(0); // Gain 11
+  u8(2);u32(10);u16(0);u32(11);u16(0);
+  u8(2);u32(11);u16(0);u32(1);u16(0);
+  u8(10);u32(10);f64(0.0);f64(0.0);f64(-1.0);
+  std::string err;
+  assert(decodeAndSubmit(e,cmd.data(),cmd.size(),err));
+  std::vector<float> out(128*2,0.f);
+  e.renderQuanta(out.data(),1); // registers nodes 10 & 11
+  assert(e.scheduleSeqParam(256,11,0,0.4f));
+  for(int q=0;q<4;q++)e.renderQuanta(out.data(),1);
+  assert(std::fabs(out[0]-0.2f)<1e-3f); // 0.5 * 0.4 = 0.2
+  // Cancelled SetParam must retire preAlloc cleanly via trash queue without applying
+  assert(e.scheduleSeqParam(2000,11,0,0.9f));
+  e.clearSequencer();
+  for(int q=0;q<20;q++)e.renderQuanta(out.data(),1);
+  assert(std::fabs(out[0]-0.2f)<1e-3f); // stayed 0.2 (cancelled 0.9 never applied)
+  e.collectGarbage();
+  std::cout<<"Wave3 SampleSequencer preAlloc SetParam & clear(): OK"<<std::endl;
+ }
+ // Wave 3.3: Lock-free DspWorkerPool 32 active voices across 20 quanta matches single-thread output exactly
+ {
+  auto runVoices=[](bool mt){
+   Engine e(48000);
+   e.setMultithreading(mt);
+   std::vector<uint8_t> cmd;
+   auto u8=[&](uint8_t v){cmd.push_back(v);};
+   auto u16=[&](uint16_t v){u8(v&255);u8((v>>8)&255);};
+   auto u32=[&](uint32_t v){for(int i=0;i<4;i++)u8((v>>(8*i))&255);};
+   auto f32=[&](float v){uint32_t x;std::memcpy(&x,&v,4);u32(x);};
+   auto f64=[&](double v){uint64_t x;std::memcpy(&x,&v,8);for(int i=0;i<8;i++)u8((x>>(8*i))&255);};
+   u8(13);u32(1);u16(1);u32(4096);f64(48000.0);u8(1);
+   for(int i=0;i<4096;i++)f32(0.01f*float(std::sin(tau*440.0*i/48000.0)));
+   for(int v=0;v<32;v++){
+    const uint32_t id=uint32_t(100+v);
+    u8(1);u32(id);u8(2);u16(0); // BufferSource
+    u8(8);u32(id);u32(1);u8(0);
+    u8(2);u32(id);u16(0);u32(1);u16(0);
+    u8(10);u32(id);f64(0.0);f64(0.0);f64(-1.0);
+   }
+   std::string err;
+   assert(decodeAndSubmit(e,cmd.data(),cmd.size(),err));
+   std::vector<float> buf(20*128*2,0.f);
+   e.renderQuanta(buf.data(),20);
+   return buf;
+  };
+  const auto st=runVoices(false),mt=runVoices(true);
+  double maxDiff=0,sumSq=0;
+  for(size_t i=0;i<st.size();i++){maxDiff=std::max(maxDiff,double(std::fabs(st[i]-mt[i])));sumSq+=double(mt[i])*mt[i];}
+  std::cout<<"Wave3 DspWorkerPool 32 voices maxDiff="<<maxDiff<<" rms="<<std::sqrt(sumSq/st.size())<<std::endl;
+  assert(sumSq>1e-3&&maxDiff<1e-6);
  }
  assert(argc==2);std::ifstream fs(argv[1],std::ios::binary);
  std::vector<uint8_t> cmd((std::istreambuf_iterator<char>(fs)),{});
