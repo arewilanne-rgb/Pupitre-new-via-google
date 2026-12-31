@@ -633,6 +633,7 @@ class NAnalyser extends NativeAudioNode {
   // 3.29.25 : crête et carré moyen des n dernières trames, calculés par le moteur ; tous les vu-mètres d'une image sont lus
   // en un seul appel au pont (null si le moteur ne le permet pas : relire les échantillons)
   levels(n) { return this._ctx._meterLevels(this, Math.min(n, this._fft)); }
+  spectrum(bins) { return this._ctx.supports?.('fft') ? this._ctx._t.spectrum?.(this._id, bins) || null : null; }
   getByteTimeDomainData(arr) {
     const d = this._ctx._t.analyser(this._id, Math.min(arr.length, this._fft));
     for (let i = 0; i < Math.min(arr.length, d.length); i++) arr[i] = Math.max(0, Math.min(255, 128 * (1 + d[i])));
@@ -830,7 +831,7 @@ export class NativeAudioContext extends EventTarget {
   }
   scheduleStart(id,when,offset,duration){
     if(!this.scoreEvent||!this.supports('seq')||!this._t.schedule||when<this._time()+.012)return false;
-    this._flush();
+    if(this._enc.n>0)this._flush();
     try{if(this._t.schedule(Math.round(when*this.sampleRate),id,offset??0,duration??-1)){
       this._transferStats.sequenced=(this._transferStats.sequenced||0)+1;return true;
     }}catch(e){console.warn(e);}

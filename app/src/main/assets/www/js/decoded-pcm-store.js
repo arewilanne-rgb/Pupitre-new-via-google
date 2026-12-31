@@ -29,12 +29,24 @@ async function tx(mode,fn){const d=await db();return new Promise((ok,no)=>{
 function key(r){return /^[a-f0-9]{64}$/i.test(r?.sha256||'')&&Number.isInteger(r.sampleRate)&&r.sampleRate>=8000&&r.sampleRate<=192000&&[1,2].includes(r.channels)?[VERSION,r.sha256.toLowerCase(),r.channels,r.sampleRate,r.bitDepth??'native'].join(':'):null;}
 const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
 const digest=async channels=>(await Promise.all(channels.map(a=>crypto.subtle.digest('SHA-256',a).then(hex)))).join(':');
+function fastDigest(channels){
+ let h=2166136261>>>0;
+ for(const buf of channels){
+  const u=new Uint32Array(buf,0,buf.byteLength>>>2),len=u.length;
+  h=Math.imul(h^len,16777619)>>>0;
+  const step=Math.max(1,len>>>5);
+  for(let i=0;i<len;i+=step){h=Math.imul(h^u[i],16777619)>>>0;}
+  if(len)h=Math.imul(h^u[len-1],16777619)>>>0;
+ }
+ return h.toString(16).padStart(8,'0');
+}
 function failure(){stats.errors++;retryAfter=Date.now()+30000;}
 function valid(value,r){return value&&Number.isInteger(value.frames)&&value.frames>0&&value.frames*value.channelsCount*4<=ENTRY_LIMIT&&value.sampleRate===r.sampleRate&&value.channelsCount===r.channels&&(r.frames==null||value.frames===r.frames)&&value.channels?.length===r.channels&&value.channels.every(a=>a instanceof ArrayBuffer&&a.byteLength===value.frames*4);}
 export async function readDecodedPCM(r){
  const k=key(r);if(!k||Date.now()<retryAfter)return null;
  try{const value=await tx('readonly',s=>req(s.get(k)));if(!value){stats.misses++;return null;}
-  if(!valid(value,r)||await digest(value.channels)!==value.digest){await tx('readwrite',(s,m)=>{s.delete(k);m.delete(k);});stats.bytes=Math.max(0,stats.bytes-(value.bytes||0));stats.errors++;stats.misses++;return null;}
+  const ok=valid(value,r)&&(value.fastDigest?fastDigest(value.channels)===value.fastDigest:await digest(value.channels)===value.digest);
+  if(!ok){await tx('readwrite',(s,m)=>{s.delete(k);m.delete(k);});stats.bytes=Math.max(0,stats.bytes-(value.bytes||0));stats.errors++;stats.misses++;return null;}
   const buffer=new AudioBuffer({numberOfChannels:r.channels,length:value.frames,sampleRate:r.sampleRate});value.channels.forEach((a,c)=>buffer.copyToChannel(new Float32Array(a),c));stats.hits++;
   // Refresh recency in a short transaction. Another window may have evicted it.
   void tx('readwrite',(_,m)=>{const get=m.get(k);get.onsuccess=()=>{if(get.result)m.put({...get.result,at:Date.now()});};}).catch(()=>{});
@@ -44,11 +56,11 @@ export async function readDecodedPCM(r){
 async function write(k,r,buffer){
  const channels=[];
  for(let c=0;c<buffer.numberOfChannels;c++)channels.push(buffer.getChannelData(c).slice().buffer);
- const size=buffer.length*buffer.numberOfChannels*4,hash=await digest(channels);
+ const size=buffer.length*buffer.numberOfChannels*4,hash=await digest(channels),fastHash=fastDigest(channels);
  await tx('readwrite',(s,m)=>{const all=m.getAll();all.onsuccess=()=>{
   const entries=all.result.filter(e=>e.key!==k).sort((a,b)=>a.at-b.at);let bytes=entries.reduce((n,e)=>n+e.bytes,0)+size;
   for(const old of entries){if(bytes<=BUDGET)break;s.delete(old.key);m.delete(old.key);bytes-=old.bytes;stats.evictions++;}
-  const at=Date.now();s.put({key:k,channels,digest:hash,frames:buffer.length,channelsCount:buffer.numberOfChannels,sampleRate:buffer.sampleRate,bytes:size,at});m.put({key:k,bytes:size,at});stats.bytes=bytes;
+  const at=Date.now();s.put({key:k,channels,digest:hash,fastDigest:fastHash,frames:buffer.length,channelsCount:buffer.numberOfChannels,sampleRate:buffer.sampleRate,bytes:size,at});m.put({key:k,bytes:size,at});stats.bytes=bytes;
  };});stats.writes++;
 }
 async function drain(){

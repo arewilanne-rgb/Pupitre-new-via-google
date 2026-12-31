@@ -28,10 +28,11 @@ public:
  std::vector<DiskWatch> watches;
  std::mutex streamMu;
  std::atomic<bool> paused{false},failed{false};
+ std::atomic<int> reconnects{0};
  std::atomic<uint64_t> workNs{0},periodNs{0};std::atomic<int> error{0};
  std::atomic<uint64_t> callbackOverruns{0},callbackPeakPermille{0};
  pwa::OutputBufferPlan bufferPlan{.1};pwa::OutputBufferRecovery bufferRecovery;
- int bufferRequested=0,initialBufferError=0;
+ int bufferRequested=0,initialBufferError=0,targetSr=48000;
  ~Session(){std::lock_guard<std::mutex> lk(streamMu);if(stream){stream->requestStop();stream->close();}}
  bool start(int sr,double seconds){
   bufferPlan=pwa::OutputBufferPlan(seconds);
@@ -46,6 +47,7 @@ public:
    ->setUsage(oboe::Usage::Media)->setContentType(oboe::ContentType::Music)->setDataCallback(this)->setErrorCallback(this);
   if(sr>0)b.setSampleRate(sr)->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium);
   if(b.openStream(stream)!=oboe::Result::OK)return false;
+  targetSr=stream->getSampleRate();
   engine=std::make_unique<pwa::Engine>(stream->getSampleRate());
   const int burst=std::max(1,stream->getFramesPerBurst());
   // 3.30.3 : marge tampon complète + ADPF dynamique (0 coût au repos, boost CPU immédiat sous forte polyphonie).
@@ -53,7 +55,32 @@ public:
   const auto sized=stream->setBufferSizeInFrames(bufferRequested);
   if(!sized)initialBufferError=int(sized.error());
   stream->setPerformanceHintEnabled(true);
+  reconnects.store(0,std::memory_order_relaxed);
   return stream->requestStart()==oboe::Result::OK;
+ }
+ bool reopenStream(){
+  std::lock_guard<std::mutex> lk(streamMu);
+  if(!engine)return false;
+  if(stream){try{stream->close();}catch(...){}stream.reset();}
+  const bool lowLatency=!bufferPlan.stable();
+  oboe::AudioStreamBuilder b;
+  b.setDirection(oboe::Direction::Output)->setChannelCount(2)->setFormat(oboe::AudioFormat::Float)
+   ->setPerformanceMode(lowLatency?oboe::PerformanceMode::LowLatency:oboe::PerformanceMode::None)
+   ->setSharingMode(lowLatency?oboe::SharingMode::Exclusive:oboe::SharingMode::Shared)
+   ->setSampleRate(targetSr>0?targetSr:int(engine->sampleRate))
+   ->setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium)
+   ->setBufferCapacityInFrames(bufferPlan.capacityFrames(targetSr>0?targetSr:48000))
+   ->setUsage(oboe::Usage::Media)->setContentType(oboe::ContentType::Music)->setDataCallback(this)->setErrorCallback(this);
+  if(b.openStream(stream)!=oboe::Result::OK||!stream)return false;
+  const int burst=std::max(1,stream->getFramesPerBurst());
+  bufferRequested=bufferPlan.initialFrames(stream->getSampleRate(),burst);
+  stream->setBufferSizeInFrames(bufferRequested);
+  stream->setPerformanceHintEnabled(true);
+  if(paused.load(std::memory_order_relaxed))return true;
+  if(stream->requestStart()!=oboe::Result::OK)return false;
+  failed.store(false,std::memory_order_release);
+  error.store(0,std::memory_order_relaxed);
+  return true;
  }
  void setPaused(bool on){
   paused.store(on,std::memory_order_release);
@@ -78,14 +105,24 @@ public:
   }
   return oboe::DataCallbackResult::Continue;
  }
- void onErrorAfterClose(oboe::AudioStream*,oboe::Result r)override{error.store(int(r));failed.store(true);}
- void tuneBuffer(int xruns,int64_t now){
-  if(paused.load()||failed.load())return;
+ void onErrorAfterClose(oboe::AudioStream*,oboe::Result r)override{
+  error.store(int(r));
+  if(r==oboe::Result::ErrorDisconnected&&!paused.load(std::memory_order_relaxed)&&reconnects.fetch_add(1,std::memory_order_relaxed)<6){
+   if(reopenStream())return;
+  }
+  failed.store(true);
+ }
+ void tuneBufferLocked(int xruns,int64_t now){
+  if(!stream||paused.load()||failed.load())return;
   const int before=stream->getBufferSizeInFrames();
   const int desired=bufferRecovery.recommend(xruns,now,before,stream->getBufferCapacityInFrames(),stream->getSampleRate(),stream->getFramesPerBurst(),bufferPlan);
   if(desired<=before)return;
   const auto result=stream->setBufferSizeInFrames(desired);
   bufferRecovery.resized(before,stream->getBufferSizeInFrames(),result?0:int(result.error()),now);
+ }
+ void tuneBuffer(int xruns,int64_t now){
+  std::lock_guard<std::mutex> lk(streamMu);
+  tuneBufferLocked(xruns,now);
  }
 };
 Session* get(jlong p){return reinterpret_cast<Session*>(p);}
@@ -117,22 +154,34 @@ JNIEXPORT jstring JNICALL Java_fr_pupitre_atelier_NativeEngine_clock(JNIEnv* env
 JNIEXPORT jstring JNICALL Java_fr_pupitre_atelier_NativeEngine_state(JNIEnv* env,jclass,jlong p){
  if(!p)return js(env,"{\"failed\":true}");auto* s=get(p);auto& e=*s->engine;e.collectGarbage();
  const auto period=s->periodNs.exchange(0),work=s->workNs.exchange(0);
- const auto xr=s->stream->getXRunCount();const auto controlNs=nowNs();s->tuneBuffer(xr?xr.value():-1,controlNs);
- const auto lat=s->stream->calculateLatencyMillis();
- int buffer=s->stream->getBufferSizeInFrames();
- double residual=lat?std::max(0.,lat.value()-1000.*buffer/e.sampleRate):0;
+ const auto controlNs=nowNs();
+ int xrunVal=-1,burst=256,buffer=0,cap=0,perfMode=0,shareMode=0,apiMode=0;double residual=0;
+ {
+  std::lock_guard<std::mutex> lk(s->streamMu);
+  if(!s->stream)return js(env,"{\"failed\":true}");
+  const auto xr=s->stream->getXRunCount();xrunVal=xr?xr.value():-1;
+  s->tuneBufferLocked(xrunVal,controlNs);
+  const auto lat=s->stream->calculateLatencyMillis();
+  buffer=s->stream->getBufferSizeInFrames();
+  burst=s->stream->getFramesPerBurst();
+  cap=s->stream->getBufferCapacityInFrames();
+  perfMode=int(s->stream->getPerformanceMode());
+  shareMode=int(s->stream->getSharingMode());
+  apiMode=int(s->stream->getAudioApi());
+  residual=lat?std::max(0.,lat.value()-1000.*buffer/e.sampleRate):0;
+ }
  const auto frames=e.stats.frames.load();const auto clockNs=nowNs();
  std::ostringstream o;o.precision(17);o<<"{\"ok\":true,\"sampleRate\":"<<int(e.sampleRate)<<",\"frames\":"<<frames
  <<",\"monotonicMs\":"<<double(clockNs)/1000000.
- <<",\"burst\":"<<s->stream->getFramesPerBurst()<<",\"buffer\":"<<buffer<<",\"latency\":"<<residual
- <<",\"bufferRequested\":"<<s->bufferRequested<<",\"bufferCapacity\":"<<s->stream->getBufferCapacityInFrames()
- <<",\"bufferLimit\":"<<s->bufferPlan.limitFrames(int(e.sampleRate),s->stream->getFramesPerBurst(),s->stream->getBufferCapacityInFrames())
+ <<",\"burst\":"<<burst<<",\"buffer\":"<<buffer<<",\"latency\":"<<residual
+ <<",\"bufferRequested\":"<<s->bufferRequested<<",\"bufferCapacity\":"<<cap
+ <<",\"bufferLimit\":"<<s->bufferPlan.limitFrames(int(e.sampleRate),burst,cap)
  <<",\"bufferAdjustments\":"<<s->bufferRecovery.adjustments<<",\"bufferRecovering\":"<<(s->bufferRecovery.recovering(controlNs)?"true":"false")
  <<",\"bufferTuneError\":"<<s->bufferRecovery.lastError<<",\"initialBufferError\":"<<s->initialBufferError
- <<",\"outputProfile\":\""<<(s->bufferPlan.stable()?"stable":"interactive")<<"\",\"performanceMode\":"<<int(s->stream->getPerformanceMode())
- <<",\"sharingMode\":"<<int(s->stream->getSharingMode())<<",\"audioApi\":"<<int(s->stream->getAudioApi())
+ <<",\"outputProfile\":\""<<(s->bufferPlan.stable()?"stable":"interactive")<<"\",\"performanceMode\":"<<perfMode
+ <<",\"sharingMode\":"<<shareMode<<",\"audioApi\":"<<apiMode
  <<",\"callbackOverruns\":"<<s->callbackOverruns.load()<<",\"callbackPeakLoad\":"<<double(s->callbackPeakPermille.load())/1000.
- <<",\"xruns\":"<<(xr?xr.value():-1)<<",\"load\":"<<(period?std::to_string(double(work)/period):"null")
+ <<",\"xruns\":"<<xrunVal<<",\"load\":"<<(period?std::to_string(double(work)/period):"null")
  <<",\"nodes\":"<<e.stats.nodes.load()<<",\"convolutionLate\":"<<e.stats.convolutionLate.load()
  <<",\"garbageOverflows\":"<<e.leaked_.load()
  <<",\"diskMisses\":{";

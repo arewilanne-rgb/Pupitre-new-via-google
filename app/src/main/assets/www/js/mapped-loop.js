@@ -157,11 +157,30 @@ export function mappedLoopStats() {
 // Reject weak or dissimilar pairs, including an out-of-phase stereo channel.
 export function inferSustainLoop(buffer, region) {
   const sr=buffer.sampleRate, end=Math.min(buffer.length,region.end??buffer.length);
-  const fade=Math.round(.035*sr), from=Math.max(region.offset||0,Math.floor(end*2/3));
-  if(end/sr>=2.5||end-from<fade*5)return null;
+  const fade=Math.round(.035*sr), offset=Math.max(0,region.offset||0);
+  if(end/sr>12||end-offset<fade*6)return null;
   const channels=Array.from({length:buffer.numberOfChannels},(_,i)=>buffer.getChannelData(i));
+  // For longer samples (>2.5 s), locate the most stable RMS sustain window in the second half.
+  let from=Math.max(offset,Math.floor(end*2/3));
+  let searchEnd=end;
+  if(end/sr>2.5){
+    const win=Math.max(fade*6,Math.round(Math.min(2.2*sr,(end-offset)*.38)));
+    const hopRms=Math.max(1,Math.round(.1*sr));
+    const rms=a=>{let s=0;for(let i=0;i<channels[0].length;i++){const x=channels[0][i];if(i>=a&&i<Math.min(end,a+Math.round(.2*sr)))s+=x*x;}return Math.sqrt(s/Math.max(1,Math.round(.2*sr)));};
+    let bestScore=Infinity,bestStart=from;
+    const minStart=Math.max(offset,Math.floor(end*.35)),maxStart=Math.max(minStart,end-win);
+    for(let s=minStart;s<=maxStart;s+=hopRms){
+      const r0=rms(s),r1=rms(Math.min(end-1,s+Math.floor(win*.5))),r2=rms(Math.min(end-1,s+win-Math.round(.2*sr)));
+      const avg=(r0+r1+r2)/3;
+      if(avg<1e-4)continue;
+      const spread=(Math.abs(r0-avg)+Math.abs(r1-avg)+Math.abs(r2-avg))/(3*avg);
+      if(spread<bestScore){bestScore=spread;bestStart=s;}
+    }
+    if(Number.isFinite(bestScore)){from=bestStart;searchEnd=Math.min(end,bestStart+win);}
+  }
+  if(searchEnd-from<fade*5)return null;
   const crossings=[];
-  for(let i=from+fade;i<end-fade;i++){
+  for(let i=from+fade;i<searchEnd-fade;i++){
     const x=channels[0];
     if(x[i-1]<=0&&x[i]>0)crossings.push(i);
   }

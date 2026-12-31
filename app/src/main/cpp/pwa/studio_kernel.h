@@ -21,7 +21,14 @@ struct Bank {
   }
  }
  const float* row(double rate,double frac)const{
-  const int b=std::clamp(int(std::ceil(16*std::log2(std::clamp(std::abs(rate),1.,8.)))),0,48);
+  const double ar=std::clamp(std::abs(rate),1.,8.);
+  int b=0;
+  if(ar>1.0001){
+   int exp=0;
+   const double m=std::frexp(ar,&exp); // ar = m * 2^exp, m in [0.5, 1)
+   const double approxLog2=double(exp-1)+2.*(m-.5);
+   b=std::clamp(int(std::ceil(16.*approxLog2)),0,48);
+  }
   return fir[b][std::clamp(int(frac*64+.5),0,64)];
  }
 };

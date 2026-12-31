@@ -14,7 +14,7 @@ struct Stream45 {
  uint32_t seed=1977;
  bool noise;
  float limit=1,peak=0,history[2][32]{},taps[3][32]{};
- int pos=0;
+ int pos=0,hotLeft=0;
  Stream45(FILE* dest,int rate,int frames,bool d):engine(rate),file(dest),total(frames),noise(d){
   engine.studioOffline=true;
   for(int p=0;p<3;p++){
@@ -29,7 +29,11 @@ struct Stream45 {
  ~Stream45(){if(file)std::fclose(file);}
  void measure(float l,float r){
   history[0][pos]=l;history[1][pos]=r;pos=(pos+1)&31;
-  peak=std::max(peak,std::max(std::abs(l),std::abs(r)));
+  const float sPeak=std::max(std::abs(l),std::abs(r));
+  peak=std::max(peak,sPeak);
+  if(sPeak>.45f)hotLeft=32;
+  if(hotLeft<=0)return;
+  --hotLeft;
   for(auto& h:history)for(auto& row:taps){
    float y=0;for(int k=0;k<32;k++)y+=row[k]*h[(pos+k)&31];
    peak=std::max(peak,std::abs(y));

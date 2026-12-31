@@ -397,9 +397,15 @@ export function createEffect(ctx, type, params, env) {
   // 3.29.38 : réponse de salle d'une réverbération ou d'un shimmer réglés pendant l'écoute : calculée par le fil de
   // calcul des salles, 120 ms après le dernier mouvement (avant : calcul complet sur le fil principal à chaque cran du
   // bouton Taille ou Clarté). Construction de l'effet et rendu hors ligne : calcul immédiat, comme avant.
+  const compensateDry = samples => {
+    const dl = ctx.createDelay(0.05);
+    dl.delayTime.value = samples / (ctx.sampleRate || 48000);
+    try { input.disconnect(dry); } catch (_) {}
+    input.connect(dl); dl.connect(dry); nodes.push(dl);
+  };
   let irTimer = null, irGen = 0;
   const loadIR = (conv, size, tone) => {
-    if (instant || (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext)) { conv.buffer = makeIR(ctx, size, tone); return; }
+    if (instant || (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext) || ctx?._t?.offline || ctx?.offline) { conv.buffer = makeIR(ctx, size, tone); return; }
     const gen = ++irGen; clearTimeout(irTimer);
     irTimer = setTimeout(() => { prepareRoomIR(ctx, size, tone).then(buf => { if (gen === irGen && buf) conv.buffer = buf; }, () => { if (gen === irGen) conv.buffer = makeIR(ctx, size, tone); }); }, 120);
   };
@@ -538,7 +544,7 @@ export function createEffect(ctx, type, params, env) {
     };
   } else if (type === 'drive') {
     const pre = ctx.createGain(), sh = ctx.createWaveShaper(), lp = ctx.createBiquadFilter(), post = ctx.createGain();
-    sh.oversample = '2x'; lp.type = 'lowpass';
+    sh.oversample = '2x'; lp.type = 'lowpass'; compensateDry(128);
     input.connect(pre); pre.connect(sh); sh.connect(lp); lp.connect(post); post.connect(wet);
     nodes.push(pre, sh, lp, post);
     let amt = -1;
@@ -573,7 +579,7 @@ export function createEffect(ctx, type, params, env) {
     const hp = ctx.createBiquadFilter(), pre = ctx.createGain(), sh = ctx.createWaveShaper();
     const bass = ctx.createBiquadFilter(), mid = ctx.createBiquadFilter(), tre = ctx.createBiquadFilter();
     const cabLp = ctx.createBiquadFilter(), cabHp = ctx.createBiquadFilter(), cabDip = ctx.createBiquadFilter(), post = ctx.createGain();
-    hp.type = 'highpass'; hp.frequency.value = 70; sh.oversample = '4x';
+    hp.type = 'highpass'; hp.frequency.value = 70; sh.oversample = '4x'; compensateDry(192);
     bass.type = 'lowshelf'; bass.frequency.value = 120; mid.type = 'peaking'; mid.frequency.value = 750; mid.Q.value = 0.8; tre.type = 'highshelf'; tre.frequency.value = 3200;
     cabLp.type = 'lowpass'; cabLp.Q.value = 0.9; cabHp.type = 'highpass'; cabHp.frequency.value = 85; cabDip.type = 'peaking'; cabDip.frequency.value = 420; cabDip.Q.value = 1.2;
     input.connect(hp); hp.connect(pre); pre.connect(sh); sh.connect(bass); bass.connect(mid); mid.connect(tre); tre.connect(cabHp); cabHp.connect(cabDip); cabDip.connect(cabLp); cabLp.connect(post); post.connect(wet);
@@ -594,7 +600,7 @@ export function createEffect(ctx, type, params, env) {
     };
   } else if (type === 'fuzz') {
     const pre = ctx.createGain(), oct = ctx.createWaveShaper(), sh = ctx.createWaveShaper(), lp = ctx.createBiquadFilter(), hp = ctx.createBiquadFilter(), post = ctx.createGain();
-    sh.oversample = '4x'; lp.type = 'lowpass'; hp.type = 'highpass'; hp.frequency.value = 60;
+    sh.oversample = '4x'; lp.type = 'lowpass'; hp.type = 'highpass'; hp.frequency.value = 60; compensateDry(192);
     const lin = new Float32Array([-1, 1]), rect = new Float32Array(1024);
     for (let i = 0; i < 1024; i++) { const x = (i / 1023) * 2 - 1; rect[i] = Math.abs(x) * 1.6 - 0.5; } // redressement : octave au-dessus
     input.connect(pre); pre.connect(oct); oct.connect(sh); sh.connect(hp); hp.connect(lp); lp.connect(post); post.connect(wet);
@@ -778,7 +784,7 @@ export function createEffect(ctx, type, params, env) {
     const c = new Float32Array(4096);
     for (let i = 0; i < 4096; i++) { const x = ((i / 4095) * 2 - 1) * 4; c[i] = Math.tanh(1.6 * x + 0.12 * x * x) / Math.tanh(1.6); }
     sh.curve = c;
-    input.disconnect(dry); input.connect(dry); dry.gain.value = 1;
+    input.disconnect(dry); input.connect(dry); dry.gain.value = 1; compensateDry(128);
     input.connect(h1); h1.connect(pre); pre.connect(sh); sh.connect(h2); h2.connect(wet);
     nodes.push(h1, pre, sh, h2);
     set = p => {
@@ -789,7 +795,7 @@ export function createEffect(ctx, type, params, env) {
     };
   } else if (type === 'tape') {
     const pre = ctx.createGain(), sh = ctx.createWaveShaper(), lo = ctx.createBiquadFilter(), hs = ctx.createBiquadFilter(), hd = ctx.createBiquadFilter(), post = ctx.createGain();
-    sh.oversample = '2x'; lo.type = 'peaking'; lo.frequency.value = 75; lo.Q.value = 0.9; hs.type = 'highshelf'; hs.frequency.value = 9000; hd.type = 'lowpass'; hd.Q.value = 0.6;
+    sh.oversample = '2x'; lo.type = 'peaking'; lo.frequency.value = 75; lo.Q.value = 0.9; hs.type = 'highshelf'; hs.frequency.value = 9000; hd.type = 'lowpass'; hd.Q.value = 0.6; compensateDry(128);
     input.connect(pre); pre.connect(sh); sh.connect(lo); lo.connect(hs); hs.connect(hd); hd.connect(post); post.connect(wet);
     nodes.push(pre, sh, lo, hs, hd, post);
     let sig = '';

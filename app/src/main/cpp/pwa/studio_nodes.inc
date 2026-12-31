@@ -30,15 +30,20 @@ struct StudioDynamics final:StudioBase {
  float lp[2]={},power=0,env=0,gain=1;
  StateVariable bands[2],keys[2];
  std::vector<float> history;
- int pos=0;
- StudioDynamics(Engine& e,bool dynamic):StudioBase(e,dynamic?NodeType::Dynamic:NodeType::Pro,2,1),eq(dynamic),history(std::max(1,int(e.sampleRate*.01)),0){
+ int pos=0,silentFrames=0,settleFrames=1;
+ StudioDynamics(Engine& e,bool dynamic):StudioBase(e,dynamic?NodeType::Dynamic:NodeType::Pro,2,1),eq(dynamic),history(std::max(1,int(e.sampleRate*.01)),0),settleFrames(std::max(1,int(e.sampleRate*.5))){
   add(-16,-72,0);add(2,1,20);add(25,.2,200);add(110,10,2000);add(110,20,250);add(0,0,1);
   add(2200,30,18000);add(1,.2,8);add(2.5,0,18);add(0,0,1);add(0,0,1);
  }
  void process(int64_t frame)override{
   computeParams(frame);
   auto& in=inputBus[0];auto& o=outputBus[0];auto& key=inputBus[v(10)>.5?1:0];
-  o.channels=std::min(2,in.channels);o.silent=false;
+  const int nch=std::min(2,in.channels);
+  if(in.silent&&key.silent){
+   silentFrames+=kQ;
+   if(silentFrames>=settleFrames&&env<1e-5f&&std::abs(gain-1.f)<1e-4f){o.setSilent(nch);return;}
+  }else{silentFrames=0;}
+  o.channels=nch;o.silent=false;
   const float sr=eng.sampleRate,alpha=1-std::exp(-2*kPi*v(4)/sr);
   const float g=std::tan(kPi*std::min(.45f,v(6)/sr)),k=1/v(7);
   const bool opt=v(5)>.5, shelf=v(9)>.5;
@@ -76,6 +81,7 @@ struct StudioRoom final:StudioBase {
   void put(float x){buf[pos]=x;if(++pos==int(buf.size()))pos=0;}
  };
  Line line[8],ap[2][4];int remaining=0;
+ float cachedRt=-1.f,cachedFeedback[8]{};
  explicit StudioRoom(Engine& e):StudioBase(e,NodeType::Room,1,1){
   add(1,.2,10);add(.55,.1,1);add(.5,0,1);
   const double sr=e.sampleRate;
@@ -93,9 +99,14 @@ struct StudioRoom final:StudioBase {
   if(!in.silent)remaining=int((rt*1.6f+.25f)*sr);
   if(remaining<=0){o.setSilent(2);return;}
   remaining-=kQ;o.channels=2;o.silent=false;
-  float feedback[8],offset[8],inc[8];
+  if(std::abs(rt-cachedRt)>1e-3f){
+   cachedRt=rt;
+   for(int j=0;j<8;j++)cachedFeedback[j]=std::pow(.001f,line[j].delay/(rt*sr));
+  }
+  const float* feedback=cachedFeedback;
+  float offset[8],inc[8];
   for(int j=0;j<8;j++){
-   auto& l=line[j];feedback[j]=std::pow(.001f,l.delay/(rt*sr));
+   auto& l=line[j];
    offset[j]=depth*std::sin(l.phase);l.phase+=l.step*kQ;if(l.phase>2*kPi)l.phase-=2*kPi;
    inc[j]=(depth*std::sin(l.phase)-offset[j])/kQ;
   }

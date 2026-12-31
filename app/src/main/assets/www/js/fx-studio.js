@@ -4,6 +4,7 @@ const irPending=new Map();
 import {STUDIO_EFFECTS} from './fx-studio-catalog.js';
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),db=x=>10**(x/20),meters=new Map(),irs=new Map();
 export const studioMeter=id=>meters.get(id)?.read()||null;
+export const isOfflineCtx=ctx=>Boolean((typeof OfflineAudioContext!=='undefined'&&ctx instanceof OfflineAudioContext)||ctx?._t?.offline||ctx?.offline);
 function smooth(p,v,t,seconds=.025){if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(t);else p.cancelScheduledValues(t);p.linearRampToValueAtTime(v,t+seconds);}
 export function sanitizeStudio(type,p){const out={};for(const [k,m]of Object.entries(STUDIO_EFFECTS[type].params)){const v=p?.[k];out[k]=m.options?(k==='source'&&typeof v==='string'?v:m.options.includes(v)?v:m.def):Number.isFinite(+v)?clamp(+v,m.min,m.max):m.def;}return out;}
 function control(ctx,source,mode,register){
@@ -35,10 +36,10 @@ export function createStudioEffect(ctx,type,params,env={}){
   const conv=[ctx.createConvolver(),ctx.createConvolver()],cg=[gain(1),gain(0)];conv.forEach((c,i)=>{c.normalize=false;pre.connect(c);c.connect(cg[i]);cg[i].connect(sum);nodes.push(c);});
   chain(input,pre);chain(sum,lo,hi,modDelay,duck,wet,output);chain(input,dry,output);const widthInput=gain(1),widthOutput=gain(1);hi.disconnect(modDelay);hi.connect(widthInput);const width=stereoWidth(ctx,widthInput,widthOutput,nodes,ramp);widthOutput.connect(modDelay);
   const d=control(ctx,input,'duck',register);d.node.connect(duck.gain);let active=0,sig='',timer=null,retireTimer=null,first=true,irGeneration=0;extraStops.push(()=>clearTimeout(retireTimer));
-  const install=(q,b)=>{if(dead)return;const key=irKey(ctx.sampleRate,q);if(key===sig)return;sig=key;const next=first?active:1-active;conv[next].buffer=b;const now=ctx.currentTime;if(first){cg[next].gain.value=1;cg[1-next].gain.value=0;first=false;}else{ramp(cg[active].gain,0,now,.16);ramp(cg[next].gain,1,now,.16);}active=next;clearTimeout(retireTimer);if(!(ctx instanceof OfflineAudioContext)){const old=1-next,at=now+.17;const retire=()=>{if(dead||active===old)return;if(ctx.currentTime<at){retireTimer=setTimeout(retire,100);return;}conv[old].buffer=null;};retireTimer=setTimeout(retire,180);}};
-  const rebuild=q=>{const generation=++irGeneration;if(first||ctx instanceof OfflineAudioContext){install(q,studioIR(ctx,q));return;}prepareStudioReverb(ctx,q).then(b=>{if(!dead&&generation===irGeneration)install(q,b);});};
+  const install=(q,b)=>{if(dead)return;const key=irKey(ctx.sampleRate,q);if(key===sig)return;sig=key;const next=first?active:1-active;conv[next].buffer=b;const now=ctx.currentTime;if(first){cg[next].gain.value=1;cg[1-next].gain.value=0;first=false;}else{ramp(cg[active].gain,0,now,.16);ramp(cg[next].gain,1,now,.16);}active=next;clearTimeout(retireTimer);if(!isOfflineCtx(ctx)){const old=1-next,at=now+.17;const retire=()=>{if(dead||active===old)return;if(ctx.currentTime<at){retireTimer=setTimeout(retire,100);return;}conv[old].buffer=null;};retireTimer=setTimeout(retire,180);}};
+  const rebuild=q=>{const generation=++irGeneration;if(first||isOfflineCtx(ctx)){install(q,studioIR(ctx,q));return;}prepareStudioReverb(ctx,q).then(b=>{if(!dead&&generation===irGeneration)install(q,b);});};
 
-  apply=()=>{const t=ctx.currentTime;irGeneration++;clearTimeout(timer);if(irKey(ctx.sampleRate,p)!==sig){if(first||ctx instanceof OfflineAudioContext)rebuild(p);else{const q={...p};timer=setTimeout(()=>rebuild(q),90);timers.length=0;timers.push(timer);}}ramp(pre.delayTime,p.pre/1000,t);ramp(lo.frequency,p.lowcut,t);ramp(hi.frequency,Math.min(p.highcut,ctx.sampleRate*.46),t);ramp(depth.gain,p.mod*.0025,t);width(p.width);ramp(dry.gain,Math.cos(p.mix*Math.PI/2),t);ramp(wet.gain,Math.sin(p.mix*Math.PI/2),t);d.set({range:p.duck,threshold:-28,attack:8,release:p.duckRelease});};
+  apply=()=>{const t=ctx.currentTime;irGeneration++;clearTimeout(timer);if(irKey(ctx.sampleRate,p)!==sig){if(first||isOfflineCtx(ctx))rebuild(p);else{const q={...p};timer=setTimeout(()=>rebuild(q),90);timers.length=0;timers.push(timer);}}ramp(pre.delayTime,p.pre/1000,t);ramp(lo.frequency,p.lowcut,t);ramp(hi.frequency,Math.min(p.highcut,ctx.sampleRate*.46),t);ramp(depth.gain,p.mod*.0025,t);width(p.width);ramp(dry.gain,Math.cos(p.mix*Math.PI/2),t);ramp(wet.gain,Math.sin(p.mix*Math.PI/2),t);d.set({range:p.duck,threshold:-28,attack:8,release:p.duckRelease});};
  }else if(type==='peq'){
   const hp=filter('highpass',.01),out=gain(1);input.connect(hp);let last=hp;const bs=[],ds=[];
   for(let i=1;i<=4;i++){const b=filter('peaking',p['f'+i],p['q'+i]);last.connect(b);last=b;bs.push(b);ds.push(null);}last.connect(out);out.connect(output);
@@ -62,7 +63,7 @@ export function createStudioEffect(ctx,type,params,env={}){
   if(ctx.__dspReady)upgrade();else ctx.__dsp?.then(ok=>{if(ok)upgrade();});controls.push({read:()=>{if(lim)lim.port.postMessage('gr');return{reduction:lim?-20*Math.log10(Math.max(1e-6,lim.gr||1)):Math.abs(fallback.reduction),mode:lim?'studio':'compatibilité'};},stop(){}});
  }
  apply();initial=false;const record={read:()=>{const values=controls.map(c=>c.read());return{reduction:Math.max(0,...values.map(x=>x.reduction)),mode:values.some(x=>x.mode==='compatibilité')?'compatibilité':'studio'};}};
- if(env.id&&!(ctx instanceof OfflineAudioContext))meters.set(env.id,record);
+ if(env.id&&!isOfflineCtx(ctx))meters.set(env.id,record);
  return{input,output,set(q){p=sanitizeStudio(type,{...p,...q});apply();},retime,stop(){dead=true;extraStops.forEach(f=>f());timers.forEach(clearTimeout);controls.forEach(c=>c.stop());osc.forEach(o=>{try{o.stop();}catch(_){}});nodes.forEach(n=>{try{n.port?.postMessage('dispose');n.port?.close();n.disconnect();}catch(_){}});if(meters.get(env.id)===record)meters.delete(env.id);}};
 }
 

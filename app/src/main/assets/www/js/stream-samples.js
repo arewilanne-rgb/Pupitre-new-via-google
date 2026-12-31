@@ -65,7 +65,8 @@ export async function decodeSegmented(s,priority=0){
 export function scheduleBlock(ctx,stream,index,buffer,output,when,rate,stop=Infinity){
  const p=stream.parts[index],start=when+p.s/stream.rate/rate,end=Math.min(when+(p.s+p.n)/stream.rate/rate,stop);
  let at=start,skip=0;
- if(!(ctx instanceof OfflineAudioContext)&&start<ctx.currentTime){at=ctx.currentTime;skip=(at-start)*rate;if(skip>.003)stats.underruns++;}
+ const isOffline=(typeof OfflineAudioContext!=='undefined'&&ctx instanceof OfflineAudioContext)||!!ctx?._t?.offline||!!ctx?.offline;
+ if(!isOffline&&start<ctx.currentTime){at=ctx.currentTime;skip=(at-start)*rate;if(skip>.003)stats.underruns++;}
  if(end<=at)return null;
  const source=ctx.createBufferSource();source.buffer=buffer;source.playbackRate.value=rate;source.connect(output);
  source.start(at,p.pre/stream.rate+skip);source.stop(end);stats.scheduled++;return source;

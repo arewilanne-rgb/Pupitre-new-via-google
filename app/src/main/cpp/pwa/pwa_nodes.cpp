@@ -164,6 +164,7 @@ struct BufferSourceNode : Scheduled {
     double readIndex = 0;
     double grainLeft = -1;  // durée restante (trames du tampon), -1 = illimitée
     bool primed = false;
+    bool hasWrapped = false;
 
     explicit BufferSourceNode(Engine& e) : Scheduled(e, NodeType::BufferSource, 0, 1) {
         params.emplace_back(new Param(1, -FLT_MAX, FLT_MAX, true));      // playbackRate (k-rate)
@@ -195,10 +196,14 @@ struct BufferSourceNode : Scheduled {
             primed = true;
             // Position de départ ; départ entre deux trames : la lecture est avancée de la fraction manquante.
             readIndex = std::max(0.0, offset) * bufSR;
+            hasWrapped = false;
             if (loop) {
                 double ls, le;
                 loopBounds(ls, le);
-                if (offset * bufSR >= le && le > ls) readIndex = ls + std::fmod(readIndex - ls, le - ls);
+                if (offset * bufSR >= le && le > ls) {
+                    readIndex = ls + std::fmod(readIndex - ls, le - ls);
+                    hasWrapped = true;
+                }
             }
             const double exact = startTime * sr;
             const int64_t s = frame + a;
@@ -253,8 +258,8 @@ struct BufferSourceNode : Scheduled {
         const double loopLenD = le - ls;
         for (; k < b; ++k) {
             if (looping) {
-                while (readIndex >= le) readIndex -= loopLenD;
-                if (rate < 0) while (readIndex < ls) readIndex += loopLenD;
+                while (readIndex >= le) { readIndex -= loopLenD; hasWrapped = true; }
+                if (rate < 0) while (readIndex < ls) { readIndex += loopLenD; hasWrapped = true; }
             } else if (readIndex >= len || readIndex < 0) {
                 ended = true;
                 break;
@@ -265,7 +270,7 @@ struct BufferSourceNode : Scheduled {
             }
             const int i0 = int(std::floor(readIndex));
             const float f = float(readIndex - i0);
-            const bool inLoop = looping && i0 >= lsInt;
+            const bool inLoop = looping && hasWrapped && i0 >= lsInt;
             const int im1 = wrapLoopIndex(i0 - 1, lsInt, leInt, loopSpan, len, looping, inLoop);
             const int ic0 = wrapLoopIndex(i0, lsInt, leInt, loopSpan, len, looping, inLoop);
             const int ip1 = wrapLoopIndex(i0 + 1, lsInt, leInt, loopSpan, len, looping, inLoop);
@@ -637,6 +642,7 @@ struct VoiceNode : Scheduled {
     double readIndex = 0;
     double grainLeft = -1;
     bool primed = false;
+    bool hasWrapped = false;
     bool filterOn = false;
     Coefs coefs;
     double cf = -1, cq = 0;
@@ -696,10 +702,14 @@ struct VoiceNode : Scheduled {
             primed = true;
             if (!counted) { counted = true; gVoiceStats.active.fetch_add(1, std::memory_order_relaxed); }
             readIndex = std::max(0.0, offset) * bufSR;
+            hasWrapped = false;
             if (loop) {
                 double ls, le;
                 loopBounds(ls, le);
-                if (offset * bufSR >= le && le > ls) readIndex = ls + std::fmod(readIndex - ls, le - ls);
+                if (offset * bufSR >= le && le > ls) {
+                    readIndex = ls + std::fmod(readIndex - ls, le - ls);
+                    hasWrapped = true;
+                }
             }
             const double exact = startTime * sr;
             const int64_t s0 = frame + a;
@@ -749,8 +759,8 @@ struct VoiceNode : Scheduled {
         const double loopLenD = le - ls;
         for (; k < b; ++k) {
             if (looping) {
-                while (readIndex >= le) readIndex -= loopLenD;
-                if (rate < 0) while (readIndex < ls) readIndex += loopLenD;
+                while (readIndex >= le) { readIndex -= loopLenD; hasWrapped = true; }
+                if (rate < 0) while (readIndex < ls) { readIndex += loopLenD; hasWrapped = true; }
             } else if (readIndex >= len || readIndex < 0) {
                 ended = true;
                 break;
@@ -758,7 +768,7 @@ struct VoiceNode : Scheduled {
             if (grainLeft >= 0 && grainLeft <= 0) { ended = true; break; }
             const int i0 = int(std::floor(readIndex));
             const float f = float(readIndex - i0);
-            const bool inLoop = looping && i0 >= lsInt;
+            const bool inLoop = looping && hasWrapped && i0 >= lsInt;
             const int im1 = wrapLoopIndex(i0 - 1, lsInt, leInt, loopSpan, len, looping, inLoop);
             const int ic0 = wrapLoopIndex(i0, lsInt, leInt, loopSpan, len, looping, inLoop);
             const int ip1 = wrapLoopIndex(i0 + 1, lsInt, leInt, loopSpan, len, looping, inLoop);

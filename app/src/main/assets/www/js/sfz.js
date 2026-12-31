@@ -7,10 +7,10 @@ import {validateBehavior} from './bank-behavior.js';
 // multiples, boucles inconnues).
 const supported = new Set('xf_velcurve xf_keycurve xf_cccurve xfin_lovel xfin_hivel xfout_lovel xfout_hivel xfin_lokey xfin_hikey xfout_lokey xfout_hikey sample default_path key lokey hikey pitch_keycenter lovel hivel tune transpose volume pan ampeg_attack ampeg_release ampeg_decay ampeg_sustain ampeg_hold ampeg_delay loop_mode loop_start loop_end offset end seq_length seq_position sw_last sw_lokey sw_hikey sw_default group_label region_label global_label master_label label_key output'.split(' '));
 // Pris en compte (3.17.1)
-const handled = new Set('amplitude amp_veltrack pitch_keytrack cutoff resonance fil_type delay lorand hirand trigger lochan hichan note_offset octave_offset loopmode loopstart loopend pitch rt_decay'.split(' '));
-const handledRe = /^(xfin_locc|xfin_hicc|xfout_locc|xfout_hicc|locc|hicc|set_cc|amplitude_oncc|amplitude_cc|volume_oncc|gain_oncc|gain_cc|label_cc)\d+$/;
+const handled = new Set('amplitude amp_veltrack pitch_keytrack cutoff resonance fil_type delay lorand hirand trigger lochan hichan note_offset octave_offset loopmode loopstart loopend pitch rt_decay sw_previous pitchlfo_freq pitchlfo_depth pitchlfo_delay pitchlfo_fade pitcheg_depth pitcheg_attack pitcheg_decay pitcheg_release ampeg_vel2attack ampeg_vel2decay ampeg_vel2sustain ampeg_vel2release ampeg_vel2hold'.split(' '));
+const handledRe = /^(xfin_locc|xfin_hicc|xfout_locc|xfout_hicc|locc|hicc|set_cc|amplitude_oncc|amplitude_cc|volume_oncc|gain_oncc|gain_cc|label_cc|amp_velcurve_)\d+$/;
 // Ignorés sans conséquence grave : modulations, courbes, effets, étiquettes, polyphonie et étouffement (charleston)
-const ignorableRe = /(_oncc\d+|_cc\d+|_curvecc\d+|_smoothcc\d+|_stepcc\d+|^amp_velcurve_\d+|^xf(in|out)_|^xf_|^effect\d|^fil\d?_|^fileg_|^pitcheg_|^ampeg_vel2|^amp_random|^pitch_random|^offset_random|^pitch_veltrack|^bend_|^rt_decay|^polyphony|^note_polyphony|^group$|^off_by$|^off_mode$|^off_time$|^width$|^position$|^hint_|_label$|^sw_label$|^image$|^define$|^amplfo_|^pitchlfo_|^fillfo_|^lfo\d|^eg\d|^direction$|^sw_vel$|^sw_previous$|^lobend$|^hibend$|^count$|^tune_|^ampeg_dynamic$|^key_label|^master_amplitude$|^global_amplitude$|^group_amplitude$|^amp_keytrack$|^amp_keycenter$|^bend$|^lohdcc|^hihdcc|^pan_|^amp_|^loprog$|^hiprog$|^sustain_|^sostenuto_)/;
+const ignorableRe = /(_oncc\d+|_cc\d+|_curvecc\d+|_smoothcc\d+|_stepcc\d+|^xf(in|out)_|^xf_|^effect\d|^fil\d?_|^fileg_|^amp_random|^pitch_random|^offset_random|^pitch_veltrack|^bend_|^rt_decay|^polyphony|^note_polyphony|^group$|^off_by$|^off_mode$|^off_time$|^width$|^position$|^hint_|_label$|^sw_label$|^image$|^define$|^amplfo_|^fillfo_|^lfo\d|^eg\d|^direction$|^sw_vel$|^lobend$|^hibend$|^count$|^tune_|^ampeg_dynamic$|^key_label|^master_amplitude$|^global_amplitude$|^group_amplitude$|^amp_keytrack$|^amp_keycenter$|^bend$|^lohdcc|^hihdcc|^pan_|^amp_|^loprog$|^hiprog$|^sustain_|^sostenuto_)/;
 const note = s => { if (s === undefined) return undefined; if (/^-?\d+$/.test(s)) return +s; const m = /^([a-g])([#b]?)(-?\d+)$/i.exec(s); if (!m) throw Error('Note SFZ invalide : ' + s); return (+m[3] + 1) * 12 + { c: 0, d: 2, e: 4, f: 5, g: 7, a: 9, b: 11 }[m[1].toLowerCase()] + ({ '#': 1, b: -1 }[m[2]] || 0); };
 const num = (x, d) => x === undefined ? d : Number(x);
 export function normalizePath(path, base = '') {
@@ -78,7 +78,7 @@ export function parseSfz(text) {
   const noteOffset = num(control.note_offset, 0) + 12 * num(control.octave_offset, 0);
   const kept = regions.map(r => ({ ...r })).filter(r => {
     const trig = (r.trigger || 'attack').toLowerCase();
-    if(!['attack','release','release_key','first','legato'].includes(trig))throw Error('SFZ : trigger non pris en charge '+trig);if(['first','legato'].includes(trig))ignored.add('trigger='+trig+' : sélection conditionnelle non reproduite');
+    if(!['attack','release','release_key','first','legato'].includes(trig))throw Error('SFZ : trigger non pris en charge '+trig);
     if (num(r.lochan, 1) > 1 || num(r.hichan, 16) < 1) { dropped.channel++; return false; }
     if(r.end==='-1'){dropped.silent++;return false;}
     if (r.key === '-1' || r.hikey === '-1' || r.lokey === '-1') { dropped.disabled++; return false; }
@@ -119,18 +119,52 @@ export function parseSfz(text) {
     if (r.output !== undefined && r.output !== '0') throw Error('SFZ : sorties multiples non prises en charge');
     const rr = num(r.seq_length, 1), seq = num(r.seq_position, 1), sw = note(r.sw_last);
     const ls = r.loop_start ?? r.loopstart, le = r.loop_end ?? r.loopend;
+    const swPrev = note(r.sw_previous);
     const region = {
-      ...(releaseTrigger?{trigger:trig,sfzRelease:true,releaseDecayDb:trig==='release'?num(r.rt_decay,0):0}:{}),...(behavior.ops.length?{behavior}:{}),sfzImport:true,id: 'r' + i, root: Math.max(0, Math.min(127, root)), lokey: Math.max(0, Math.min(127, lokey)), hikey: Math.max(0, Math.min(127, hikey)), lovel, hivel, art: sw === undefined ? 'sus' : 'ks_' + sw, seq, rrLength: rr, rrGroup: rr > 1 ? [lokey, hikey, lovel, hivel, sw ?? 'sus', root, r.group_label || '',trig].join(':') : null,
+      ...(releaseTrigger?{trigger:trig,sfzRelease:true,releaseDecayDb:trig==='release'?num(r.rt_decay,0):0}:{}),
+      ...(['first','legato'].includes(trig)?{trigger:trig,legatoMode:trig}:{}),
+      ...(swPrev!==undefined?{swPrevious:swPrev}:{}),
+      ...(behavior.ops.length?{behavior}:{}),sfzImport:true,id: 'r' + i, root: Math.max(0, Math.min(127, root)), lokey: Math.max(0, Math.min(127, lokey)), hikey: Math.max(0, Math.min(127, hikey)), lovel, hivel, art: sw === undefined ? 'sus' : 'ks_' + sw, seq, rrLength: rr, rrGroup: rr > 1 ? [lokey, hikey, lovel, hivel, sw ?? 'sus', root, r.group_label || '',trig].join(':') : null,
       tune: num(r.tune, 0) + num(r.pitch, 0) + num(r.transpose, 0) * 100, volume: Math.max(-144, Math.min(18, vol)), pan: Math.max(-1, Math.min(1, num(r.pan, 0) / 100)),
       attack: num(r.ampeg_attack, .001), release: num(r.ampeg_release, .05), hold: num(r.ampeg_hold, 0), decay: num(r.ampeg_decay, 0), sustain: num(r.ampeg_sustain, 100) / 100, delay: num(r.ampeg_delay, 0),
       loopExplicit: releaseTrigger||(r.loop_mode ?? r.loopmode) !== undefined, offset: num(r.offset, 0), end: r.end === undefined ? null : num(r.end, 0) + 1, loopMode, loopStart: ls === undefined ? null : num(ls, 0), loopEnd: le === undefined ? null : num(le, 0) + 1,
       switchLow: note(r.sw_lokey), switchHigh: note(r.sw_hikey), samplePath: (control.default_path || '') + r.sample, keyswitch: sw, swDefault: note(r.sw_default), label: r.region_label || r.group_label || null,
     };
+    const velCurve = {};
+    for (const [k, v] of Object.entries(r)) {
+      const m = /^amp_velcurve_(\d+)$/.exec(k);
+      if (m) { const idx = Number(m[1]), val = Number(v); if (idx >= 1 && idx <= 127 && Number.isFinite(val)) velCurve[idx] = Math.max(0, Math.min(1, val)); }
+    }
+    if (Object.keys(velCurve).length) region.velCurve = velCurve;
+    if (r.pitchlfo_depth !== undefined || r.pitchlfo_freq !== undefined) {
+      region.pitchLfo = {
+        freq: Math.max(0, Math.min(20, num(r.pitchlfo_freq, 5))),
+        depth: Math.max(-1200, Math.min(1200, num(r.pitchlfo_depth, 0))),
+        delay: Math.max(0, Math.min(10, num(r.pitchlfo_delay, 0))),
+        fade: Math.max(0, Math.min(10, num(r.pitchlfo_fade, 0))),
+      };
+    }
+    if (r.pitcheg_depth !== undefined && num(r.pitcheg_depth, 0) !== 0) {
+      region.pitchEg = {
+        depth: Math.max(-12000, Math.min(12000, num(r.pitcheg_depth, 0))),
+        attack: Math.max(0, Math.min(60, num(r.pitcheg_attack, 0))),
+        decay: Math.max(0, Math.min(60, num(r.pitcheg_decay, 0))),
+        release: Math.max(0, Math.min(60, num(r.pitcheg_release, 0))),
+      };
+    }
+    const vel2 = {};
+    for (const k of ['attack', 'decay', 'sustain', 'release', 'hold']) {
+      const v = r['ampeg_vel2' + k];
+      if (v !== undefined && Number.isFinite(Number(v))) vel2[k] = Number(v);
+    }
+    if (Object.keys(vel2).length) region.vel2 = vel2;
     if(releaseTrigger&&(!Number.isFinite(region.releaseDecayDb)||region.releaseDecayDb<0||region.releaseDecayDb>200))throw Error('SFZ : rt_decay hors limites');if (r.pitch_keytrack !== undefined) region.scaleTuning = num(r.pitch_keytrack, 100);
     if (r.amp_veltrack !== undefined) { region.velocityMode = 'linear'; region.ampVelTrack = Math.max(0, Math.min(1, num(r.amp_veltrack, 100) / 100)); }
     if (r.cutoff !== undefined && (!r.fil_type || /^lpf/.test(r.fil_type))) { region.filterHz = num(r.cutoff, 20000); region.filterQ = num(r.resonance, 0);
-      // 3.29.39 : pente écrite par l'auteur (avant : toujours 12 dB/oct) : lpf_1p 6 dB/oct, lpf_4p et lpf_6p 24 dB/oct (6p approché)
-      if (/^lpf_1p$/.test(r.fil_type || '')) region.filterPoles = 1; else if (/^lpf_[46]p$/.test(r.fil_type || '')) region.filterPoles = 4; }
+      // 3.29.39 / 5.7 : pente écrite par l'auteur (1, 2, 4 ou 6 pôles natifs)
+      if (/^lpf_1p$/.test(r.fil_type || '')) region.filterPoles = 1;
+      else if (/^lpf_4p$/.test(r.fil_type || '')) region.filterPoles = 4;
+      else if (/^lpf_6p$/.test(r.fil_type || '')) region.filterPoles = 6; }
     if (r.delay !== undefined) region.sampleDelay = Math.max(0, Math.min(10, num(r.delay, 0)));
     if (![region.root, region.lokey, region.hikey, lovel, hivel].every(x => Number.isInteger(x) && x >= 0 && x <= 127) || region.lokey > region.hikey || lovel > hivel || !Number.isInteger(rr) || rr < 1 || rr > 100 || seq < 1 || seq > rr || ![region.tune, region.volume, region.pan, region.attack, region.release, region.hold, region.decay, region.sustain, region.delay, region.offset].every(Number.isFinite) || Math.abs(region.tune) > 4800 || region.attack < 0 || region.release < 0 || Math.max(region.attack, region.release, region.hold, region.decay, region.delay) > 60 || region.sustain < 0 || region.sustain > 1 || region.offset < 0) throw Error('Région SFZ hors limites');
     out.push(region);

@@ -405,10 +405,11 @@ function wireSection(b, id) {
       const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 950; bp.Q.value = 0.25;
       const pn = ctx.createStereoPanner(); pn.pan.value = p;
       const gg = ctx.createGain(); gg.gain.value = 0.36;
-      mono.connect(dl); dl.connect(bp); bp.connect(pn); pn.connect(gg); gg.connect(dryBus);
+      const secDest = b.stage ? (b.stage.distDelay || b.stage.shelf) : b.strip;
+      mono.connect(dl); dl.connect(bp); bp.connect(pn); pn.connect(gg); gg.connect(secDest);
       nodes.push(dl, bp, pn, gg);
     });
-    b.section = { nodes, oscs };
+    b.section = { nodes, oscs, outs: nodes.filter(n => n.gain?.value === 0.36) };
     stats.sections = (stats.sections || 0) + 1;
   } else if ((!busSection[id] || faithfulPlayback()) && b.section) {
     b.section.oscs.forEach(o => { try { o.stop(); } catch (_) { /* déjà arrêté */ } });
@@ -511,9 +512,12 @@ function wireStage(b, id) {
   if (d > 0.02) {
     if (!b.stage) {
       const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 5000; shelf.gain.value = -3 * d;
+      const distDelay = ctx.createDelay(0.03);
+      distDelay.delayTime.value = stageWeights(d).reduce((s, [z, w]) => s + (STAGE_DIST_DELAY[z] || 0) * w, 0);
       try { b.tap.disconnect(b.strip); } catch (_) { /* déjà débranché */ }
-      b.tap.connect(shelf); shelf.connect(b.strip);
-      b.stage = { shelf, sends: {}, key: '' };
+      b.tap.connect(distDelay); distDelay.connect(shelf); shelf.connect(b.strip);
+      b.stage = { shelf, distDelay, sends: {}, key: '' };
+      if (b.section?.outs) b.section.outs.forEach(o => { try { o.disconnect(); o.connect(distDelay); } catch (_) {} });
     }
     // zones de la scène reliées : celles de la profondeur actuelle et celles des autres sections du morceau (3.19.0)
     const zones = new Set(stageWeights(d).map(([z]) => z));
@@ -527,11 +531,13 @@ function wireStage(b, id) {
       stageParams(b, id, d, 0, null, true);
     } else stageParams(b, id, d, ctx.currentTime, null);
   } else if (b.stage) {
-    try { b.tap.disconnect(b.stage.shelf); } catch (_) { /* rien */ }
+    try { b.tap.disconnect(b.stage.distDelay || b.stage.shelf); } catch (_) { /* rien */ }
+    try { b.stage.distDelay?.disconnect(); } catch (_) { /* rien */ }
     Object.values(b.stage.sends).forEach(g => { try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } });
     try { b.stage.shelf.disconnect(); } catch (_) { /* rien */ }
     b.stage = null;
     b.tap.connect(b.strip);
+    if (b.section?.outs) b.section.outs.forEach(o => { try { o.disconnect(); o.connect(b.strip); } catch (_) {} });
   }
 }
 // Parts de chaque zone et plateau d'aigus pour une profondeur (direct, ou programmé pour une section)
@@ -542,6 +548,10 @@ function stageParams(b, id, d, at, touched, immediate = false) {
   const W = new Map(stageWeights(depth));
   Object.entries(b.stage.sends).forEach(([z, g]) => { const v = (W.get(+z) || 0)*roomScale; if (immediate) g.gain.value = v; else setParam(g.gain, v, at, touched); });
   if (immediate) b.stage.shelf.gain.value = -3 * depth*roomScale; else setParam(b.stage.shelf.gain, -3 * depth*roomScale, at, touched);
+  if (b.stage.distDelay) {
+    const dt = stageWeights(depth).reduce((s, [z, w]) => s + (STAGE_DIST_DELAY[z] || 0) * w, 0);
+    if (immediate) b.stage.distDelay.delayTime.value = dt; else setParam(b.stage.distDelay.delayTime, dt, at, touched);
+  }
 }
 function returnBus(b,id){
  if(b.ret)return b.ret;
@@ -716,7 +726,7 @@ export function retainTrackBuses(ids) {
       if (bus.mod) bus.mod.stop();
       bus.mark?.dispose();bus.dfx?.dispose();bus.dfx=null;bus.dfxAlt?.forEach(g=>{try{g.dispose();}catch(_){}});bus.dfxAlt=null;
     }
-    if (bus && bus.stage) [bus.stage.shelf, ...Object.values(bus.stage.sends)].forEach(n => { try { n.disconnect(); } catch (_) { /* déjà */ } });
+    if (bus && bus.stage) [bus.stage.distDelay, bus.stage.shelf, ...Object.values(bus.stage.sends)].forEach(n => { try { n?.disconnect(); } catch (_) { /* déjà */ } });
     if (bus) [bus.xr, ...Object.values(bus.spaceSends || {}), bus.resoSend].forEach(n => { try { n?.disconnect(); } catch (_) { /* déjà */ } });
     delete busStage[id];delete busSection[id];
     delete trackExternal[id];delete buses[id]; delete busParams[id]; delete trackTone[id]; delete toneSig[id]; delete trackRack[id]; delete rackSig[id]; delete busMod[id]; delete trackAmb[id]; delete ambSig[id];
@@ -1059,7 +1069,7 @@ let hfOn = true, hfNode = null, hfRaw = false;
 export function setHfComp(on) { const v = !!on; if (v === hfOn) return; hfOn = v; refreshHfComp(); }
 function refreshHfComp() { if (ctx && !offline && chain && masteringIn) { try { chain.output.disconnect(hfNode); hfNode.disconnect(); } catch (_) { /* rien */ } hfNode = makeHfComp(ctx, hfAmount()); chain.output.connect(hfNode); hfNode.connect(masteringIn); } }
 export const hfCompActive = () => hfOn && !faithfulPlayback();
-function hfAmount() { if (faithfulPlayback() || !hfOn || (offline && hfRaw)) return 0; if (ctx.__native) return 0.16; return ctx.sampleRate <= 44100 ? 0.65 : 1; }
+function hfAmount() { if (faithfulPlayback() || !hfOn || (offline && hfRaw) || ctx?.__native) return 0; return ctx.sampleRate <= 44100 ? 0.65 : 1; }
 export function hfShelfCoefs(fs, amount) {
   const g = 6.25 * amount, f0 = Math.min(14500, fs * 0.45), A = Math.pow(10, g / 40), w = 2 * Math.PI * f0 / fs, cw = Math.cos(w), sw = Math.sin(w), S = 0.5;
   const al = sw / 2 * Math.sqrt((A + 1 / A) * (1 / S - 1) + 2), sa = 2 * Math.sqrt(A) * al;

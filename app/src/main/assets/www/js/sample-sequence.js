@@ -15,10 +15,19 @@ export function nextSequencePosition(mode,length,state=0,random=Math.random){
 }
 const randomRange=(lo,hi,random=Math.random)=>lo+random()*(hi-lo);
 export function microRoundRobin({seqLength=1,isPercussion=false,velocity=0.75,random=Math.random}={}){
- if(seqLength!==1||isPercussion){
+ if(seqLength!==1){
   return{active:false,detuneCents:0,cutoffJitter:1.0,startOffsetMs:0};
  }
  const midiVel=velocity>1?velocity:velocity*127;
+ // Transient-safe mode: percussion gets subtle pitch/tone micro-variation without blurring onset timing.
+ if(isPercussion){
+  return{
+   active:true,
+   detuneCents:randomRange(-5.5,5.5,random),
+   cutoffJitter:randomRange(0.94,1.06,random),
+   startOffsetMs:0,
+  };
+ }
  return{
   active:true,
   detuneCents:randomRange(-4.0,4.0,random),

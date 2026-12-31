@@ -25,8 +25,9 @@ export function nativeVoice(ctx,v,choices,meta,name,midi,t,dur,vel,opts,finish){
   // Realtime callers prepare PCM in the worker; offline/compatibility callers share the same math.
   const prepared=choices.map(c=>{const info=held?(c.prepared?.info||sustainAnalysis(c.sample.buf)):null,rate=reader.fixed?1:2**((midi-c.region.root)/12+(c.region.tune||0)/1200);return {...c,info,loop:held&&(dur*rate+(info?.bodyStart||0)>info.bodyEnd)?(c.prepared?.loop||sustainedBuffer(ctx,c.sample.buf)):{buffer:c.sample.buf}};});
   // 3.26.5 : note jouée en direct (clavier) : toutes les couches restent prêtes pour la roue de modulation
-  const live=!(ctx instanceof OfflineAudioContext)&&(opts.liveHeld||opts.liveDynamics||dur>=119||t-ctx.currentTime<.06);
-  if(!(ctx instanceof OfflineAudioContext))t=Math.max(t,ctx.currentTime+.006);
+  const isOffline=(typeof OfflineAudioContext!=='undefined'&&ctx instanceof OfflineAudioContext)||!!ctx?._t?.offline||!!ctx?.offline;
+  const live=!isOffline&&(opts.liveHeld||opts.liveDynamics||dur>=119||t-ctx.currentTime<.06);
+  if(!isOffline)t=Math.max(t,ctx.currentTime+.006);
   const key=(opts.polyKey||opts.bus||'live')+':'+(opts.legKey||'')+':'+name, [map,previous]=lane(ctx,key);
   const same=previous&&Math.abs(previous.t-t)<.004;
   const linked=!!(held&&!opts.perfChord&&(opts.legato||opts.art==='leg')&&!same&&previous&&t-previous.t>.025&&canLinkNative(previous,t)&&previous.off>previous.t+.03);

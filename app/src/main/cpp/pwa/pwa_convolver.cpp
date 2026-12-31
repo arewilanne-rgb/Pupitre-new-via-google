@@ -169,14 +169,14 @@ struct Tier {
                 // Bloc d'entrée complet : calcul au fil de fond, joué dans un bloc (latence absorbée par la
                 // réponse, qui commence à 2 B).
                 const int s = nextSlot;
+                if(!gConvolverSync&&(slotBusy[0].load(std::memory_order_acquire)||slotBusy[1].load(std::memory_order_acquire)||slotBusy[s].load(std::memory_order_acquire))){late.fetch_add(1,std::memory_order_relaxed);return;}
                 nextSlot ^= 1;
-                if(!gConvolverSync&&slotBusy[s].load(std::memory_order_acquire)){late.fetch_add(1);return;}
                 std::memcpy(slotIn[s].data(), acc.data(), sizeof(float) * size_t(B));
                 slotReady[s].store(false, std::memory_order_relaxed);
                 if (gConvolverSync) {
                     compute(s);
                 } else {
-                    slotBusy[s].store(true,std::memory_order_relaxed);inflight->fetch_add(1);
+                    slotBusy[s].store(true,std::memory_order_release);inflight->fetch_add(1);
                     if(!worker->post({this,s})){inflight->fetch_sub(1);slotBusy[s].store(false,std::memory_order_release);late.fetch_add(1);}
                 }
                 pendingSlot = s;
