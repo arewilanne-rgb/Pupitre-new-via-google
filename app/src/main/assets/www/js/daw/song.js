@@ -296,7 +296,7 @@ export function songEvents(song, { from = 0, to = Infinity } = {}) {
         if (n.t >= c.len) return; // note masquée par un clip raccourci
         const b = c.start + n.t;
         const baseEnd = Math.min(b + n.d, c.start + c.len, to);
-        const end = sustainPts.length ? sustainExtendedEnd(baseEnd, sustainPts, Math.min(c.start + c.len, to)) : baseEnd;
+        const end = sustainPts.length ? sustainExtendedEnd(baseEnd, sustainPts, to) : baseEnd;
         const onset = Math.max(b, from);
         if (onset >= end || b >= to) return;
         const opts = { bus: t.id,...(t.external?{external:{...t.external}}:{}) };

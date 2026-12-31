@@ -5,7 +5,7 @@ import { noteName } from '../theory.js';
 import { pianoKeys } from './keys.js';
 import { keyboardPrefs } from './keyboardprefs.js';
 
-export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=false,onLiveOpen=()=>{},livePane=0,onLivePane=()=>{},prefs,savePrefs,onDown,key,highlight=()=>'',label=null,onScale=null,scaleName='',modValue=1,modName=null,modMode='nuance',onMod=null,onModMode=null,expressionValue=1,pressureValue=1,onExpression=null,onPressure=null,trackName='',full=false,playing=false,recording=false,onFull=()=>{},onPlay=()=>{},onRecord=()=>{},onPanic=()=>{},onClose=()=>{},onInstrument=null,availableHeight=()=>innerHeight-180,optionsOpen=false,onOptionsOpen=()=>{},chordPads=null}={}) {
+export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=false,onLiveOpen=()=>{},livePane=0,onLivePane=()=>{},prefs,savePrefs,onDown,key,highlight=()=>'',label=null,onScale=null,scaleName='',modValue=1,modName=null,modMode='nuance',onMod=null,onModMode=null,expressionValue=1,pressureValue=1,onExpression=null,onPressure=null,onSustain=null,trackName='',full=false,playing=false,recording=false,onFull=()=>{},onPlay=()=>{},onRecord=()=>{},onPanic=()=>{},onClose=()=>{},onInstrument=null,availableHeight=()=>innerHeight-180,optionsOpen=false,onOptionsOpen=()=>{},chordPads=null}={}) {
   let settings=keyboardPrefs(prefs),destroyed=false,piano=null,pedal=false,layoutFrame=0,resizeCleanup=null;
   const root=h('div',{class:'kb-panel'+(full?' full':''),'aria-label':'Panneau du clavier'});
   const handle=h('div',{class:'kb-resize',role:'separator',tabindex:'0','aria-orientation':'horizontal','aria-label':'Redimensionner la hauteur du clavier'},h('i'),h('span',{},'Glisse vers le haut pour agrandir'));
@@ -86,7 +86,7 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=fa
   const right=h('button',{class:'icon-btn small','aria-label':'Voir les notes plus aiguës',onclick:()=>{viewport.scrollLeft+=viewport.clientWidth*.55;}},svg(ICONS.back));right.classList.add('flip');
   const position=h('input',{type:'range',min:0,max:1000,value:0,'aria-label':'Position de la vue du clavier'});
   position.addEventListener('input',()=>{viewport.scrollLeft=(viewport.scrollWidth-viewport.clientWidth)*+position.value/1000;});
-  const sustain=h('button',{class:'btn small','aria-label':'Tenir les notes','aria-pressed':'false',onclick:()=>{pedal=!pedal;piano?.setSustain(pedal);sustain.classList.toggle('on',pedal);sustain.setAttribute('aria-pressed',String(pedal));}},'Tenir les notes');
+  const sustain=h('button',{class:'btn small','aria-label':'Tenir les notes','aria-pressed':'false',onclick:()=>{pedal=!pedal;piano?.setSustain(pedal);onSustain?.(pedal);sustain.classList.toggle('on',pedal);sustain.setAttribute('aria-pressed',String(pedal));}},'Tenir les notes');
   const info=h('span',{class:'kb-hint'},'Joue plusieurs notes à la fois.');
   const nav=h('div',{class:'kb-nav'},left,position,right,sustain,info);
   // Roue de modulation : glisser vers le haut ou le bas, comme la molette d'un clavier maître
@@ -130,7 +130,7 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=fa
   root.setMod=v=>{modV=Math.max(0,Math.min(1,v));drawWheel();};
   const keyVelocity=(m,v)=>onDown(m,settings.dynamics?v:settings.velocity);
   function drawKeys() {
-    piano?.destroy();pedal=false;sustain.classList.remove('on');sustain.setAttribute('aria-pressed','false');viewport.innerHTML='';
+    const wasPedal=pedal;piano?.destroy();pedal=false;if(wasPedal)onSustain?.(false);sustain.classList.remove('on');sustain.setAttribute('aria-pressed','false');viewport.innerHTML='';
     piano=pianoKeys({base:settings.base,octaves:settings.span,count:settings.span===88?88:null,onDown:keyVelocity,key,highlight,label:settings.labels?label:()=>'',labels:settings.labels,velocity:settings.velocity,dynamics:settings.dynamics,glissando:settings.glissando});
     viewport.append(piano);
     const last=settings.span===88?108:settings.base+settings.span*12;
@@ -190,7 +190,7 @@ export function keyboardPanel({liveFactory=null,liveConfigured=false,liveOpen=fa
   });
   handle.addEventListener('keydown',e=>{if(['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();change({height:actualHeight()+(e.key==='ArrowUp'?20:-20)});}});
   const observer=new ResizeObserver(()=>scheduleSize());observer.observe(root);observer.observe(toolbar);observer.observe(options);observer.observe(viewport);
-  function panic(){pads?.panic();piano?.panic();pedal=false;sustain.classList.remove('on');sustain.setAttribute('aria-pressed','false');}
+  function panic(){pads?.panic();piano?.panic();const wasPedal=pedal;pedal=false;if(wasPedal)onSustain?.(false);sustain.classList.remove('on');sustain.setAttribute('aria-pressed','false');}
   root.panic=panic;
   root.markMidi=(m,on)=>piano?.markMidi(m,on);
   root.markPlay=(m,on)=>piano?.markPlay(m,on);

@@ -145,8 +145,8 @@ inline int wrapLoopIndex(int idx, int lsInt, int leInt, int span, int len, bool 
     return idx;
 }
 
-inline float readStudio(Buffer* buf,int channel,int base,double frac,double rate,int ls,int le,int span,int len,bool loop,bool inLoop){
-    const auto* kernel=studio::bank.row(rate,frac);
+inline float readStudio(Buffer* buf,int channel,int base,double frac,int band,int ls,int le,int span,int len,bool loop,bool inLoop){
+    const auto* kernel=studio::bank.rowForBand(band,frac);
     const int first=base-31;
     if(!buf->diskStream && first>=(inLoop?ls:0) && first+64<=(loop?le:len))
         return studio::dot64(&buf->data[channel][first],kernel);
@@ -156,6 +156,22 @@ inline float readStudio(Buffer* buf,int channel,int base,double frac,double rate
         sum+=kernel[j]*(buf->diskStream?buf->sample(channel,idx):buf->data[channel][idx]);
     }
     return sum;
+}
+inline void readStudioStereo(Buffer* buf,int base,double frac,int band,int ls,int le,int span,int len,bool loop,bool inLoop,float& y0,float& y1){
+    const auto* kernel=studio::bank.rowForBand(band,frac);
+    const int first=base-31;
+    if(!buf->diskStream && first>=(inLoop?ls:0) && first+64<=(loop?le:len)){
+        studio::dot64Stereo(&buf->data[0][first],&buf->data[1][first],kernel,y0,y1);
+        return;
+    }
+    float s0=0,s1=0;
+    for(int j=0;j<64;j++){
+        const int idx=wrapLoopIndex(first+j,ls,le,span,len,loop,inLoop);
+        const float wk=kernel[j];
+        if(buf->diskStream){s0+=wk*buf->sample(0,idx);s1+=wk*buf->sample(1,idx);}
+        else{s0+=wk*buf->data[0][idx];s1+=wk*buf->data[1][idx];}
+    }
+    y0=s0;y1=s1;
 }
 struct BufferSourceNode : Scheduled {
     Buffer* buf = nullptr;
@@ -238,7 +254,8 @@ struct BufferSourceNode : Scheduled {
             }
         }
         // Voie rapide Hermite 4 points SIMD NEON (sans tests de bord par échantillon)
-        const bool sincRead=std::abs(rate)>1.05 || (eng.studioOffline && rate!=1);
+        const bool sincRead=std::abs(rate)>1.26 || (eng.studioOffline && rate!=1);
+        const int studioBand=sincRead?studio::bank.bandFor(rate):0;
         if (!sincRead && k == a && rate > 0 && grainLeft < 0 && readIndex >= 1.0 && !buf->diskStream) {
             const double limit = looping ? double(leInt - 2) : double(len - 2);
             if ((!looping || readIndex < le) && readIndex + rate * double(b - a) < limit) {
@@ -271,20 +288,26 @@ struct BufferSourceNode : Scheduled {
             const int i0 = int(std::floor(readIndex));
             const float f = float(readIndex - i0);
             const bool inLoop = looping && hasWrapped && i0 >= lsInt;
-            const int im1 = wrapLoopIndex(i0 - 1, lsInt, leInt, loopSpan, len, looping, inLoop);
-            const int ic0 = wrapLoopIndex(i0, lsInt, leInt, loopSpan, len, looping, inLoop);
-            const int ip1 = wrapLoopIndex(i0 + 1, lsInt, leInt, loopSpan, len, looping, inLoop);
-            const int ip2 = wrapLoopIndex(i0 + 2, lsInt, leInt, loopSpan, len, looping, inLoop);
             if(sincRead){
-                for(int c=0;c<nch;c++)out.ch[c][k]=readStudio(buf,c,i0,f,rate,lsInt,leInt,loopSpan,len,looping,inLoop);
-            } else if (!buf->diskStream) {
-                for (int c = 0; c < nch; ++c) {
-                    const float* d = buf->data[size_t(c)].data();
-                    out.ch[c][k] = hermite4(d[im1], d[ic0], d[ip1], d[ip2], f);
+                if(nch==2){
+                    readStudioStereo(buf,i0,f,studioBand,lsInt,leInt,loopSpan,len,looping,inLoop,out.ch[0][k],out.ch[1][k]);
+                }else{
+                    for(int c=0;c<nch;c++)out.ch[c][k]=readStudio(buf,c,i0,f,studioBand,lsInt,leInt,loopSpan,len,looping,inLoop);
                 }
             } else {
-                for (int c = 0; c < nch; ++c) {
-                    out.ch[c][k] = hermite4(buf->sample(c, im1), buf->sample(c, ic0), buf->sample(c, ip1), buf->sample(c, ip2), f);
+                const int im1 = wrapLoopIndex(i0 - 1, lsInt, leInt, loopSpan, len, looping, inLoop);
+                const int ic0 = wrapLoopIndex(i0, lsInt, leInt, loopSpan, len, looping, inLoop);
+                const int ip1 = wrapLoopIndex(i0 + 1, lsInt, leInt, loopSpan, len, looping, inLoop);
+                const int ip2 = wrapLoopIndex(i0 + 2, lsInt, leInt, loopSpan, len, looping, inLoop);
+                if (!buf->diskStream) {
+                    for (int c = 0; c < nch; ++c) {
+                        const float* d = buf->data[size_t(c)].data();
+                        out.ch[c][k] = hermite4(d[im1], d[ic0], d[ip1], d[ip2], f);
+                    }
+                } else {
+                    for (int c = 0; c < nch; ++c) {
+                        out.ch[c][k] = hermite4(buf->sample(c, im1), buf->sample(c, ic0), buf->sample(c, ip1), buf->sample(c, ip2), f);
+                    }
                 }
             }
             readIndex += rate;
@@ -744,7 +767,8 @@ struct VoiceNode : Scheduled {
             }
         }
         // Voie rapide Hermite 4 points SIMD NEON (stéréo / mono, sans tests de bord par échantillon)
-        const bool sincRead=std::abs(rate)>1.05 || (eng.studioOffline && rate!=1);
+        const bool sincRead=std::abs(rate)>1.26 || (eng.studioOffline && rate!=1);
+        const int studioBand=sincRead?studio::bank.bandFor(rate):0;
         if (!sincRead && k == a && rate > 0 && grainLeft < 0 && nch <= 2 && readIndex >= 1.0 && !buf->diskStream) {
             const double limit = looping ? double(leInt - 2) : double(len - 2);
             if ((!looping || readIndex < le) && readIndex + rate * double(b - a) < limit) {
@@ -769,20 +793,26 @@ struct VoiceNode : Scheduled {
             const int i0 = int(std::floor(readIndex));
             const float f = float(readIndex - i0);
             const bool inLoop = looping && hasWrapped && i0 >= lsInt;
-            const int im1 = wrapLoopIndex(i0 - 1, lsInt, leInt, loopSpan, len, looping, inLoop);
-            const int ic0 = wrapLoopIndex(i0, lsInt, leInt, loopSpan, len, looping, inLoop);
-            const int ip1 = wrapLoopIndex(i0 + 1, lsInt, leInt, loopSpan, len, looping, inLoop);
-            const int ip2 = wrapLoopIndex(i0 + 2, lsInt, leInt, loopSpan, len, looping, inLoop);
             if(sincRead){
-                for(int c=0;c<nch;c++)src.ch[c][k]=readStudio(buf,c,i0,f,rate,lsInt,leInt,loopSpan,len,looping,inLoop);
-            } else if (!buf->diskStream) {
-                for (int c = 0; c < nch; ++c) {
-                    const float* d = buf->data[size_t(c)].data();
-                    src.ch[c][k] = hermite4(d[im1], d[ic0], d[ip1], d[ip2], f);
+                if(nch==2){
+                    readStudioStereo(buf,i0,f,studioBand,lsInt,leInt,loopSpan,len,looping,inLoop,src.ch[0][k],src.ch[1][k]);
+                }else{
+                    for(int c=0;c<nch;c++)src.ch[c][k]=readStudio(buf,c,i0,f,studioBand,lsInt,leInt,loopSpan,len,looping,inLoop);
                 }
             } else {
-                for (int c = 0; c < nch; ++c) {
-                    src.ch[c][k] = hermite4(buf->sample(c, im1), buf->sample(c, ic0), buf->sample(c, ip1), buf->sample(c, ip2), f);
+                const int im1 = wrapLoopIndex(i0 - 1, lsInt, leInt, loopSpan, len, looping, inLoop);
+                const int ic0 = wrapLoopIndex(i0, lsInt, leInt, loopSpan, len, looping, inLoop);
+                const int ip1 = wrapLoopIndex(i0 + 1, lsInt, leInt, loopSpan, len, looping, inLoop);
+                const int ip2 = wrapLoopIndex(i0 + 2, lsInt, leInt, loopSpan, len, looping, inLoop);
+                if (!buf->diskStream) {
+                    for (int c = 0; c < nch; ++c) {
+                        const float* d = buf->data[size_t(c)].data();
+                        src.ch[c][k] = hermite4(d[im1], d[ic0], d[ip1], d[ip2], f);
+                    }
+                } else {
+                    for (int c = 0; c < nch; ++c) {
+                        src.ch[c][k] = hermite4(buf->sample(c, im1), buf->sample(c, ic0), buf->sample(c, ip1), buf->sample(c, ip2), f);
+                    }
                 }
             }
             readIndex += rate;
@@ -1374,9 +1404,16 @@ struct DelayNode : Node {
                 double rp = p.aRate ? double(float(wi) + (float(len) - float(df))) : double(wi) + len - df;
                 if (rp >= len) rp -= len;
                 if (rp < 0) rp += len;
-                const int i1 = int(rp), i2 = i1 + 1 < len ? i1 + 1 : 0;
+                const int i1 = int(rp);
                 const float f = float(rp - i1);
-                o[i] = d[i1] + f * (d[i2] - d[i1]);
+                if (f <= 1e-6f) {
+                    o[i] = d[i1];
+                } else {
+                    const int i0 = i1 > 0 ? i1 - 1 : len - 1;
+                    const int i2 = i1 + 1 < len ? i1 + 1 : 0;
+                    const int i3 = i2 + 1 < len ? i2 + 1 : 0;
+                    o[i] = hermite4(d[i0], d[i1], d[i2], d[i3], f);
+                }
             }
         }
     }
@@ -1697,12 +1734,20 @@ struct TruePeakLimiterNode : Node {
     float ring[kMaxCh][kMaxLook] = {};
     float ringTp[kMaxLook] = {};
     float hist[kMaxCh][4] = {};
+    // Monotone sliding-window minimum + moving average boxcar over lookFrames (zero single-sample outGain snap).
+    float qv[kMaxLook + 2] = {};
+    int64_t qt[kMaxLook + 2] = {};
+    int qh = 0, qn = 0;
+    int64_t tCount = 0;
+    double box[kMaxLook] = {};
+    int bi = 0;
+    double boxSum = 0.0;
     float envGain = 1.f;
     float heldGain = 1.f;
     int lastCh = 0;
     float cachedCeilDb = 1e9f, cachedRelSec = -1.f, cachedMakeupDb = 1e9f;
     float ceiling = 0.89125f, makeup = 1.f, atkCoeff = 0.95f, relCoeff = 0.9997f;
-    // 3.30.3 / 3.31.2 : Master Polish optionnel (attr 14) : DC-Blocker 15 Hz + Bass Mono < 110 Hz (100 % transparent)
+    // 3.30.3 / 3.31.2 : Master Polish optionnel (attr 14) : DC-Blocker 15 Hz + Bass Mono < 120 Hz (phase-matched LR2/AP1)
     bool masterPolish = false;
     // 3.31.0 : Monitoring casque BS2B Crossfeed (attr 15) & Mono Check (attr 16) — écoute uniquement, coût CPU quasi nul
     bool crossfeed = false;
@@ -1710,19 +1755,29 @@ struct TruePeakLimiterNode : Node {
     float dcR = 0.998f, bmAlpha = 0.014f, cfAlpha = 0.088f;
     float dcX[kMaxCh] = {}, dcY[kMaxCh] = {};
     float sideAir=0,airState=0,airCoeff=0;
-    float sideLow = 0.f, slowWeight=0, fastRel=0,slowRel=0;
+    float sideLow = 0.f, sideLow2 = 0.f, midLow = 0.f, slowWeight=0, fastRel=0,slowRel=0;
     float cfLowL = 0.f, cfLowR = 0.f;
+
+    void resetEnvelope() {
+        qh = 0; qn = 0; tCount = 0; bi = 0;
+        for (int i = 0; i < lookFrames; ++i) box[i] = 1.0;
+        boxSum = double(lookFrames);
+        envGain = 1.f;
+        heldGain = 1.f;
+        holdCounter = 0;
+        slowWeight = 0.f;
+    }
 
     explicit TruePeakLimiterNode(Engine& e) : Node(e, NodeType::TruePeakLimiter, 1, 1) {
         lookFrames = std::max(16, std::min(kMaxLook - 1, int(std::lround(0.003 * e.sampleRate))));
         holdFrames = std::max(64, int(std::lround(0.015 * e.sampleRate)));
-        // Attaque calibrée pour atteindre > 99.7 % de réduction en lookFrames (3 ms) : zéro écrêtage dur des crêtes !
         fastRel=std::exp(-1./(.035*e.sampleRate));slowRel=std::exp(-1./(.180*e.sampleRate));
         atkCoeff = std::exp(-6.0f / std::max(1.f, float(lookFrames)));
         dcR = std::exp(-2.f * 3.14159265f * 15.f / float(e.sampleRate));
         airCoeff=std::tan(kPi*std::min(.45,10000./e.sampleRate));airCoeff/=1+airCoeff;
         bmAlpha = 1.f - std::exp(-2.f * 3.14159265f * 120.f / float(e.sampleRate));
         cfAlpha = 1.f - std::exp(-2.f * 3.14159265f * 700.f / float(e.sampleRate));
+        resetEnvelope();
         params.emplace_back(new Param(-1.0f, -24.0f, 0.0f, true));
         params.emplace_back(new Param(0.08f, 0.005f, 1.0f, true));
         params.emplace_back(new Param(0.0f, -24.0f, 24.0f, true));
@@ -1731,8 +1786,9 @@ struct TruePeakLimiterNode : Node {
 
     static inline float truePeak4xFast(float y0, float y1, float y2, float y3, float guard) {
         const float pk = std::max(std::fabs(y1), std::fabs(y2));
-        // 3.30.2 : voie rapide : sous 0,65 * ceiling, un signal limité en bande ne peut pas dépasser ceiling entre échantillons
-        if (pk <= guard) return pk;
+        // Catmull-Rom L1 norm is bounded by 1.25; checking all 4 taps guarantees zero missed HF inter-sample peaks.
+        const float max4 = std::max(pk, std::max(std::fabs(y0), std::fabs(y3)));
+        if (max4 <= guard) return pk;
         const float p25 = std::fabs(hermite4(y0, y1, y2, y3, 0.25f));
         const float p50 = std::fabs(hermite4(y0, y1, y2, y3, 0.50f));
         const float p75 = std::fabs(hermite4(y0, y1, y2, y3, 0.75f));
@@ -1751,21 +1807,19 @@ struct TruePeakLimiterNode : Node {
             std::memset(dcX, 0, sizeof(dcX));
             std::memset(dcY, 0, sizeof(dcY));
             sideLow = 0.f;
+            sideLow2 = 0.f;
+            midLow = 0.f;
             cfLowL = 0.f;
             cfLowR = 0.f;
-            envGain = 1.f;
-            heldGain = 1.f;
-            holdCounter = 0;
+            resetEnvelope();
             wpos = 0;
             tailFrames = 0;
             lastCh = nch;
         }
         if (!in.silent) {
             tailFrames = lookFrames + 4;
-        } else if (tailFrames <= 0 && envGain >= 0.9999f) {
-            envGain = 1.f;
-            heldGain = 1.f;
-            holdCounter = 0;
+        } else if (tailFrames <= 0 && envGain >= 0.9999f && boxSum >= double(lookFrames) * 0.9999) {
+            resetEnvelope();
             out.setSilent(nch);
             return;
         }
@@ -1775,15 +1829,25 @@ struct TruePeakLimiterNode : Node {
         const float rSec = std::max(0.005f, params[1]->values[0]);
         const float mDb = params[2]->values[0];
         if (cDb != cachedCeilDb) { cachedCeilDb = cDb; ceiling = std::pow(10.f, cDb / 20.f); }
-        if (rSec != cachedRelSec) { cachedRelSec = rSec; relCoeff = std::exp(-1.f / std::max(1.f, rSec * float(eng.sampleRate))); }
+        if (rSec != cachedRelSec) {
+            cachedRelSec = rSec;
+            relCoeff = std::exp(-1.f / std::max(1.f, rSec * float(eng.sampleRate)));
+            const float fSec = std::max(0.015f, rSec * 0.45f);
+            const float sSec = std::max(rSec, rSec * 2.1f);
+            fastRel = std::exp(-1.f / std::max(1.f, fSec * float(eng.sampleRate)));
+            slowRel = std::exp(-1.f / std::max(1.f, sSec * float(eng.sampleRate)));
+        }
         if (mDb != cachedMakeupDb) { cachedMakeupDb = mDb; makeup = std::pow(10.f, mDb / 20.f); }
-        const float guard = ceiling * 0.65f;
-        const float ceil = ceiling, mk = makeup, atk = atkCoeff, rel = relCoeff;
+        const float guard = ceiling * 0.78f;
+        const float ceil = ceiling, mk = makeup, rel = relCoeff;
         const bool polish = masterPolish;
         const bool cf = crossfeed && nch >= 2;
         const bool mono = monoCheck && nch >= 2;
         const float dR = dcR, bA = bmAlpha, cA = cfAlpha;
         const int mask = kMaxLook - 1;
+        const int cap = lookFrames + 2;
+        const int winHold = lookFrames + 1;
+        const double invLook = 1.0 / double(lookFrames);
 
         for (int i = 0; i < kQ; ++i) {
             float sampleIn[kMaxCh];
@@ -1799,19 +1863,23 @@ struct TruePeakLimiterNode : Node {
                 sampleIn[c] = x;
             }
             if (polish && nch >= 2) {
-                // Bass Mono < 110 Hz : filtre passe-haut sur Side (zéro latence, graves centrés et fermes)
+                // Bass Mono < 120 Hz : LR2 HP sur Side + allpass 1er ordre sur Mid (alignement de phase exact Mid/Side)
                 const float mid = 0.5f * (sampleIn[0] + sampleIn[1]);
                 const float side = 0.5f * (sampleIn[0] - sampleIn[1]);
+                midLow += bA * (mid - midLow);
+                const float midComp = mid - 2.f * midLow;
                 sideLow += bA * (side - sideLow);
-                float sideHigh = side - sideLow;
+                const float s1 = side - sideLow;
+                sideLow2 += bA * (s1 - sideLow2);
+                float sideHigh = s1 - sideLow2;
                 if(sideAir>0){
                     const float diff=airCoeff*(sideHigh-airState),air=sideHigh-(airState+diff);
                     airState+=2*diff;
                     sideHigh+=air*sideAir;
                     sideHigh/=std::sqrt(1+.025f*sideHigh*sideHigh);
                 }
-                sampleIn[0] = mid + sideHigh;
-                sampleIn[1] = mid - sideHigh;
+                sampleIn[0] = midComp + sideHigh;
+                sampleIn[1] = midComp - sideHigh;
             }
             if (cf && !mono) {
                 // BS2B Crossfeed (~700 Hz LP, ~-11 dB croisé, compensation 0.86 pour somme mono plate)
@@ -1837,24 +1905,42 @@ struct TruePeakLimiterNode : Node {
                 tp = std::max(tp, truePeak4xFast(hist[c][0], hist[c][1], hist[c][2], hist[c][3], guard));
             }
             ringTp[wpos] = tp;
-            // 3.31.3 : Maintien crête 15 ms (holdFrames) + anticipation complète sur lookFrames :
-            // le gain reste stable sur toute la période des basses (40-120 Hz) -> zéro écrêtage dur ni grésillement !
+            // Adaptive release scales smoothly around user lim.release when masterPolish is active.
             slowWeight+=(float(tp>ceil)-slowWeight)*(tp>ceil?.0025f:.00025f);
             const float recovery=polish?fastRel+(slowRel-fastRel)*std::min(1.f,slowWeight*5):rel;
             const float instGain = tp > ceil ? (ceil / tp) : 1.f;
-            if (instGain <= heldGain) {
-                heldGain = instGain;
+            // Monotone sliding-window minimum over lookFrames + 1 (exact lookahead minimum)
+            while (qn > 0) {
+                int last = qh + qn - 1;
+                if (last >= cap) last -= cap;
+                if (qv[last] >= instGain) --qn;
+                else break;
+            }
+            int qpos = qh + qn;
+            if (qpos >= cap) qpos -= cap;
+            qv[qpos] = instGain;
+            qt[qpos] = tCount;
+            ++qn;
+            while (qn > 0 && qt[qh] <= tCount - winHold) {
+                if (++qh >= cap) qh = 0;
+                --qn;
+            }
+            const float winMin = qv[qh];
+            if (winMin <= heldGain) {
+                heldGain = winMin;
                 holdCounter = holdFrames;
             } else if (holdCounter > 0) {
                 --holdCounter;
             } else {
-                heldGain = instGain + recovery * (heldGain - instGain);
+                heldGain = winMin + recovery * (heldGain - winMin);
             }
-            if (heldGain < envGain) envGain = heldGain + atk * (envGain - heldGain);
-            else envGain = heldGain + recovery * (envGain - heldGain);
+            envGain = heldGain < envGain ? heldGain : (heldGain + recovery * (envGain - heldGain));
+            boxSum += double(envGain) - box[bi];
+            box[bi] = double(envGain);
+            if (++bi >= lookFrames) bi = 0;
+            const float smoothGain = float(std::min(1.0, boxSum * invLook));
             const int rpos = (wpos - lookFrames) & mask;
-            // Garantie absolue True-Peak : si une crête isolée dépasse encore ceil, réduction douce sans écrêtage carré
-            const float outGain = (ringTp[rpos] * envGain > ceil && ringTp[rpos] > 1e-6f) ? std::min(envGain, ceil / ringTp[rpos]) : envGain;
+            const float outGain = (ringTp[rpos] * smoothGain > ceil && ringTp[rpos] > 1e-6f) ? std::min(smoothGain, ceil / ringTp[rpos]) : smoothGain;
             for (int c = 0; c < nch; ++c) {
                 float y = ring[c][rpos] * outGain;
                 if (y > ceil) y = ceil;
@@ -1862,6 +1948,7 @@ struct TruePeakLimiterNode : Node {
                 out.ch[c][i] = y;
             }
             wpos = (wpos + 1) & mask;
+            ++tCount;
         }
         if (in.silent && tailFrames > 0) tailFrames = std::max(0, tailFrames - kQ);
     }
@@ -2021,7 +2108,6 @@ void scheduleStart(Node* n, double when, double offset, double duration) {
     s->startTime = std::max(0.0, when);
     s->offset = offset;
     s->duration = duration;
-    n->eng_graphChanged();
 }
 
 void scheduleStop(Node* n, double when) {
@@ -2083,14 +2169,26 @@ void analyserSpectrum(Node* n, float* outBins, int numBins, double sampleRate) {
     cfloat spec[kN / 2 + 1];
     fft.forward(timeBuf, spec);
     const double sr = sampleRate > 0 ? sampleRate : 48000.0;
-    const double fMin = 30.0, fMax = std::min(18000.0, sr * 0.48);
-    const double ratio = fMax / fMin;
     const double scale = 2.0 / double(kN);
+    static int cachedBins = 0;
+    static double cachedSr = 0.0;
+    static std::vector<std::pair<int, int>> cachedRanges;
+    if (numBins != cachedBins || sr != cachedSr) {
+        cachedBins = numBins;
+        cachedSr = sr;
+        cachedRanges.resize(size_t(numBins));
+        const double fMin = 30.0, fMax = std::min(18000.0, sr * 0.48);
+        const double ratio = fMax / fMin;
+        for (int i = 0; i < numBins; ++i) {
+            const double f0 = fMin * std::pow(ratio, double(i) / double(numBins));
+            const double f1 = fMin * std::pow(ratio, double(i + 1) / double(numBins));
+            int k0 = std::max(1, int(std::floor(f0 * kN / sr)));
+            int k1 = std::min(kN / 2, std::max(k0, int(std::ceil(f1 * kN / sr))));
+            cachedRanges[size_t(i)] = {k0, k1};
+        }
+    }
     for (int i = 0; i < numBins; ++i) {
-        const double f0 = fMin * std::pow(ratio, double(i) / double(numBins));
-        const double f1 = fMin * std::pow(ratio, double(i + 1) / double(numBins));
-        int k0 = std::max(1, int(std::floor(f0 * kN / sr)));
-        int k1 = std::min(kN / 2, std::max(k0, int(std::ceil(f1 * kN / sr))));
+        const auto [k0, k1] = cachedRanges[size_t(i)];
         double mag2 = 0.0;
         for (int k = k0; k <= k1; ++k) {
             const double re = double(spec[k].real()), im = double(spec[k].imag());

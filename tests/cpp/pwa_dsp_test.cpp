@@ -835,6 +835,65 @@ int main() {
         assert(maxPk <= 0.892 && thdPct < 1.0);
     }
 
+    // 21. Test 5.9 (B4 & C2) : TruePeakLimiterNode catches HF inter-sample peaks (0.78*ceil guard) + DelayNode Hermite4 accuracy
+    {
+        // 21a: 12 kHz sine at 48 kHz sampled at 45 deg -> sample values are +/-0.85 (< 0.891 ceil) while true peak is 1.202!
+        pwa::Engine eng(48000.0);
+        const int sr = 48000, len = sr / 2;
+        std::vector<float> isp(len);
+        for (int i = 0; i < len; ++i) {
+            isp[i] = 1.202f * std::sin(2.0f * 3.14159265f * 12000.f * i / sr + 3.14159265f * 0.25f);
+        }
+        Enc e;
+        e.createBuf(1, 2, len, sr, {isp, isp});
+        e.createNode(10, 2);
+        e.setBuf(10, 1);
+        e.createNode(11, 17); // TruePeakLimiter (-1 dBTP = 0.89125)
+        e.connect(10, 11);
+        e.connect(11, 1);
+        e.start(10, 0.0);
+        std::string err;
+        assert(pwa::decodeAndSubmit(eng, e.b.data(), e.b.size(), err));
+        std::vector<float> out(128 * 2, 0.f);
+        for (int q = 0; q < 20; ++q) eng.renderQuanta(out.data(), 1);
+        float maxSample = 0.f;
+        for (int q = 0; q < 20; ++q) {
+            eng.renderQuanta(out.data(), 1);
+            for (int i = 0; i < 128; ++i) maxSample = std::max(maxSample, std::fabs(out[i * 2]));
+        }
+        // Output 45-deg sample peak must be scaled down to <= 0.891 * sin(45 deg) + tiny margin (~0.68), proving ISP was caught
+        std::printf("[C++ Test 21a] 12 kHz ISP (+1.6 dBTP, sample peak 0.85) limited sample peak=%.4f\n", maxSample);
+        assert(maxSample < 0.72f && maxSample > 0.50f);
+
+        // 21b: DelayNode 4-point Hermite preserves 6 kHz amplitude at half-sample delay (10.5 samples)
+        pwa::Engine engD(48000.0);
+        std::vector<float> s6k(4096);
+        for (int i = 0; i < 4096; ++i) s6k[i] = 0.5f * std::sin(2.0f * 3.14159265f * 6000.f * i / sr);
+        Enc ed;
+        ed.createBuf(1, 1, 4096, sr, {s6k});
+        ed.createNode(10, 2);
+        ed.setBuf(10, 1);
+        ed.createNode(11, 6, {0.1}); // DelayNode (NodeType::Delay = 6, maxDelay = 0.1 s)
+        ed.setParam(11, 0, 10.5f / 48000.f);
+        ed.connect(10, 11);
+        ed.connect(11, 1);
+        ed.start(10, 0.0);
+        assert(pwa::decodeAndSubmit(engD, ed.b.data(), ed.b.size(), err));
+        std::vector<float> dout(128 * 2, 0.f);
+        for (int q = 0; q < 4; ++q) engD.renderQuanta(dout.data(), 1);
+        double eSum = 0.0;
+        for (int q = 0; q < 16; ++q) {
+            engD.renderQuanta(dout.data(), 1);
+            for (int i = 0; i < 128; ++i) eSum += dout[i * 2] * dout[i * 2];
+        }
+        double rms = std::sqrt(eSum / (16 * 128));
+        double expected = 0.5 / std::sqrt(2.0);
+        double ratio = rms / expected;
+        // Linear interp at 6 kHz (fs/8) drops to cos(pi/8) = 0.9239; Hermite4 preserves > 0.97!
+        std::printf("[C++ Test 21b] DelayNode Hermite4 6 kHz @ 10.5 samples amplitude ratio=%.4f\n", ratio);
+        assert(ratio > 0.965 && ratio < 1.01);
+    }
+
     std::printf("ALL C++ 3.32.0 SOUND QUALITY, BASS TRANSPARENCY & DSP TESTS PASSED\n");
     return 0;
 }

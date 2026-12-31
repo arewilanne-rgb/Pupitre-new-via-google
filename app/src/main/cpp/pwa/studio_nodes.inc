@@ -31,6 +31,8 @@ struct StudioDynamics final:StudioBase {
  StateVariable bands[2],keys[2];
  std::vector<float> history;
  int pos=0,silentFrames=0,settleFrames=1;
+ float cTh=1e9f,cRat=-1.f,cAtk=-1.f,cRel=-1.f,cHp=-1.f,cOpt=-1.f,cFreq=-1.f,cQ=-1.f,cRng=-1.f;
+ float alpha=0.f,g=0.f,k=1.f,up=0.f,down=0.f,threshold=1.f,slope=0.f,floorGain=1.f;
  StudioDynamics(Engine& e,bool dynamic):StudioBase(e,dynamic?NodeType::Dynamic:NodeType::Pro,2,1),eq(dynamic),history(std::max(1,int(e.sampleRate*.01)),0),settleFrames(std::max(1,int(e.sampleRate*.5))){
   add(-16,-72,0);add(2,1,20);add(25,.2,200);add(110,10,2000);add(110,20,250);add(0,0,1);
   add(2200,30,18000);add(1,.2,8);add(2.5,0,18);add(0,0,1);add(0,0,1);
@@ -44,11 +46,16 @@ struct StudioDynamics final:StudioBase {
    if(silentFrames>=settleFrames&&env<1e-5f&&std::abs(gain-1.f)<1e-4f){o.setSilent(nch);return;}
   }else{silentFrames=0;}
   o.channels=nch;o.silent=false;
-  const float sr=eng.sampleRate,alpha=1-std::exp(-2*kPi*v(4)/sr);
-  const float g=std::tan(kPi*std::min(.45f,v(6)/sr)),k=1/v(7);
-  const bool opt=v(5)>.5, shelf=v(9)>.5;
-  const float up=1-std::exp(-1000/(sr*(opt?15:v(2)))),down=1-std::exp(-1000/(sr*v(3)));
-  const float threshold=std::pow(10.f,v(0)/20),slope=1-1/v(1),floorGain=std::pow(10.f,-v(8)/20);
+  const float sr=eng.sampleRate,pTh=v(0),pRat=v(1),pAtk=v(2),pRel=v(3),pHp=v(4),pOpt=v(5),pFreq=v(6),pQ=v(7),pRng=v(8);
+  const bool opt=pOpt>.5f, shelf=v(9)>.5f;
+  if(pHp!=cHp){cHp=pHp;alpha=1-std::exp(-2*kPi*pHp/sr);}
+  if(pFreq!=cFreq){cFreq=pFreq;g=std::tan(kPi*std::min(.45f,pFreq/sr));}
+  if(pQ!=cQ){cQ=pQ;k=1/pQ;}
+  if(pAtk!=cAtk||pOpt!=cOpt){cAtk=pAtk;cOpt=pOpt;up=1-std::exp(-1000/(sr*(opt?15:pAtk)));}
+  if(pRel!=cRel){cRel=pRel;down=1-std::exp(-1000/(sr*pRel));}
+  if(pTh!=cTh){cTh=pTh;threshold=std::pow(10.f,pTh/20);}
+  if(pRat!=cRat){cRat=pRat;slope=1-1/pRat;}
+  if(pRng!=cRng){cRng=pRng;floorGain=std::pow(10.f,-pRng/20);}
   for(int i=0;i<kQ;i++){
    float pk=0;
    for(int c=0;c<std::min(2,key.channels);c++){

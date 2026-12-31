@@ -81,7 +81,8 @@ export function setNativeGraph(on){
 export function nativeGraphInfo(){return {requested:nativeGraph,available:nativeEngineAvailable(),active:!!ctx?.__native,failed:nativeGraphFailed,error:nativeGraphError,lastFailure:nativeFailures.at(-1)||null,failures:nativeFailures.map(e=>({...e,snapshot:{...e.snapshot}}))};}
 function graphFailure(c,detail){
   if(ctx!==c||offline||nativeGraphFailed)return;
-  nativeGraphFailed=true;nativeGraphError=String(detail?.error||'Le flux natif a été interrompu.');
+  if(!detail?.recoverable)nativeGraphFailed=true;
+  nativeGraphError=String(detail?.error||'Le flux natif a été interrompu.');
   const failure=rememberNativeFailure(detail);
   const resumeSnap=!rec&&transport.playing&&transport.lastPlayArgs?{beat:transport.absolutePosition(),args:transport.lastPlayArgs}:null;
   if(rec){nativeFallbackPending=true;transport.stop();}else resetContext();
@@ -524,16 +525,18 @@ function wireStage(b, id) {
     ((trackAmb[id] && trackAmb[id].shape.zones) || []).forEach(z => zones.add(z));
     const key = [...zones].sort().join(',');
     if (b.stage.key !== key) {
-      Object.values(b.stage.sends).forEach(g => { try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } });
+      const sendSrc = b.stage.distDelay || b.tap;
+      Object.values(b.stage.sends).forEach(g => { try { sendSrc.disconnect(g); } catch (_) { /* rien */ } try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } });
       b.stage.sends = {};
-      [...zones].forEach(z => { const g = ctx.createGain(); g.gain.value = 0; b.tap.connect(g); g.connect(stageZone(z).input); b.stage.sends[z] = g; });
+      [...zones].forEach(z => { const g = ctx.createGain(); g.gain.value = 0; sendSrc.connect(g); g.connect(stageZone(z).input); b.stage.sends[z] = g; });
       b.stage.key = key;
       stageParams(b, id, d, 0, null, true);
     } else stageParams(b, id, d, ctx.currentTime, null);
   } else if (b.stage) {
+    const sendSrc = b.stage.distDelay || b.tap;
     try { b.tap.disconnect(b.stage.distDelay || b.stage.shelf); } catch (_) { /* rien */ }
+    Object.values(b.stage.sends).forEach(g => { try { sendSrc.disconnect(g); } catch (_) { /* rien */ } try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } });
     try { b.stage.distDelay?.disconnect(); } catch (_) { /* rien */ }
-    Object.values(b.stage.sends).forEach(g => { try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } });
     try { b.stage.shelf.disconnect(); } catch (_) { /* rien */ }
     b.stage = null;
     b.tap.connect(b.strip);
@@ -669,11 +672,11 @@ function triggerDucking(sourceBusId, at, vel = 0.7) {
 let autoClarityOn = false;
 export function setAutoClarity(on) {
   autoClarityOn=!!on;
-  if(ctx&&!offline)updateAutoClarity(ctx.currentTime,true);
+  if(ctx)updateAutoClarity(ctx.currentTime,true);
 }
 export function autoClarityActive() { return autoClarityOn; }
 function updateAutoClarity(at,reset=false) {
-  if(!ctx||offline||(!reset&&!autoClarityOn))return;
+  if(!ctx||(!reset&&!autoClarityOn))return;
   const targets=autoClarityOn&&!faithfulPlayback()?clarityTargets(active,at):new Map();
   for(const [id,b] of Object.entries(buses)){
     const target=targets.get(id)||0;
@@ -1314,8 +1317,8 @@ const FINISH = () => [
 ];
 // Volume intégré d'un rendu (BS.1770 : pondération K, blocs de 400 ms recouverts à 75 %, seuils −70 LUFS et −10 LU)
 export function loudnessOf(buf) {
-  // un échantillon sur deux (filtres calculés pour cette cadence) : deux fois moins de calcul, écart < 0,1 dB
-  const D = buf.sampleRate >= 32000 ? 2 : 1, fs = buf.sampleRate / D, hop = Math.round(0.1 * fs), hops = Math.floor(buf.length / D / hop), he = new Float64Array(hops);
+  // Full-rate BS.1770 K-weighting (D = 1) avoids HF aliasing on bright orchestral mixes.
+  const D = 1, fs = buf.sampleRate / D, hop = Math.round(0.1 * fs), hops = Math.floor(buf.length / D / hop), he = new Float64Array(hops);
   const Vh = Math.pow(10, 3.99984385397 / 20), Vb = Math.pow(Vh, 0.4996667741545416);
   let K = Math.tan(Math.PI * 1681.974450955533 / fs), Q = 0.7071752369554196, a0 = 1 + K / Q + K * K;
   const p0 = (Vh + Vb * K / Q + K * K) / a0, p1 = 2 * (K * K - Vh) / a0, p2 = (Vh - Vb * K / Q + K * K) / a0, pa1 = 2 * (K * K - 1) / a0, pa2 = (1 - K / Q + K * K) / a0;
@@ -1772,17 +1775,20 @@ function startSympatheticNote(v,instrument,midi,start,end,opts) {
 export function setBusSustain(id,on,at=null,instId=null,variant=null,{sounds=true}={}) {
   if(!ctx||!id)return;
   const b=busFor(id), when=at??ctx.currentTime;
-  const changed=!!b.sustainOn!==!!on;
-  b.sustainOn=!!on;
+  const level=typeof on==='number'?Math.max(0,Math.min(1,on)):(on?1:0);
+  const down=level>=0.2;
+  const changed=!!b.sustainOn!==down;
+  b.sustainOn=down;
+  b.sustainLevel=level;
   const I=instId?inst(instId):null;
   if(!faithfulPlayback()&&(b.sympState||resonates(I))){
     const state=sympathyState(b);
     state.pedal=state.pedal.filter(p=>p.at!==when);
-    state.pedal.push({at:when,down:!!on});state.pedal.sort((a,b)=>a.at-b.at);
+    state.pedal.push({at:when,down,level});state.pedal.sort((a,b)=>a.at-b.at);
     scheduleSympathy(b,when);
   }
   if(!changed||!I||!sounds)return;
-  const trigger=on?'pedal':'pedal_up',name=sampleName(instId,variant);
+  const trigger=down?'pedal':'pedal_up',name=sampleName(instId,variant);
   const anchor=pedalAnchor(sampleMeta(name),trigger);
   if(anchor)playNote(instId,anchor.midi,when+.005,1,Math.max(1/127,anchor.vel),
     {bus:id,variant,art:anchor.art,trigger,_releaseSample:true});
@@ -1795,6 +1801,9 @@ export function setBusExpression(id,v){if(ctx&&!offline){const b=busFor(id),valu
 export function setBusPressure(id,v){if(ctx&&!offline){const b=busFor(id),value=Math.max(0,Math.min(1,v));b.ce.gain.setTargetAtTime(value,ctx.currentTime,.025);b.ret?.ce.gain.setTargetAtTime(value,ctx.currentTime,.025);
  const at=ctx.currentTime;
  for(const voice of active)if(voice.busId===id)voice.pressureTimbre?.(value,at);
+}}
+export function setNotePressure(id,midi,v){if(ctx&&!offline){const value=Math.max(0,Math.min(1,v)),at=ctx.currentTime;
+ for(const voice of active)if(voice.busId===id&&voice.midi===midi)voice.pressureTimbre?.(value,at);
 }}
 // Valeur de la roue jouée en direct (0 à 1)
 export function setBusMod(id, value, mode) {
@@ -3614,32 +3623,52 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
    // 3.29.36 : la note étouffée suit le même glissé pendant son fondu : les deux prises restent à la même hauteur au
    // lieu de battre l'une contre l'autre (creux et petit accroc à chaque liaison)
    for(const x of v.polyphony?.list||[])if(x!==v&&x.busId===v.busId&&x.instId===v.instId&&x.midi===prev.midi&&x.scheduledStart===prev.scheduledStart&&x.mappedSources&&x.legatoFollowAt!==start&&!((x.glideEnd??0)>start)){x.legatoFollowAt=start;for(const s0 of x.mappedSources)try{s0.detune.setValueAtTime(0,start);s0.detune.linearRampToValueAtTime(-cents,start+g);}catch(_){/* prise déjà arrêtée */}stats.legatoFollows=(stats.legatoFollows||0)+1;}}}
- if(!oneShot&&start>=off){dropVoice(v);return;}
- // 3.29.41 (Lot 2) + 5.5.5 : courbe de vélocité musicale adaptée au nombre de couches ; Decent Sampler met
- // ampVelTrack=1 par défaut sur toutes les régions, ne pas écraser la courbe adaptative (-16 dB multi-couches / -24 dB mono)
- const velTrack=ctlv?.ampVelTrack??r.ampVelTrack;
- const layers=mappedVelocityLayers(sampleMeta(name),r);
- const adaptiveVelocity=layers>1?{dynamicRangeDb:16,gamma:.65}:{dynamicRangeDb:24,gamma:.7};
- const velOpts=faithfulPlayback()?{ampVelTrack:velTrack}:(velTrack!==undefined?{...adaptiveVelocity,ampVelTrack:velTrack}:adaptiveVelocity);
- const velocity=r.velocityMode==='linear'&&r.ctl?.some(q=>q.p==='AMP_VEL_TRACK')?1:velocityGain(vel,velOpts);
- const importedBank=!!sampleMeta(name)?.pack||String(name).startsWith('pk_ext_');
- // Compter les notes musicales distinctes (pas les couches micro d'une même note) pour ne pas écraser une banque multi-micros
- let sameBusNotes=1;
- if(!faithfulPlayback()&&v.polyphony?.list){
-  const seen=new Set();
-  for(const x of v.polyphony.list){
-   if(x.cancelled||x.busId!==v.busId||(x.end??Infinity)<=start)continue;
-   seen.add(x.joinParent||x);
+  if(r.pitchEg&&r.pitchEg.depth){
+   const peg=r.pitchEg,pAtk=Math.max(.001,peg.attack||0),pDec=Math.max(.001,peg.decay||.05);
+   src.detune.setValueAtTime(0,start);
+   if(pAtk>.001){src.detune.linearRampToValueAtTime(peg.depth,start+pAtk);src.detune.linearRampToValueAtTime(0,start+pAtk+pDec);}
+   else{src.detune.setValueAtTime(peg.depth,start);src.detune.linearRampToValueAtTime(0,start+pDec);}
   }
-  sameBusNotes=Math.max(1,seen.size);
- }
- const polyTrim=faithfulPlayback()?1:polyDensityGain(sameBusNotes,importedBank);
- const peak=.75*velocity*(gesture?.gain??1)*10**((r.volume||0)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1)*polyTrim;
- const wasAutoTrimmed=keepTrim&&!!(r.autoTrimmed||s.autoTrimmed||autoTrimSec>0);
- const velAttackOffset=(r.vel2attack||0)*Math.max(0,Math.min(1,vel));
- const regRel=!faithfulPlayback()&&!isPerc&&!opts._releaseSample&&!(r.authorAdsr&8)&&!r.ctl?.some(q=>q.p==='ENV_RELEASE')?registerReleaseFactor(midi):1;
- const envelopeCurves = r.envelopeCurves ?? (sampleMeta(name)?.reader?.format === 'decent' && !r.linearRelease ? DECENT_CURVES : null);
- const envelopeSpec=c=>r.ampEnvelope===false?{attack:wasAutoTrimmed?.0015:.0001,hold:0,decay:0,sustain:1,release:.002,delay:0}:{...(envelopeCurves?.some(x=>x)?{curves:envelopeCurves}:{}),linearRelease:r.linearRelease===true,attack:(faithfulPlayback()||(r.authorAdsr&1)||c?.attack!=null)?Math.max(.0001,(c?.attack??zoneEnvelope.attack)*(shape.att||1)):velocityAttackSeconds(Math.max(0.0001,(c?.attack??zoneEnvelope.attack)+velAttackOffset)*(shape.att||1),vel,{isPercussion:isPerc,autoTrimmed:wasAutoTrimmed,semitoneDelta}),hold:zoneEnvelope.hold,decay:c?.decay??zoneEnvelope.decay,sustain:c?.sustain??zoneEnvelope.sustain,release:Math.max(.002,(c?.release??zoneEnvelope.release)*(shape.rel||1)*regRel),delay:zoneEnvelope.delay};
+  if(!oneShot&&start>=off){dropVoice(v);return;}
+  // 3.29.41 (Lot 2) + 5.5.5 : courbe de vélocité musicale adaptée au nombre de couches ; Decent Sampler met
+  // ampVelTrack=1 par défaut sur toutes les régions, ne pas écraser la courbe adaptative (-16 dB multi-couches / -24 dB mono)
+  const velTrack=ctlv?.ampVelTrack??r.ampVelTrack;
+  const layers=mappedVelocityLayers(sampleMeta(name),r);
+  const adaptiveVelocity=layers>1?{dynamicRangeDb:16,gamma:.65}:{dynamicRangeDb:24,gamma:.7};
+  const velOpts=faithfulPlayback()?{ampVelTrack:velTrack}:(velTrack!==undefined?{...adaptiveVelocity,ampVelTrack:velTrack}:adaptiveVelocity);
+  let velocity=r.velocityMode==='linear'&&r.ctl?.some(q=>q.p==='AMP_VEL_TRACK')?1:velocityGain(vel,velOpts);
+  if(r.velCurve){
+   const pts=Object.entries(r.velCurve).map(([k,val])=>[+k,val]).filter(([k,val])=>Number.isFinite(k)&&Number.isFinite(val)).sort((a,b)=>a[0]-b[0]);
+   if(pts.length){
+    const vm=Math.max(1,Math.min(127,vel*127));
+    if(vm<=pts[0][0])velocity=pts[0][1]*(vm/Math.max(1,pts[0][0]));
+    else if(vm>=pts[pts.length-1][0])velocity=pts[pts.length-1][1];
+    else for(let i=1;i<pts.length;i++)if(vm<=pts[i][0]){const [x0,y0]=pts[i-1],[x1,y1]=pts[i];velocity=y0+(y1-y0)*((vm-x0)/Math.max(1e-6,x1-x0));break;}
+   }
+  }
+  const importedBank=!!sampleMeta(name)?.pack||String(name).startsWith('pk_ext_');
+  // Compter les notes musicales distinctes (pas les couches micro d'une même note) pour ne pas écraser une banque multi-micros
+  let sameBusNotes=1;
+  if(!faithfulPlayback()&&v.polyphony?.list){
+   const seen=new Set();
+   for(const x of v.polyphony.list){
+    if(x.cancelled||x.busId!==v.busId||(x.end??Infinity)<=start)continue;
+    seen.add(x.joinParent||x);
+   }
+   sameBusNotes=Math.max(1,seen.size);
+  }
+  const polyTrim=faithfulPlayback()?1:polyDensityGain(sameBusNotes,importedBank);
+  const peak=.75*velocity*(gesture?.gain??1)*10**((r.volume||0)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1)*polyTrim;
+  const wasAutoTrimmed=keepTrim&&!!(r.autoTrimmed||s.autoTrimmed||autoTrimSec>0);
+  const vClamped=Math.max(0,Math.min(1,vel));
+  const velAttackOffset=((r.vel2?.attack??r.vel2attack)||0)*vClamped;
+  const velDecayOffset=(r.vel2?.decay||0)*vClamped;
+  const velSustainOffset=(r.vel2?.sustain||0)*vClamped/100;
+  const velReleaseOffset=(r.vel2?.release||0)*vClamped;
+  const velHoldOffset=(r.vel2?.hold||0)*vClamped;
+  const regRel=!faithfulPlayback()&&!isPerc&&!opts._releaseSample&&!(r.authorAdsr&8)&&!r.ctl?.some(q=>q.p==='ENV_RELEASE')?registerReleaseFactor(midi):1;
+  const envelopeCurves = r.envelopeCurves ?? (sampleMeta(name)?.reader?.format === 'decent' && !r.linearRelease ? DECENT_CURVES : null);
+  const envelopeSpec=c=>r.ampEnvelope===false?{attack:wasAutoTrimmed?.0015:.0001,hold:0,decay:0,sustain:1,release:.002,delay:0}:{...(envelopeCurves?.some(x=>x)?{curves:envelopeCurves}:{}),linearRelease:r.linearRelease===true,attack:(faithfulPlayback()||(r.authorAdsr&1)||c?.attack!=null)?Math.max(.0001,((c?.attack??zoneEnvelope.attack)+velAttackOffset)*(shape.att||1)):velocityAttackSeconds(Math.max(0.0001,(c?.attack??zoneEnvelope.attack)+velAttackOffset)*(shape.att||1),vel,{isPercussion:isPerc,autoTrimmed:wasAutoTrimmed,semitoneDelta}),hold:Math.max(0,(zoneEnvelope.hold||0)+velHoldOffset),decay:Math.max(0,(c?.decay??zoneEnvelope.decay)+velDecayOffset),sustain:Math.max(0,Math.min(1,(c?.sustain??zoneEnvelope.sustain)+velSustainOffset)),release:Math.max(.002,((c?.release??zoneEnvelope.release)+velReleaseOffset)*(shape.rel||1)*regRel),delay:zoneEnvelope.delay};
  const sourceEnd=start+(last-begin)/rate,g=v.out.gain;let tail=null,tailCancelled=false,finished=false;
  const positionAt=when=>{const raw=begin+Math.max(0,when-start)*rate,ls=prepStart/sr,le=prepEnd/sr;return src.loop&&raw>=le&&le>ls?ls+(raw-ls)%(le-ls):raw;};
  // A live-held sustain exits at its actual cursor by disabling its loop at key-up.
@@ -3751,7 +3780,8 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
    stats.mappedLinks=(stats.mappedLinks||0)+1;
   }
  }
- if(r.vibrato){v.hasAuthorVibrato=true;const live=mappedVibrato(ctx,tail?[src,tail]:[src],r.vibrato,ctlv,start,amplitude.end+.01,cleanup,v.vibAnchor,null);liveUpdates.push((_values,at)=>{live.setStop(amplitude.end+.01);live.apply(r.ctl?regionControls(r,v.busId,opts.ctlCurve):null,at);});}
+ if(r.vibrato){v.hasAuthorVibrato=true;const live=mappedVibrato(ctx,tail?[src,tail]:[src],r.vibrato,ctlv,start,amplitude.end+.01,cleanup,v.vibAnchor,ampLfoNode?.gain||null);liveUpdates.push((_values,at)=>{live.setStop(amplitude.end+.01);live.apply(r.ctl?regionControls(r,v.busId,opts.ctlCurve):null,at);});}
+ else if(r.pitchLfo&&Math.abs(r.pitchLfo.depth||0)>0.01&&(r.pitchLfo.freq||0)>0){v.hasAuthorVibrato=true;mappedVibrato(ctx,tail?[src,tail]:[src],{frequency:r.pitchLfo.freq,cents:r.pitchLfo.depth,delay:r.pitchLfo.delay||0,rise:r.pitchLfo.fade||.28,amount:1},null,start,amplitude.end+.01,cleanup,v.vibAnchor,ampLfoNode?.gain||null);}
  if(liveUpdates.length)v.decentControlApply=(_values,at)=>{if(v.cancelled||v.supersededByLegato||at>=v.end)return;for(const update of liveUpdates)update(_values,at);};
  v.cleanup=cleanup;v.ignoreNoteOff=oneShot;
  v.liveRelease=(now, force=false)=>{
@@ -3926,10 +3956,13 @@ function readBuf(d, sr, p) { const x = p * sr, i = Math.floor(x), n = d.length; 
 // d'une demi-période près, le point d'entrée de la nouvelle qui ressemble le plus à ce que joue l'ancienne
 // (corrélation pondérée). Renvoie le décalage, la corrélation obtenue et le niveau de chaque note au raccord.
 function alignJoin(M, Mn, plan) {
-  if (faithfulPlayback() || !M.buf || !Mn.buf || (plan.D <= 0 && !plan.repeat)) return null;
+  if (faithfulPlayback() || !M.buf || !Mn.buf) return null;
   const { tc, w } = plan, d0 = M.buf.getChannelData(0), d1 = Mn.buf.getChannelData(0), s0 = M.buf.sampleRate, s1 = Mn.buf.sampleRate;
-  const fc = mtof(plan.prev.midi) * (plan.D > 0 ? Math.pow(plan.ratio, plan.P(tc)) : 1);
-  const h = Math.min(4 / 44100, Math.max(1 / 48000, 1 / (fc * 64))), n = Math.max(32, Math.floor(2 * w / h)), t0 = tc - w;
+  const fc = plan.D > 0
+    ? mtof(plan.prev.midi) * Math.pow(plan.ratio, plan.P(tc))
+    : (plan.repeat ? mtof(plan.prev.midi) : Math.sqrt(mtof(plan.prev.midi) * mtof(plan.prev.midi + plan.iv)));
+  const span = (plan.D <= 0 && !plan.repeat) ? Math.min(2 * w, Math.max(0.008, 3 / Math.max(40, fc))) : 2 * w;
+  const h = Math.min(4 / 44100, Math.max(1 / 48000, 1 / (fc * 64))), n = Math.max(32, Math.floor(span / h)), t0 = tc - span / 2;
   const o = new Float32Array(n), q = new Float64Array(n), win = new Float32Array(n);
   let po = posOf(M, t0), pn = posOf(Mn, t0), so = 0, sw = 0;
   for (let j = 0; j < n; j++) {

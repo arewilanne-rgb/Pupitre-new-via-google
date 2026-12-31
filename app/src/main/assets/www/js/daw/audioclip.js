@@ -1,14 +1,19 @@
 import { meterOf } from './song.js';
+import { hasTempoChanges, tempoPoints, timeMap as buildTimeMap } from './tempo.js';
 // Les positions sont en noires ; offsets et durées de source sont en secondes.
 // Aucun étirement : un changement de tempo conserve la hauteur et la vitesse de la source.
-export function audioEvents(song,bpm,{from=0,to=song.bars*meterOf(song).beats}={}) {
+export function audioEvents(song,bpm,{from=0,to=song.bars*meterOf(song).beats,timeMap=null}={}) {
   const spb=60/bpm,events=[];
+  const tm=timeMap||(hasTempoChanges(song)?buildTimeMap(tempoPoints(song,bpm),0):null);
+  const sec=b=>tm?tm.bt(b):b*spb;
   song.tracks.forEach(t=>t.clips.forEach(c=>{
     if(!c.audio)return;
     const onset=Math.max(c.start,from),end=Math.min(c.start+c.len,to);
     if(end<=onset)return;
     const a=c.audio;
-    events.push({beat:onset,dur:end-onset,audio:{...a,offset:a.offset+(onset-c.start)*spb,duration:(end-onset)*spb,elapsed:(onset-c.start)*spb,total:a.duration},opts:{bus:t.id}});
+    const elapsed=Math.max(0,sec(onset)-sec(c.start));
+    const durSec=Math.max(0,sec(end)-sec(onset));
+    events.push({beat:onset,dur:end-onset,audio:{...a,offset:a.offset+elapsed,duration:durSec,elapsed,total:a.duration},opts:{bus:t.id}});
   }));
   return events;
 }

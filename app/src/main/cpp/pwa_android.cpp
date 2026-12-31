@@ -155,36 +155,39 @@ JNIEXPORT jstring JNICALL Java_fr_pupitre_atelier_NativeEngine_state(JNIEnv* env
  if(!p)return js(env,"{\"failed\":true}");auto* s=get(p);auto& e=*s->engine;e.collectGarbage();
  const auto period=s->periodNs.exchange(0),work=s->workNs.exchange(0);
  const auto controlNs=nowNs();
- int xrunVal=-1,burst=256,buffer=0,cap=0,perfMode=0,shareMode=0,apiMode=0;double residual=0;
- {
-  std::lock_guard<std::mutex> lk(s->streamMu);
-  if(!s->stream)return js(env,"{\"failed\":true}");
-  const auto xr=s->stream->getXRunCount();xrunVal=xr?xr.value():-1;
-  s->tuneBufferLocked(xrunVal,controlNs);
-  const auto lat=s->stream->calculateLatencyMillis();
-  buffer=s->stream->getBufferSizeInFrames();
-  burst=s->stream->getFramesPerBurst();
-  cap=s->stream->getBufferCapacityInFrames();
-  perfMode=int(s->stream->getPerformanceMode());
-  shareMode=int(s->stream->getSharingMode());
-  apiMode=int(s->stream->getAudioApi());
+  int xrunVal=-1,burst=256,buffer=0,cap=0,perfMode=0,shareMode=0,apiMode=0;double residual=0;
+  std::shared_ptr<oboe::AudioStream> st;
+  {
+   std::lock_guard<std::mutex> lk(s->streamMu);
+   st=s->stream;
+   if(!st)return js(env,"{\"failed\":true}");
+   const auto xr=st->getXRunCount();xrunVal=xr?xr.value():-1;
+   s->tuneBufferLocked(xrunVal,controlNs);
+  }
+  const auto lat=st->calculateLatencyMillis();
+  buffer=st->getBufferSizeInFrames();
+  burst=st->getFramesPerBurst();
+  cap=st->getBufferCapacityInFrames();
+  perfMode=int(st->getPerformanceMode());
+  shareMode=int(st->getSharingMode());
+  apiMode=int(st->getAudioApi());
   residual=lat?std::max(0.,lat.value()-1000.*buffer/e.sampleRate):0;
- }
- const auto frames=e.stats.frames.load();const auto clockNs=nowNs();
- std::ostringstream o;o.precision(17);o<<"{\"ok\":true,\"sampleRate\":"<<int(e.sampleRate)<<",\"frames\":"<<frames
- <<",\"monotonicMs\":"<<double(clockNs)/1000000.
- <<",\"burst\":"<<burst<<",\"buffer\":"<<buffer<<",\"latency\":"<<residual
- <<",\"bufferRequested\":"<<s->bufferRequested<<",\"bufferCapacity\":"<<cap
- <<",\"bufferLimit\":"<<s->bufferPlan.limitFrames(int(e.sampleRate),burst,cap)
- <<",\"bufferAdjustments\":"<<s->bufferRecovery.adjustments<<",\"bufferRecovering\":"<<(s->bufferRecovery.recovering(controlNs)?"true":"false")
- <<",\"bufferTuneError\":"<<s->bufferRecovery.lastError<<",\"initialBufferError\":"<<s->initialBufferError
- <<",\"outputProfile\":\""<<(s->bufferPlan.stable()?"stable":"interactive")<<"\",\"performanceMode\":"<<perfMode
- <<",\"sharingMode\":"<<shareMode<<",\"audioApi\":"<<apiMode
- <<",\"callbackOverruns\":"<<s->callbackOverruns.load()<<",\"callbackPeakLoad\":"<<double(s->callbackPeakPermille.load())/1000.
- <<",\"xruns\":"<<xrunVal<<",\"load\":"<<(period?std::to_string(double(work)/period):"null")
- <<",\"nodes\":"<<e.stats.nodes.load()<<",\"convolutionLate\":"<<e.stats.convolutionLate.load()
- <<",\"garbageOverflows\":"<<e.leaked_.load()
- <<",\"diskMisses\":{";
+  const auto frames=e.stats.frames.load();const auto clockNs=nowNs();
+  std::ostringstream o;o.precision(17);o<<"{\"ok\":true,\"sampleRate\":"<<int(e.sampleRate)<<",\"frames\":"<<frames
+  <<",\"monotonicMs\":"<<double(clockNs)/1000000.
+  <<",\"burst\":"<<burst<<",\"buffer\":"<<buffer<<",\"latency\":"<<residual
+  <<",\"bufferRequested\":"<<s->bufferRequested<<",\"bufferCapacity\":"<<cap
+  <<",\"bufferLimit\":"<<s->bufferPlan.limitFrames(int(e.sampleRate),burst,cap)
+  <<",\"bufferAdjustments\":"<<s->bufferRecovery.adjustments<<",\"bufferRecovering\":"<<(s->bufferRecovery.recovering(controlNs)?"true":"false")
+  <<",\"bufferTuneError\":"<<s->bufferRecovery.lastError<<",\"initialBufferError\":"<<s->initialBufferError
+  <<",\"reconnects\":"<<s->reconnects.load(std::memory_order_relaxed)
+  <<",\"outputProfile\":\""<<(s->bufferPlan.stable()?"stable":"interactive")<<"\",\"performanceMode\":"<<perfMode
+  <<",\"sharingMode\":"<<shareMode<<",\"audioApi\":"<<apiMode
+  <<",\"callbackOverruns\":"<<s->callbackOverruns.load()<<",\"callbackPeakLoad\":"<<double(s->callbackPeakPermille.load())/1000.
+  <<",\"xruns\":"<<xrunVal<<",\"load\":"<<(period?std::to_string(double(work)/period):"null")
+  <<",\"nodes\":"<<e.stats.nodes.load()<<",\"convolutionLate\":"<<e.stats.convolutionLate.load()
+  <<",\"garbageOverflows\":"<<e.leaked_.load()
+  <<",\"diskMisses\":{";
  bool firstMiss=true,stalled=false;
  for(auto it=s->watches.begin();it!=s->watches.end();){
   auto stream=it->stream.lock();

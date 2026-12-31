@@ -45,58 +45,73 @@ public:
 
     // Fil temps réel : draine la boîte de réception et déclenche les événements du quantum [frame, frame + kQ).
     int dispatchQuantum(int64_t frame, double sampleRate, Engine& eng) {
+        static constexpr auto heapCmp = [](const SeqEvent& a, const SeqEvent& b) { return a.frame > b.frame; };
         SeqEvent ev;
-        bool added = false;
         while (inbox_.pop(ev)) {
             if (active_.size() < kMaxPending) {
                 active_.push_back(ev);
-                added = true;
+                std::push_heap(active_.begin(), active_.end(), heapCmp);
             }
-        }
-        if (added) {
-            std::sort(active_.begin(), active_.end(),
-                      [](const SeqEvent& a, const SeqEvent& b) { return a.frame < b.frame; });
         }
         if (active_.empty()) return 0;
 
+        const uint32_t gen = generation_.load(std::memory_order_acquire);
+        if (gen != lastGen_) {
+            lastGen_ = gen;
+            size_t keep = 0;
+            for (size_t i = 0; i < active_.size(); ++i) {
+                const SeqEvent& e = active_[i];
+                if (e.generation != gen) {
+                    if (e.kind == SeqKind::Start) {
+                        scheduleStart(e.node, double(frame) / sampleRate, 0, 0);
+                        scheduleStop(e.node, double(frame) / sampleRate);
+                    }
+                    retire(e, eng);
+                } else {
+                    active_[keep++] = e;
+                }
+            }
+            active_.resize(keep);
+            std::make_heap(active_.begin(), active_.end(), heapCmp);
+            if (active_.empty()) return 0;
+        }
+
         const int64_t endFrame = frame + kQ;
         int fired = 0;
-        size_t keep = 0;
-        for (size_t i = 0; i < active_.size(); ++i) {
-            const SeqEvent& e = active_[i];
-            if(e.generation!=generation_.load()){
-                if(e.kind==SeqKind::Start){
-                    scheduleStart(e.node,double(frame)/sampleRate,0,0);
-                    scheduleStop(e.node,double(frame)/sampleRate);
-                }
-                retire(e,eng);continue;
-            }
-            if (e.frame < endFrame) {
-                const double t = double(std::max<int64_t>(frame, e.frame)) / sampleRate;
+        while (!active_.empty() && active_.front().frame < endFrame) {
+            std::pop_heap(active_.begin(), active_.end(), heapCmp);
+            const SeqEvent e = active_.back();
+            active_.pop_back();
+            if (e.generation != gen) {
                 if (e.kind == SeqKind::Start) {
-                    scheduleStart(e.node, t, e.arg0, e.arg1);
-                } else if (e.kind == SeqKind::Stop) {
-                    scheduleStop(e.node, t);
-                } else if (e.kind == SeqKind::SetParam) {
-                    if (Param* p = e.node->param(int(e.paramIndex))) {
-                        auto* pe = new ParamEvent();
-                        pe->type = EventType::SetValue;
-                        pe->time = t;
-                        pe->value = e.value;
-                        p->insert(pe, double(frame) / sampleRate, eng);
-                    }
+                    scheduleStart(e.node, double(frame) / sampleRate, 0, 0);
+                    scheduleStop(e.node, double(frame) / sampleRate);
                 }
-                retire(e,eng);++fired;
-            } else {
-                active_[keep++] = e;
+                retire(e, eng);
+                continue;
             }
+            const double t = double(std::max<int64_t>(frame, e.frame)) / sampleRate;
+            if (e.kind == SeqKind::Start) {
+                scheduleStart(e.node, t, e.arg0, e.arg1);
+            } else if (e.kind == SeqKind::Stop) {
+                scheduleStop(e.node, t);
+            } else if (e.kind == SeqKind::SetParam) {
+                if (Param* p = e.node->param(int(e.paramIndex))) {
+                    auto* pe = new ParamEvent();
+                    pe->type = EventType::SetValue;
+                    pe->time = t;
+                    pe->value = e.value;
+                    p->insert(pe, double(frame) / sampleRate, eng);
+                }
+            }
+            retire(e, eng);
+            ++fired;
         }
-        active_.resize(keep);
         return fired;
     }
 
     void clear() {
-        generation_.fetch_add(1);
+        generation_.fetch_add(1, std::memory_order_release);
     }
 
     size_t pendingCount() const { return active_.size(); }
@@ -107,6 +122,7 @@ private:
         if(e.node->seqRefs.fetch_sub(1)==1)eng.considerRelease(e.node);
     }
     std::atomic<uint32_t> generation_{0},count_{0};
+    uint32_t lastGen_{0};
     SpscQueue<SeqEvent> inbox_{1 << 14};
     std::vector<SeqEvent> active_;
 };

@@ -1,6 +1,6 @@
 import {livePanel} from './live-ui.js';
 import {liveState,liveTargets,liveValue,mergeLiveTake} from './live-model.js';
-import {setBankMidiCC,trackControlValues} from '../audio.js';
+import {setBankMidiCC,trackControlValues,setBusSustain,setNotePressure} from '../audio.js';
 import {bankSettingsActions} from '../bank-settings-ui.js';
 import {sampleMeta} from '../samples.js';
 import {markControls} from '../mark-runtime.js';
@@ -1367,6 +1367,7 @@ export function renderDaw(root, { go }) {
         onMod:(v,mode)=>modWheel(v,mode),
         expressionValue:expressionLive[t.id]??1,pressureValue:pressureLive[t.id]??1,
         onExpression:v=>expressionWheel('expr',v),onPressure:v=>expressionWheel('pressure',v),
+        onSustain:on=>{const tr=trackById(selTrack);if(tr&&tr.type!=='audio'){ensureAudio();setBusSustain(tr.id,on?1:0,null,tr.inst,state.project.variants[tr.inst]);}},
         onModMode:mode=>{update(pr=>{const x=pr.song.tracks.find(y=>y.id===selTrack);if(x)x.modMode=mode;});toast({nuance:'Roue : nuance (volume et brillance, comme le CC1 des banques orchestrales)',vibrato:'Roue : vibrato de plus en plus large',filtre:'Roue : filtre résonant qui s\'ouvre'}[mode]);},
         label:(m,white)=>{const hl=hitLabel(inst(t.inst),m);return hl!==null?hl:keyText(view,m,white);},scaleName:scaleTitle(view),onScale:()=>openScaleSheet(()=>{lastKeyboardChord='#';}),optionsOpen:keyboardOptionsOpen,onOptionsOpen:value=>{keyboardOptionsOpen=value;},
         onDown:(m,v)=>noteDown(m,v),savePrefs:value=>{updateSettings(s=>{s.keyboard=value;});syncKeyboardOutput();},
@@ -1390,7 +1391,7 @@ export function renderDaw(root, { go }) {
         playing:transport.playing,recording:armed,
         onInstrument:()=>pickInstrument('Son du clavier',id=>{update(pr=>{const x=pr.song.tracks.find(x=>x.id===selTrack);if(x){if(x.name===inst(x.inst).nom)x.name=inst(id).nom;x.inst=id;x.variant=null;applyTrackDefaults(x);}});},{current:t.inst}),
         onPlay:()=>togglePlay(),onRecord:()=>recBtn.click(),onFull:value=>{keyboardFull=value;render();},onClose:()=>openPanel(null),
-        onPanic:()=>{held.forEach(r=>r());held.clear();deferred.clear();sustain.clear();silence(.05);},
+        onPanic:()=>{held.forEach(r=>r());held.clear();deferred.clear();sustain.clear();const tr=trackById(selTrack);if(tr&&tr.type!=='audio')setBusSustain(tr.id,0,null,tr.inst,state.project.variants[tr.inst],{sounds:false});silence(.05);},
         availableHeight:()=>keyboardFull?wrap.clientHeight:wrap.clientHeight-top.offsetHeight-
           [...bottom.children].filter(el=>el!==keyboardEl).reduce((sum,el)=>sum+el.getBoundingClientRect().height,0)-36,
       });
@@ -1452,15 +1453,18 @@ export function renderDaw(root, { go }) {
   const offMidi = onMidi(msg => {
     if(keyboardEl?.liveMidi?.(msg))return;
     if(msg.type==='cc'&&msg.cc!==1){const tr=trackById(selTrack);if(tr&&setBankMidiCC(tr.id,tr.inst,msg.cc,msg.val)){updateQuiet(pr=>{const x=pr.song.tracks.find(t=>t.id===tr.id);if(x)x.instCtl={inst:x.inst,v:{...trackControlValues(tr.id)}};});if(msg.cc!==64)return;}}
+    if(msg.type==='polypressure'){if(selTrack){ensureAudio();setNotePressure(selTrack,msg.note,msg.val);}return;}
     if((msg.type==='cc'&&msg.cc===11)||msg.type==='pressure'){expressionWheel(msg.type==='pressure'?'pressure':'expr',msg.val);return;}
     if (msg.type === 'cc' && msg.cc === 1) { modWheel(msg.val); keyboardEl?.setMod(msg.val); return; }
     const release = key => { held.get(key)?.(); held.delete(key); deferred.delete(key); const m=+key.split(':')[1]; keyboardEl?.markMidi(m,[...held.keys()].some(k=>+k.split(':')[1]===m)); };
-    if (msg.type === 'panic') { [...held.keys()].forEach(release); sustain.clear(); return; }
+    if (msg.type === 'panic') { [...held.keys()].forEach(release); sustain.clear(); const tr=trackById(selTrack); if(tr&&tr.type!=='audio')setBusSustain(tr.id,0,null,tr.inst,state.project.variants[tr.inst],{sounds:false}); return; }
     if (msg.type==='on' && (document.querySelector('.pr.open') || document.querySelector('.sheet.open'))) return;
     const channel = msg.channel || 0;
     const key = channel + ':' + msg.note;
     if (msg.type === 'cc' && msg.cc === 64) {
-      if (msg.val >= .5) sustain.add(channel);
+      const tr = trackById(selTrack);
+      if (tr && tr.type !== 'audio') { ensureAudio(); setBusSustain(tr.id, msg.val, null, tr.inst, state.project.variants[tr.inst]); }
+      if (msg.val >= .2) sustain.add(channel);
       else { sustain.delete(channel); [...deferred].filter(k => k.startsWith(channel + ':')).forEach(release); }
     } else if (msg.type === 'on') {
       release(key);
@@ -2712,9 +2716,9 @@ export function renderDaw(root, { go }) {
         const t = list[i];
         toast(`Rendu ${i + 1}/${list.length} : ${t.name}…`);
         const ev = all.filter(e => e.opts && e.opts.bus === t.id).concat(autoEvents(open, 0, end).filter(e => e.bus === t.id));
-        const buf = await renderOffline(ev, state.project.bpm, end, 44100, songTimeMap(song(), state.project.bpm), { mastering: [] }); // pistes séparées : sans mastering
+        const buf = await renderOffline(ev, state.project.bpm, end, 44100, songTimeMap(song(), state.project.bpm), { mastering: [], console: false }); // pistes séparées : sans mastering ni console
         const safe = t.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'piste';
-        await saveBlob(encodeWavBlob(buf, { normalize: false, attribution:creditsForSong({...s,tracks:[t]},state.project.variants) }), `${baseName()}-${String(i + 1).padStart(2, '0')}-${safe}.wav`, 'audio/wav').catch(e=>toast(e.message));
+        await saveBlob(encodeWavBlob(buf, { bitDepth: 32, float: true, normalize: false, attribution:creditsForSong({...s,tracks:[t]},state.project.variants) }), `${baseName()}-${String(i + 1).padStart(2, '0')}-${safe}.wav`, 'audio/wav').catch(e=>toast(e.message));
       }
       toast(`${list.length} fichier${list.length > 1 ? 's' : ''} WAV exporté${list.length > 1 ? 's' : ''}, alignés sur le début du morceau`, 'gold');
     } catch (e) { toast(e.message || 'Rendu audio impossible sur cet appareil'); }

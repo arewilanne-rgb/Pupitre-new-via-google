@@ -1,5 +1,5 @@
 // Entrée MIDI : claviers USB ou Bluetooth via le pont Android (MidiManager), ou Web MIDI dans un navigateur.
-// Les écrans s'abonnent avec onMidi(fn) ; fn reçoit { type: 'on' | 'off' | 'cc', note, vel, cc, val }.
+// Les écrans s'abonnent avec onMidi(fn) ; fn reçoit { type: 'on' | 'off' | 'cc' | 'pressure' | 'polypressure', note, vel, cc, val }.
 import { toast } from '../ui.js';
 
 const listeners = new Set();
@@ -11,8 +11,9 @@ function dispatch(st, d1, d2) {
   let msg = null;
   if (type === 0x90 && d2 > 0) msg = { type: 'on', note: d1, vel: d2 / 127 };
   else if (type === 0x80 || (type === 0x90 && d2 === 0)) msg = { type: 'off', note: d1 };
+  else if (type === 0xa0) msg = { type: 'polypressure', note: d1, val: d2 / 127 };
   else if (type === 0xb0) msg = { type: 'cc', cc: d1, val: d2 / 127 };
-  if(type===0xd0)msg={type:'pressure',val:d1/127};
+  else if (type === 0xd0) msg = { type: 'pressure', val: d1 / 127 };
   if (!msg) return;
   msg.channel = st & 15;
   listeners.forEach(fn => { try { fn(msg); } catch (e) { /* un écran fermé */ } });

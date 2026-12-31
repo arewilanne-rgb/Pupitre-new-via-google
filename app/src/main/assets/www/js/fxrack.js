@@ -420,7 +420,8 @@ export function createEffect(ctx, type, params, env) {
     nodes.push(dl, dr, fb, lp, hp, pl, pr);
     set = p => {
       const t = (DIVS[p.div] || 0.75) * 60 / env.bpm(), now = ctx.currentTime, ping = p.pingpong !== 'non';
-      tgt(dl.delayTime, t, now, 0.03); tgt(dr.delayTime, ping ? t : 0.0001, now, 0.03);
+      const qSec = 128 / (ctx.sampleRate || 48000);
+      tgt(dl.delayTime, ping ? t : Math.max(qSec, t - qSec), now, 0.03); tgt(dr.delayTime, ping ? t : qSec, now, 0.03);
       tgt(fb.gain, p.fb, now, 0.02); tgt(lp.frequency, p.tone, now, 0.02);
       pl.pan.value = ping ? -0.8 : 0; pr.pan.value = ping ? 0.8 : 0;
       setMix(p.mix);
@@ -964,7 +965,45 @@ export function createEffect(ctx, type, params, env) {
     const pre = ctx.createGain();
     input.connect(pre);
     const REL = { rapide: 0.08, auto: 0.2, lent: 0.45 };
-    if (ctx.__dspReady && typeof AudioWorkletNode !== 'undefined') {
+    if (ctx.__native && typeof ctx.createTruePeakLimiter === 'function' && ctx.supports?.('tplimiter')) {
+      const lim = ctx.createTruePeakLimiter();
+      const pad = ctx.createGain(), microShaper = ctx.createWaveShaper(), unpad = ctx.createGain();
+      pad.gain.value = 0.25; unpad.gain.value = 4; microShaper.oversample = '4x';
+      let microOn = false;
+      pre.connect(lim); lim.connect(output);
+      nodes.push(pre, lim, pad, microShaper, unpad);
+      let microSig = '';
+      set = p => {
+        const now = ctx.currentTime;
+        const wantMicro = !!(p.micro && p.micro !== 'non' && p.micro !== 'off' && p.micro !== false);
+        if (wantMicro !== microOn) {
+          microOn = wantMicro;
+          try { pre.disconnect(); } catch (_) {}
+          try { unpad.disconnect(); } catch (_) {}
+          if (microOn) {
+            pre.connect(pad); pad.connect(microShaper); microShaper.connect(unpad); unpad.connect(lim);
+            if (ctx.supports?.('studio45') && typeof microShaper._attr === 'function') microShaper._attr(18, 1);
+          } else {
+            pre.connect(lim);
+          }
+        }
+        if (microOn) {
+          const s = String(p.ceiling);
+          if (s !== microSig) {
+            microSig = s;
+            const cl = dbLin(p.ceiling) * 0.25, k = cl * 0.84, n = 2049, cv = new Float32Array(n);
+            for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1, a = Math.abs(x); cv[i] = Math.sign(x) * (a <= k ? a : k + (cl - k) * Math.tanh((a - k) / Math.max(1e-5, cl - k))); }
+            microShaper.curve = cv;
+          }
+        }
+        tgt(pre.gain, dbLin(p.gain), now, 0.02);
+        lim.ceiling.setValueAtTime(Math.min(0, p.ceiling), now);
+        lim.release.setValueAtTime(REL[p.release] || 0.2, now);
+        const air = Number(p.sideAir) || 0;
+        lim.masterPolish = air > 0;
+        if (ctx.supports?.('studio45') && typeof lim._attr === 'function') lim._attr(17, air);
+      };
+    } else if (ctx.__dspReady && typeof AudioWorkletNode !== 'undefined') {
       // 3.8 : limiteur à anticipation (AudioWorklet, worklets/pupitre-dsp.js) : gain lissé, aucune distorsion
       const lim = new AudioWorkletNode(ctx, 'pupitre-limiter', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
       pre.connect(lim); lim.connect(output);

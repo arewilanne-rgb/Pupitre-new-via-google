@@ -1,0 +1,352 @@
+=====================================================================
+PUPITRE - FEUILLE DE ROUTE 5.9 / 6.0
+Base : 5.8.0 (acf1e7e, PR #4)
+Axes : (A) Performance & latence  (B) Rendu final / mix / master / export
+       (C) Rendu instrumental
+Source : audit approfondi du code (C++ / Java-Kotlin / JS), 30/12/2026
+Les references fichier:ligne sont celles de 5.8.0.
+=====================================================================
+
+LEGENDE
+  P0 = bug critique / quick win     P1 = fort impact
+  P2 = saut qualitatif              P3 = polish
+  Effort : S (<1 j)  M (1-3 j)  L (3-7 j)  XL (>1 sem.)
+
+---------------------------------------------------------------------
+ORDRE GENERAL DES VAGUES
+---------------------------------------------------------------------
+Vague 1 (P0, ~1 sem.)  : correctifs critiques des 3 axes
+Vague 2 (P1, ~2 sem.)  : parite DSP native / exports / moteur C++
+Vague 3 (P2, ~2 sem.)  : realisme instrumental + spatialisation
+Vague 4 (P3, ~1 sem.)  : polish, telemetrie, parite live/offline
+Chaque vague : branche dediee, tests (npm test, lint, check-native.sh),
+bump de version, build APK, check-apk.py.
+
+=====================================================================
+AXE A - PERFORMANCE & LATENCE
+=====================================================================
+
+A1 [P0 | M] Reconnexion Oboe automatique (ErrorDisconnected)
+  Fichiers : cpp/pwa_android.cpp:81 (onErrorAfterClose), :36-57, :84-88,
+             :120-133 ; js/audio.js:82-91 (graphFailure) ;
+             MainActivity.kt:369-400
+  Probleme : un debranchement casque / DAC USB / Bluetooth coupe le flux,
+             nativeGraphFailed=true pour toute la session -> repli
+             WebAudio, perte du DSP C++.
+  Action   : rouvrir le flux dans onErrorAfterClose (meme Engine, memes
+             banques) ; proteger Session::stream par streamMu (copie
+             locale shared_ptr) ; ne jamais verrouiller
+             nativeGraphFailed sur ErrorDisconnected ; lire
+             PROPERTY_OUTPUT_SAMPLE_RATE / FRAMES_PER_BUFFER ; ne plus
+             forcer 48000 si le DAC impose son taux.
+  Critere  : debrancher/rebrancher un casque = trou < 50 ms, moteur
+             natif conserve.
+
+A2 [P0 | S] StudioDynamics ne se met jamais en veille (batterie)
+  Fichiers : cpp/pwa/studio_nodes.inc:83-137 (ligne 86)
+  Probleme : o.silent=false inconditionnel -> la voie rapide de veille
+             du graphe ne s'enclenche jamais (CPU/chaleur a l'arret).
+  Action   : court-circuit silence (in.silent && cle silencieuse &&
+             env/power/gain au repos) ; cacher les coefficients ;
+             remplacer log10/pow par approximations rapides.
+  Critere  : test C++ "idle fast-path" avec un StudioDynamics actif.
+
+A3 [P0 | M] Data race fdl/fdlPos dans ConvolverNode
+  Fichiers : cpp/pwa/pwa_convolver.cpp:113-128, :174-179
+  Probleme : le fil RT et le worker ecrivent fdl/fdlPos en meme temps
+             quand le palier 2 est en retard (UB, corruption sous charge).
+  Action   : plus aucune ecriture RT sur fdl/fdlPos ; compteur atomique
+             skippedBlocks_ consomme par le worker.
+
+A4 [P0 | M] Batching JNI : 1 IPC par tick au lieu de 2 par note
+  Fichiers : js/native-audio.js:365, :461, :854-861 ; js/audio.js:5381 ;
+             cpp/pwa/pwa_sequencer.h:75-129 ; pwa_protocol.cpp:137-141 ;
+             pwa_nodes.cpp:2249-2257
+  Probleme : scheduleStart() fait _flush() + engineScheduleSeq()
+             synchrones par note (30-60 allers-retours sur un accord) ;
+             std::sort sur le fil audio ; rebuildOrder() DFS inutile.
+  Action   : utiliser l'opcode batche START (precision sous-echantillon) ;
+             sinon opcode SEQ_START batche ; min-heap a la place de
+             std::sort ; supprimer eng_graphChanged() au start.
+  Critere  : accord de 16 notes = 1 seul batch JNI.
+
+A5 [P1 | L] Resampler polyphase : cout et precision
+  Fichiers : cpp/pwa/studio_kernel.h:19-105 ; pwa_nodes.cpp:153-158,
+             :261-325, :1052-1077
+  Probleme : std::log2 par echantillon et par canal (~4,6 M/s a 48
+             voix), double lecture de x, seuil Sinc64 des +1 demi-ton,
+             1 Mo de tables calcule au dlopen.
+  Action   : bande calculee 1 fois par quantum ; eval stereo (L+R) ;
+             un seul passage NEON ; seuil Sinc64 a +4 demi-tons en
+             temps reel (Sinc64 garde en offline) ; tables par bande
+             paresseuses (once_flag) ; simd::mulVec dans VoiceNode.
+  Mesure   : bench "MT 48 voix" avant/apres (objectif >= +30 %).
+
+A6 [P1 | M] Compilation : ThinLTO et flags FP
+  Fichiers : cpp/CMakeLists.txt:16-17
+  Action   : -flto=thin -fno-rtti -fvisibility-inlines-hidden
+             -fno-trapping-math -fno-signed-zeros -ffp-contract=fast
+             -ffunction-sections -fdata-sections ; lien : -flto=thin
+             -Wl,--gc-sections -Wl,--icf=safe -Wl,--exclude-libs,ALL ;
+             NativeEngine_state : snprintf au lieu de ostringstream.
+  Critere  : tous les tests natifs passent, gain CPU mesure.
+
+A7 [P1 | L] Memoire : pages DFD, descripteurs, duplication JS+C++
+  Fichiers : cpp/pwa/pwa_disk.h:49-125, pwa_disk.cpp:366-383 ;
+             js/disk-samples.js:43,61 ; js/samples.js:241,417,578 ;
+             js/native-audio.js:768,875-908 ; pwa.h:97-110
+  Probleme : ~460 Ko + 1 fd par region ouverte (x384 = ~220 Mo et 384
+             fd, risque EMFILE) ; banques residentes en Float32 des
+             deux cotes (jusqu'a ~768 Mo).
+  Action   : pool global de pages DFD (LRU, 8-12 Mo) ; scratch FLAC/WAV
+             en thread_local ; pool LRU de ~64 fd ; stockage natif
+             int16 + conversion NEON ; en mode natif ne garder en JS
+             qu'un descripteur leger.
+  Critere  : RAM DFD -80 %, fd ouverts < 100 sur grande banque.
+
+A8 [P1 | M] Exports : multithread, veille ecran, garde Stream45
+  Fichiers : MainActivity.kt:283-291 ; js/app.js:448 ; daw/daw.js:1455 ;
+             cpp/pwa/pwa_graph.cpp:549-608 ; stream45.h:18-55 ;
+             js/native-audio.js:1122-1170
+  Action   : keepAwake + PARTIAL_WAKE_LOCK pendant export/freeze ;
+             setMultithreading(true) pour le rendu hors-ligne ; garde
+             max(|l|,|r|)<=0.55 + NEON dans Stream45::measure ;
+             Uint8Array.fromBase64 (repli atob) au lieu de atob+charCodeAt.
+
+A9 [P2 | M] Kernels DSP restants
+  - RealFFT radix-4 NEON (pwa_fft.h:77-93)
+  - WaveShaper : noyaux float symetriques repliés + NEON, allocation
+    paresseuse des oversamplers (pwa_nodes.cpp:1627-1704)
+  - StudioRoom : cache des coefficients, LFO en quadrature, lpLow/lpHigh
+    en SoA (studio_nodes.inc:241-325)
+  - Biquad stereo float64x2 (BiquadNode / VoiceNode::filter)
+
+A10 [P2 | S] Bridge JS : spectre natif, MIDI, UI
+  - NAnalyser : ajouter spectrum(bins) (native-audio.js:646-685) ;
+    cache des bornes de bins (pwa_nodes.cpp:2321-2325)
+  - MIDI : coalescer CC/pitch-bend/aftertouch par (status,d1) dans
+    MainActivity.kt:331-365 ; transmettre le timestamp materiel ;
+    a terme WebMessageChannel
+  - mixer.js:138,151 : setBusParams direct au glisse (pas de
+    syncBuses complet) ; daw.js:2275 : commit a onchange
+  - decoded-pcm-store.js:31-53 : controle d'integrite echantillonne au
+    lieu d'un SHA-256 complet ; LRU en memoire ; index meta en cache.
+
+A11 [P3 | M] Latence et synchro
+  - PDC statique inter-pistes/bus (comp 6 ms, limiteur 5 ms, shaper
+    128/192 echantillons) dans wireRack()/wireGroup() (audio.js)
+  - Stats Oboe (xruns) exposees dans diagnostics
+
+=====================================================================
+AXE B - RENDU FINAL, MIX, MASTER, SPATIALISATION, EXPORT
+=====================================================================
+
+B1 [P0 | S] Causalite de la scene 3D (effet Haas inverse)
+  Fichiers : js/audio.js:496-550 (wireStage), :516, :522, :725
+  Probleme : les sends de zone prennent b.tap AVANT distDelay -> les
+             premieres reflexions precedent le son direct de ~7,8 ms
+             (timbales/cuivres du fond).
+  Action   : connecter b.stage.sends[z] APRES distDelay ; ajouter
+             bus.stage.distDelay dans retainTrackBuses().
+  Critere  : test : direct toujours en tete des ERs (>= 2,5 ms).
+
+B2 [P0 | M] Hard-clipping 0 dBFS dans NativeBounce + faux isOffline
+  Fichiers : cpp/pwa/pwa_disk.cpp:913-920 ; js/audio.js:5516-5659 ;
+             js/daw/freeze.js:22-33 ; js/native-audio.js:1109,1157 ;
+             js/fx-studio.js:6,44-47,78 ; fxrack.js:419 ;
+             dfx-runtime.js:134,143
+  Action   : bounce Float32 natif (engineRenderOfflineFloat32 / Stream45
+             flottant) pour finition 2 passes et gel ; helper
+             isOfflineCtx(c) + this.__offline=true sur NativeBounce, a
+             utiliser dans les 3 fichiers.
+
+B3 [P0 | S] PDC des effets suréchantillonnés et derive du delay
+  Fichiers : fxrack.js:808-840 (exciter, tape), :556-631 (drive, amp,
+             fuzz), :424-439 (delay) ; fx.js:227,256 ;
+             fx-studio.js:57-63 (studiodelay)
+  Mesure   : latence reelle des oversamplers (pwa_nodes.cpp:1586-1661) :
+             2x = 128 ech. a 1x ; 4x = 192 ech. a 1x.
+  Probleme : tape compense 32 ech. (natif seulement) ; exciter/drive/
+             amp/fuzz 0 ; filtre en peigne des que mix < 1. Dans les
+             boucles de feedback, "second" est force a +128 ech.
+             (derive de tempo des repetitions).
+  Action   : delai dry exact 128/sr (2x) ou 192/sr (4x), natif ET Web ;
+             sortir "second" de la boucle (hors ping-pong) ou retirer
+             128/sr de d.delayTime.
+
+B4 [P0 | M] TruePeakLimiterNode : 4 defauts
+  Fichiers : cpp/pwa/pwa_nodes.cpp:1868-1934, 1905, 1917-1921, 1984,
+             2018-2031, 2058, 2081-2085 ; fxrack.js:1103-1155
+  - Garde 0.60*ceil : rate des crêtes HF (verifie : jusqu'a +1 dBTP).
+    -> garde par bloc : max(|in|,|hist|)*2.05 <= ceil.
+  - Attaque exponentielle 1 pole + claquement outGain 1 ech.
+    -> lissage MA double (triangle), 100 % du gain a t=lookFrames.
+  - masterPolish : Side filtre 120 Hz sans compensation de phase sur
+    Mid -> allpass 1er ordre sur Mid ; miroir dans pupitre-dsp.js ;
+    lim.release ignore.
+  - Parametres micro (attr 18) et sideAir (attr 17) jamais cables dans
+    mlimit -> les cabler (automaster.js:184 les emet deja).
+
+B5 [P1 | L] Parite DSP Android natif / AudioWorklet
+  Fichiers : native-audio.js:772 ; fx-studio.js:10-19,43-63 ;
+             fxrack.js:926-971 ; audio.js:847-897 ;
+             studio_nodes.inc:72-138 ; pwa_nodes.cpp:72-91
+  Probleme : NativeAudioContext n'a pas d'AudioWorklet -> __dspReady
+             toujours faux : studiocomp/peq dynamique/ducking en repli
+             redresseur (release, knee, detect ignores -> pompage), et
+             transient, shimmer/halo, resoIn, level desactives.
+  Action   : studiocomp et peq dynamique -> StudioDynamics C++ (ajouter
+             sidechain + knee + detect) ; ControlNode natif pour le
+             ducking ; transient -> TransientNode (lookahead 2 ms,
+             doubles enveloppes) ; porter PupitrePitch et
+             PupitreResonator en C++.
+
+B6 [P1 | L] Export unifie (finit la falaise des 90 s)
+  Fichiers : daw/daw.js:2757 ; audio.js:1085 (hfAmount), 5516-5702 ;
+             wav.js ; stream45.h:51
+  Probleme : > 90 s, 16 bits, 32f, brut -> bascule silencieuse vers
+             WebAudio : saut de +5,25 dB a 14,5 kHz (hfAmount 0,16 ->
+             1,0) et chaine differente ; masterBuffer() (AutoMaster)
+             calibre sur WebAudio.
+  Action   : streamJob Float32 natif pour toutes durees/profondeurs ;
+             masterBuffer natif quand disponible ; hfAmount()=0 sur
+             moteur natif (Sinc64) ; stream45 : plafond en parametre au
+             lieu de 0.885f ; eviter la double quantification 24 bits.
+
+B7 [P1 | M] Stems, dither, mesure de sonie
+  Fichiers : daw/daw.js:2729-2730, 2777-2799 ; wav.js:2-39,15 ;
+             audio.js:1333-1361 (loudnessOf, D=2)
+  - exportStems : passer console:false, garder les pistes de cle
+    sidechain, format par defaut 32f, option stems FX-Returns/groupes
+    (somme nulle verifiable).
+  - dither actif par defaut en 16 bits + option noise-shaping 16 bits.
+  - loudnessOf : D=1 ou reutiliser wav.js:measureLufs (supprime
+    l'aliasing, sonie sous-estimee).
+
+B8 [P2 | L] Spatialisation vraie stereo
+  Fichiers : studio-ir-data.js:46,89-96 ; room-ir-data.js:35-144 ;
+             audio.js:422-482 ; pwa_convolver.cpp:320-324 ;
+             pwa_nodes.cpp:1156-1222
+  Action   : IRs 4 canaux (LL, LR, RL, RR) ; bruit velours (Velvet
+             Noise) a la place de i%stride (supprime le tintement
+             periodique a 6,9-12 kHz) ; ERs sensibles a l'azimut L/R ;
+             ITD 0-0,35 ms + ombre HF optionnels (casque).
+
+B9 [P2 | M] Multibande et demasquage
+  Fichiers : fxrack.js:784-807 (mbcomp) ; audio.js:665-690 ;
+             studio-bus.js:69-81 ; daw/automix.js:374-422
+  - mbcomp : seuils relatifs par bande (0 / -2 / -8 dB) et make-up par
+    bande ; StudioDynamics en natif ; allpass de phase sur la bande grave.
+  - AutoClarity : supprimer le blocage offline (audio.js:672), l'appeler
+    depuis le planificateur offline, frequence selon les hauteurs.
+  - dynamicKey : repli WebAudio (worklet pupitre-control), 2 bandes.
+
+B10 [P2 | M] Metrage fiable
+  Fichiers : audio.js:1554-1568, 1626-1668 ; daw/masteringui.js:64-75,
+             175,214 ; pwa_nodes.cpp:1866,2097 ; pwa_graph.cpp:240 ;
+             pwa_android.cpp:163 ; fx-studio.js:69
+  Action   : exporter lastGrDb (limiteur et StudioDynamics) vers JS ;
+             noeud C++ BS.1770-4 + crete vraie 4x apres safety (fenetres
+             400 ms / pas 100 ms exacts, hold colle) ; plafond
+             reel du limiteur au lieu de -1 code en dur.
+
+B11 [P3 | M] Parite live / offline
+  Fichiers : emotion-bus.js:8-95 ; daw/audioclip.js:4-14 ;
+             freeze.js:18,89 ; studio_nodes.inc:233-238
+  - emotion-bus : halls par scene routes dans les bus de sous-groupe
+    cote WebAudio.
+  - audioclip : passer songTimeMap a audioEvents (courbes de tempo).
+  - StudioRoom : erTap fixe (geometrie) ou lecture fractionnaire
+    interpolee (supprime le zipper noise sur decay automatise).
+
+=====================================================================
+AXE C - RENDU INSTRUMENTAL
+=====================================================================
+
+C1 [P0 | S] Corrections audibles immediates
+  - Boucle : drapeau hasWrapped sur BufferSourceNode et VoiceNode
+    (inLoop = looping && hasWrapped && i0 >= lsInt) : plus de
+    teleportation des pre-taps au 1er passage
+    (pwa_nodes.cpp:414, 895, 138-149).
+  - Pedale live : CC64 MIDI (daw.js:1533-1540) et bouton tactile
+    (keys.js:70, keyboardui.js:89) -> setBusSustain (audio.js:1789),
+    valeur continue 0..1 (demi-pedale) ; retirer la troncature de
+    sustainExtendedEnd a la fin du clip (song.js:299).
+  - Poly-aftertouch par note : setNotePressure(busId, midi, val) ;
+    daw.js:1526 ne doit plus jeter msg.note.
+  - SFZ : cabler pitchLfo et velCurve (audio.js:3676, 3806),
+    lpf_6p -> 6 poles, ampeg_vel2* -> vel2attack (sfz.js:14,215).
+  - Legato : alignJoin actif sur legato non portamento
+    (audio.js:3980-3981).
+  - wireSection avant stage/strip ; hfAmount()=0 sur natif
+    (audio.js:373-398, 1085).
+
+C2 [P1 | L] Coeur sampler C++
+  - Hauteur en a-rate / sous-blocs (8 ech.) quand detune/playbackRate
+    module : fin des marches a 375 Hz (pwa_nodes.cpp:339-344, 804-814 ;
+    pwa_param.cpp:219,355).
+  - Banc de reechantillonnage unique avec interpolation inter-bandes,
+    suppression du palier 1,05 et du repli hermite4.
+  - Crossfade de boucle a deux curseurs en temps reel (RAM et DFD :
+    PCM intact) + loopReleaseTime au sample pres : supprime le clic de
+    sortie loop_sustain et le hack src+tail (mapped-loop.js:91-135 ;
+    pwa_disk.cpp:461-560 ; audio.js:3696-3820).
+  - inferSustainLoop jusqu'a 12 s sur zone RMS stable
+    (mapped-loop.js:161).
+  - TPT-SVF dans VoiceNode (1/2/4/6 poles + detune) : plus de zipper
+    ni de sortie du chemin fusionne (studio_nodes.inc:7-71 ;
+    pwa_nodes.cpp:928-1020 ; audio.js:3656).
+  - DelayNode en Hermite 4 points (pwa_nodes.cpp:1519).
+
+C3 [P2 | XL] Legato vrai et formats externes
+  - sw_previous, trigger=first|legato : parser et filtrer
+    (sfz.js:14,153,197 ; samples.js / region-index.js).
+  - playMappedVoice : saut de l'attaque legato (bodyStart), fade
+    puissance egale correle (connected-notes.js:50-72).
+  - playRecordedTransition sur le graphe complet : boucle, filtres,
+    vibrato, micros, CC1 ; raccord puissance egale
+    (audio.js:3414-3422).
+  - SFZ : pitcheg_*, *_random, off_time, bend_up/down, amp_keytrack.
+  - SF2.01 : mapper les generateurs standard (5-7, 10-11, 13, 15-16,
+    21-32, 39-40) et les modulateurs usuels ; degrader les modulateurs
+    exotiques en simple avis (sf2.js:4,29-30).
+
+C4 [P2 | L] Expressivite
+  - SympatheticNode C++ : 12-16 resonateurs modaux, amortissement
+    pilote par la pedale (RT60 30 ms a 3,5 s), plus de balayage de
+    frequence (audio.js:1732-1806 ; sympathetic.js:3-21).
+  - Vibrato organique par voix : phase aleatoire, derive de vitesse,
+    couplage hauteur + timbre + trémolo ; mapped-vibrato.js:20 (ampParam
+    actuellement null) ; remplacer modChain (audio.js:1689-1698).
+  - Percussions : microRoundRobin "transient-safe" (decalage 0, tilt
+    EQ, micro-pan/pitch), roulements humanises (audio.js:4832-4841),
+    choke charleston, kit interne stereo, crash inharmonique
+    (sample-sequence.js:17-28 ; drumkit.js:18-50).
+
+C5 [P3 | M] Etirement temporel
+  - WSOLA : recherche +-22 ms sans sous-echantillonnage, clamp de fin
+    corrige (pwa_stretch.h:7-57) ; flux continu ou chevauchement aligne
+    en phase au lieu de tranches de 4 s (native-audio.js:1175-1202) ;
+    option vocodeur de phase pour clips polyphoniques.
+
+=====================================================================
+RISQUES ET GARDE-FOUS
+=====================================================================
+  - Toute modification C++ : tests/check-native.sh + benchs
+    (MT 48 voix, convolveur, idle fast-path) avant/apres.
+  - Parite : tests JS qui comparent les chaines natif / Web.
+  - Ne jamais ecrire sur main ; PR vers feat/cinematic-emotion-audio.
+  - Ne pas committer samples/ ni keystore.properties.
+  - APK : memes cles de signature (mise a jour sur place), verif
+    tools/check-apk.py (2863 samples, JNI, parite JS).
+  - Mesurer avant d'optimiser : garder les chiffres 5.8.0 de reference
+    (MT 898,9 ms ; convolveur 48,7 ms ; idle 0,094 ms).
+
+=====================================================================
+JALONS DE LIVRAISON PROPOSES
+=====================================================================
+  5.9.0-a : A1 A2 A3 A4 B1 B2 B3 B4 C1           (correctifs P0)
+  5.9.0-b : A5 A6 A7 A8 B5 B6 B7 C2              (moteur et exports)
+  5.9.0   : release = a + b, APK signee sur Drive
+  6.0.0   : A9 A10 B8 B9 B10 C3 C4 (+ A11 B11 C5 si le temps le permet)
+=====================================================================

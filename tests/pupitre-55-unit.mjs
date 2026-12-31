@@ -1393,11 +1393,83 @@ test('5.6.3 Aligned RT60 Hall, Shared Emotion Convolver Bus, and AutoMix Importe
   assert.equal(peq.params.g4, 2.8);
 });
 
+test('5.9 Roadmap fixes: offline ctx flag, tempo-mapped audioEvents, cross-clip sustain, mappedVibrato tremolo, Poly-Aftertouch & full-rate loudness', async () => {
+  const { isOfflineCtx } = await import(root + 'fx-studio.js');
+  const { audioEvents } = await import(root + 'daw/audioclip.js');
+  const { songEvents } = await import(root + 'daw/song.js');
+  const { mappedVibrato } = await import(root + 'mapped-vibrato.js');
+  const { startMidiInput, onMidi } = await import(root + 'daw/midiin.js');
+  const { loudnessOf } = await import(root + 'audio.js');
 
+  // 1. isOfflineCtx recognizes NativeBounce __offline flag
+  assert.equal(isOfflineCtx({ __offline: true }), true);
+  assert.equal(isOfflineCtx({ __native: true }), false);
 
+  // 2. audioEvents respects variable tempo map (bar 0..1 @ 120 BPM = 2s, bar 1..2 @ 60 BPM = 4s)
+  const tempoSong = {
+    bars: 4, meter: '4/4', tempo: [{ bar: 1, bpm: 60, ramp: false }],
+    tracks: [{
+      id: 'ta', type: 'audio',
+      clips: [{ id: 'ca', start: 2, len: 4, audio: { id: 'a1', offset: 0.5, duration: 5.0 } }],
+    }],
+  };
+  const aev = audioEvents(tempoSong, 120, { from: 4, to: 6 });
+  assert.equal(aev.length, 1);
+  // Clip starts at beat 2 (120 BPM -> 1.0s). Onset is beat 4 (2.0s) -> elapsed = 1.0s. End is beat 6 (60 BPM -> 4.0s) -> duration = 2.0s!
+  assert.ok(Math.abs(aev[0].audio.elapsed - 1.0) < 1e-6, `Expected elapsed 1.0s, got ${aev[0].audio.elapsed}`);
+  assert.ok(Math.abs(aev[0].audio.offset - 1.5) < 1e-6, `Expected offset 1.5s, got ${aev[0].audio.offset}`);
+  assert.ok(Math.abs(aev[0].audio.duration - 2.0) < 1e-6, `Expected duration 2.0s at 60 BPM, got ${aev[0].audio.duration}`);
 
+  // 3. songEvents extends sustained note past clip border when CC64 sustain stays down
+  const susSong = {
+    bars: 4, meter: '4/4',
+    tracks: [{
+      id: 'tp', inst: 'piano', vol: 0.8, pan: 0,
+      auto: { sustain: [{ b: 0, v: 1 }, { b: 6, v: 0 }] },
+      clips: [{ id: 'cp', start: 0, len: 4, notes: [{ t: 3, d: 1, m: 60, v: 0.8 }] }],
+    }],
+  };
+  const sev = songEvents(susSong, { from: 0, to: 8 });
+  assert.equal(sev.length, 1);
+  assert.equal(sev[0].beat + sev[0].dur, 6, 'Sustained note should extend across clip border to pedal lift at beat 6');
 
+  // 4. mappedVibrato honors spec.rise and drives optional ampParam tremolo + cleans up
+  const connections = [];
+  let disconnected = 0;
+  const mockCtx = {
+    currentTime: 0,
+    createOscillator: () => ({
+      type: '', frequency: fakeParam(),
+      connect(d) { connections.push(d); }, start() {}, stop() {}, disconnect() { disconnected++; },
+    }),
+    createGain: () => ({
+      gain: fakeParam(),
+      connect(d) { connections.push(d); }, disconnect() { disconnected++; },
+    }),
+  };
+  const src = { detune: fakeParam() }, amp = fakeParam(), cleanup = [];
+  mappedVibrato(mockCtx, [src], { frequency: 5.2, cents: 25, delay: 0.1, rise: 0.5, amount: 1 }, null, 0, 2, cleanup, null, amp);
+  assert.ok(connections.includes(src.detune), 'Pitch detune must be connected');
+  assert.ok(connections.includes(amp), 'Optional ampParam tremolo must be connected');
+  cleanup.forEach(c => c.disconnect());
+  assert.equal(disconnected, 3, 'Oscillator, pitch depth, and amp depth must all disconnect');
 
+  // 5. midiin parses 0xa0 Poly-Aftertouch with note number and normalized val
+  startMidiInput();
+  let polyMsg = null;
+  const off = onMidi(m => { if (m.type === 'polypressure') polyMsg = m; });
+  globalThis.window.pupitreMidi(0xa2, 64, 100);
+  off();
+  assert.ok(polyMsg, 'Expected polypressure event');
+  assert.equal(polyMsg.note, 64);
+  assert.equal(polyMsg.channel, 2);
+  assert.ok(Math.abs(polyMsg.val - 100 / 127) < 1e-6);
 
-
-
+  // 6. Full-rate loudnessOf (D=1) measures 1 kHz sine accurately without decimation aliasing
+  const sr = 48000, n = sr;
+  const s = new Float32Array(n);
+  for (let i = 0; i < n; i++) s[i] = 0.5 * Math.sin(2 * Math.PI * 1000 * i / sr);
+  const lufs = loudnessOf({ sampleRate: sr, length: n, numberOfChannels: 2, getChannelData: () => s });
+  // 0.5 amplitude stereo 1 kHz sine -> ~ -6.7 LUFS (K-weighted +0 dB @ 1kHz, stereo sum +3 dB, -0.691 offset -> -6.71 LUFS)
+  assert.ok(lufs > -7.5 && lufs < -5.8, `Expected ~-6.7 LUFS for 0.5 stereo 1 kHz sine, got ${lufs}`);
+});

@@ -13,10 +13,11 @@ struct Stream45 {
  int total,done=0,read=0;
  uint32_t seed=1977;
  bool noise;
- float limit=1,peak=0,history[2][32]{},taps[3][32]{};
+ float limit=1,peak=0,targetCeiling=.885f,history[2][32]{},taps[3][32]{};
  int pos=0,hotLeft=0;
- Stream45(FILE* dest,int rate,int frames,bool d):engine(rate),file(dest),total(frames),noise(d){
+ Stream45(FILE* dest,int rate,int frames,bool d,float ceiling=.885f):engine(rate),file(dest),total(frames),noise(d),targetCeiling(std::clamp(ceiling,.1f,1.f)){
   engine.studioOffline=true;
+  engine.setMultithreading(true);
   for(int p=0;p<3;p++){
    double sum=0;
    for(int k=0;k<32;k++){
@@ -52,7 +53,7 @@ struct Stream45 {
   done+=n;
   if(done==total){
    for(int i=0;i<32;i++)measure(0,0);
-   limit=std::min(1.f,.885f/std::max(peak,.000001f));
+   limit=std::min(1.f,targetCeiling/std::max(peak,.000001f));
    if(std::fflush(file)||std::fseek(file,0,SEEK_SET))return false;
   }
   return true;

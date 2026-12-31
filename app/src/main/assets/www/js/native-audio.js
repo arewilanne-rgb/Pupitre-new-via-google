@@ -1073,11 +1073,11 @@ export function nativeEngineAvailable() {
 
 // Stereo journal. Freeze replays the same graph with two alternate output
 // connections, keeping dry and return stems in separate channel pairs.
-export class NativeBounce extends NativeAudioContext {
- constructor(length,rate,bridge){
-  const transport=new RecordingTransport(rate,'voice,meters,sleep,tplimiter,transient'+(bridge.engineStreamBegin?',studio45':''));
-  super({},transport);this.bridge=bridge;this.length=length;
- }
+ export class NativeBounce extends NativeAudioContext {
+  constructor(length,rate,bridge){
+   const transport=new RecordingTransport(rate,'voice,meters,sleep,tplimiter,transient'+(bridge.engineStreamBegin?',studio45':''));
+   super({},transport);this.bridge=bridge;this.length=length;this.__offline=true;
+  }
  beginStream(job){
   if(!this.bridge.engineStreamBegin(this.sampleRate,this.length,job.dither))throw Error('Espace libre insuffisant ou rendu déjà actif.');
   this.fileJob=job;
@@ -1123,13 +1123,21 @@ export class NativeBounce extends NativeAudioContext {
   await yieldToUi();
   const data=this.bridge.engineRenderOfflineWav24(this.sampleRate,this.length/this.sampleRate,toBase64(raw),false);
   if(!data)throw Error('Rendu natif vide');
-  const b64=atob(data),n=this.length;
-  if(!b64.startsWith('RIFF')||b64.length<44+n*6||b64.charCodeAt(34)!==24)throw Error('Rendu natif incomplet');
+  const n=this.length;
+  let wavBytes;
+  if(typeof Uint8Array.fromBase64==='function'){
+   wavBytes=Uint8Array.fromBase64(data);
+  }else{
+   const bin=atob(data);
+   wavBytes=new Uint8Array(bin.length);
+   for(let i=0;i<bin.length;i++)wavBytes[i]=bin.charCodeAt(i);
+  }
+  if(wavBytes.length<44+n*6||wavBytes[0]!==82||wavBytes[1]!==73||wavBytes[2]!==70||wavBytes[3]!==70||wavBytes[34]!==24)throw Error('Rendu natif incomplet');
   const out=this.createBuffer(2,n,this.sampleRate);
   for(let ch=0;ch<2;ch++){
    const dst=out.getChannelData(ch);
    for(let i=0,k=44+ch*3;i<n;i++,k+=6){
-    const sample=b64.charCodeAt(k)|(b64.charCodeAt(k+1)<<8)|(b64.charCodeAt(k+2)<<16);
+    const sample=wavBytes[k]|(wavBytes[k+1]<<8)|(wavBytes[k+2]<<16);
     dst[i]=(sample<<8)/2147483648;
    }
   }
