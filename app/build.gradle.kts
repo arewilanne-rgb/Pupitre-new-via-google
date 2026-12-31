@@ -20,20 +20,29 @@ android {
         applicationId = (findProperty("appId") as String?) ?: "fr.pupitre.atelier.cinematic"
         minSdk = 24
         targetSdk = 36
-        versionCode = 215
-        versionName = "5.5.0"
+        versionCode = 216
+        versionName = "5.9.0"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
     }
 
+    val releaseStorePath = keystoreProps.getProperty("storeFile") ?: System.getenv("PUPITRE_KEYSTORE_PATH")
+    val releaseStorePass = keystoreProps.getProperty("storePassword") ?: System.getenv("PUPITRE_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = keystoreProps.getProperty("keyAlias") ?: System.getenv("PUPITRE_KEY_ALIAS")
+    val releaseKeyPass = keystoreProps.getProperty("keyPassword") ?: System.getenv("PUPITRE_KEY_PASSWORD")
+    val hasReleaseSigning = !releaseStorePath.isNullOrBlank() && !releaseStorePass.isNullOrBlank() && !releaseKeyAlias.isNullOrBlank() && !releaseKeyPass.isNullOrBlank()
+
     signingConfigs {
-        if (keystoreProps.isNotEmpty()) {
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                storeFile = rootProject.file(releaseStorePath!!)
+                storePassword = releaseStorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
                 keystoreProps.getProperty("storeType")?.let { storeType = it }
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -43,7 +52,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (keystoreProps.isNotEmpty()) signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
         }
         debug {
             applicationIdSuffix = ".debug"

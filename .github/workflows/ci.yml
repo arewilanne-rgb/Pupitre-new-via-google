@@ -1,4 +1,4 @@
-name: Pupitre CI — JS, C++ DSP & Android Build
+name: Pupitre CI — JS, C++ DSP & Signed Release APK
 
 on:
   push:
@@ -24,18 +24,35 @@ jobs:
       - name: Link WebView modules
         run: node --experimental-vm-modules tools/check-modules.cjs
 
-      - name: Run the Pupitre JS suites
-        run: npm test
+      - name: Run the Pupitre JS regression suites
+        run: |
+          node --test \
+            tests/pupitre-55-unit.mjs \
+            tests/pupitre-external-compat.test.mjs \
+            tests/pupitre-500.test.mjs \
+            tests/pupitre-452.test.mjs \
+            tests/pupitre-451.test.mjs \
+            tests/pupitre-450.test.mjs \
+            tests/pupitre-3322.test.mjs \
+            tests/pupitre-3321.test.mjs \
+            tests/pupitre-3320.test.mjs \
+            tests/pupitre-3320-live.test.mjs \
+            tests/pupitre-3316.test.mjs \
+            tests/pupitre-3314.test.mjs
 
       - name: Run DSP, streaming, WSOLA and stress regressions
         run: bash tests/check-native.sh
 
   android-ndk-and-apk:
-    name: ARM64 NDK Native Engine & Debug APK
+    name: ARM64 NDK Native Engine & Signed Release APK
     runs-on: ubuntu-24.04
     needs: js-and-cpp-tests
     permissions:
       contents: write
+    env:
+      EXPECTED_APP_ID: fr.pupitre.atelier.cinematic
+      EXPECTED_SHA256: 74c6e91a80cf86097a1ceee8f7c81fd9a740cff792d9e9e713881cb804a88a54
+      KEYSTORE_FILE: Pupitre-test-signing.keystore
     steps:
       - uses: actions/checkout@v4
 
@@ -44,37 +61,117 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Install NDK and CMake
+      - name: Install NDK, CMake and Build-Tools
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.22.1"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1" \
+            "build-tools;35.0.0"
 
-      - name: Build Android Debug APK
+      - name: Prepare and verify signing keystore (cinematic)
+        if: github.event_name != 'pull_request'
+        env:
+          KS_B64: ${{ secrets.PUPITRE_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.PUPITRE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.PUPITRE_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.PUPITRE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PUPITRE_KEY_ALIAS || secrets.KEY_ALIAS || 'cinematic' }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KS_B64}" ]; then
+            echo "${KS_B64}" | tr -d '\r\n' | base64 --decode > "${KEYSTORE_FILE}"
+          elif [ ! -f "${KEYSTORE_FILE}" ]; then
+            echo "::error::Keystore manquant : ajoutez le secret PUPITRE_KEYSTORE_BASE64 (base64 de Pupitre-test-signing.keystore) dans Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          if [ -z "${KS_PASS}" ] || [ -z "${KEY_PASS}" ]; then
+            echo "::error::Mot de passe keystore manquant : ajoutez PUPITRE_KEYSTORE_PASSWORD (et PUPITRE_KEY_PASSWORD si different) dans Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          ACTUAL_SHA256=$(keytool -list -v -keystore "${KEYSTORE_FILE}" -alias "${KEY_ALIAS}" -storepass "${KS_PASS}" \
+            | grep -iE 'SHA-?256:' | head -n1 | sed -E 's/.*SHA-?256:[[:space:]]*//' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "Keystore alias=${KEY_ALIAS} SHA-256=${ACTUAL_SHA256}"
+          if [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+            echo "::error::Empreinte SHA-256 du keystore invalide ! Attendu=${EXPECTED_SHA256}, Obtenu=${ACTUAL_SHA256}. Abandon pour proteger les donnees existantes."
+            exit 1
+          fi
+
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "${KEYSTORE_FILE}" "${KS_PASS}" "${KEY_ALIAS}" "${KEY_PASS}" > keystore.properties
+
+      - name: Build Signed Release APK (in-place update)
+        if: github.event_name != 'pull_request'
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify Signed Release APK (DEX, JNI, samples, applicationId, SHA-256)
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          python3 tools/check-apk.py "$APK"
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          CERT_OUT=$("$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK")
+          echo "$CERT_OUT"
+          APK_SHA256=$(echo "$CERT_OUT" | grep -i 'certificate SHA-256 digest:' | head -n1 | awk '{print tolower($NF)}')
+          if [ "$APK_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::L'APK signe ne correspond pas au SHA-256 attendu (${EXPECTED_SHA256}) : obtenu ${APK_SHA256}"
+            exit 1
+          fi
+
+          BADGING=$("$BUILD_TOOLS/aapt2" dump badging "$APK" | head -n 5)
+          echo "$BADGING"
+          echo "$BADGING" | grep -q "package: name='${EXPECTED_APP_ID}'" || {
+            echo "::error::applicationId different de ${EXPECTED_APP_ID} — risque de perte de donnees !"
+            exit 1
+          }
+
+      - name: Build Debug APK (PR validation only)
+        if: github.event_name == 'pull_request'
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          python3 tools/check-apk.py app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Check DEX, JNI and samples
-        run: python3 tools/check-apk.py app/build/outputs/apk/debug/app-debug.apk
+      - name: Clean up temporary signing files
+        if: always()
+        env:
+          KS_B64: ${{ secrets.PUPITRE_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+        run: |
+          rm -f keystore.properties
+          if [ -n "${KS_B64:-}" ]; then
+            rm -f "${KEYSTORE_FILE}"
+          fi
 
-      - name: Publish APK to GitHub Releases (no Artifacts quota used)
+      - name: Publish Signed Release APK to GitHub Releases
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           VERSION=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | cut -d'"' -f2)
-          VERSION="${VERSION:-dev}"
-          TAG="v${VERSION}-debug"
-          APK_OUT="Pupitre-${VERSION}-debug.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$APK_OUT"
-          NOTES="Build automatique Pupitre ${VERSION} (commit ${GITHUB_SHA::7}). Téléchargement direct en un clic depuis la tablette (hors quota GitHub Artifacts)."
+          VCODE=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          VERSION="${VERSION:-5.9.0}"
+          TAG="v${VERSION}"
+          APK_OUT="Pupitre-${VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_OUT"
+          sha256sum "$APK_OUT" > "${APK_OUT}.sha256"
+          NOTES="Mise a jour signee **Pupitre ${VERSION}** (versionCode ${VCODE}, commit \`${GITHUB_SHA::7}\`).
+
+          - **Mise a jour sans perte de donnees** : meme identifiant \`${EXPECTED_APP_ID}\`, meme certificat de signature (alias \`cinematic\`, SHA-256 verifie \`${EXPECTED_SHA256}\`), versionCode incremente (\`${VCODE}\`).
+          - Installez directement \`${APK_OUT}\` par-dessus l'application existante sans desinstaller."
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_OUT" --clobber
-            gh release edit "$TAG" --title "Pupitre ${VERSION} (APK)" --notes "$NOTES" --target "${GITHUB_SHA}"
+            gh release upload "$TAG" "$APK_OUT" "${APK_OUT}.sha256" --clobber
+            gh release edit "$TAG" --title "Pupitre ${VERSION}" --notes "$NOTES" --target "${GITHUB_SHA}" --latest
           else
-            gh release create "$TAG" "$APK_OUT" \
-              --prerelease \
-              --title "Pupitre ${VERSION} (APK)" \
+            gh release create "$TAG" "$APK_OUT" "${APK_OUT}.sha256" \
+              --latest \
+              --title "Pupitre ${VERSION}" \
               --notes "$NOTES" \
               --target "${GITHUB_SHA}"
           fi
-

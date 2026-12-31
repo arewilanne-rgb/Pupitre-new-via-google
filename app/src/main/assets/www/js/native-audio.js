@@ -612,7 +612,7 @@ class NConvolver extends NativeAudioNode {
   set normalize(v) { this._norm = !!v; this._attr(7, this._norm ? 1 : 0); }
   get buffer() { return this._buf; }
   set buffer(b) {
-    if (b !== null && !(b instanceof AudioBuffer)) throw new TypeError('AudioBuffer attendu');
+    if (b !== null && (typeof AudioBuffer !== 'undefined' ? !(b instanceof AudioBuffer) : typeof b.getChannelData !== 'function')) throw new TypeError('AudioBuffer attendu');
     if (b && ![1, 2, 4].includes(b.numberOfChannels)) throw domError('NotSupportedError', 'Réponse à 1, 2 ou 4 canaux');
     if (b && b.sampleRate !== this._ctx.sampleRate) throw domError('NotSupportedError', 'Fréquence de la réponse différente du contexte');
     this._buf = b;
@@ -1057,7 +1057,11 @@ export class NativeAudioContext extends EventTarget {
     if (real.length !== imag.length || real.length < 2) throw domError('IndexSizeError', 'Tableaux de tailles invalides');
     return new NativePeriodicWave(real, imag, c.disableNormalization);
   }
-  createBuffer(ch, len, sr) { return new AudioBuffer({ numberOfChannels: ch, length: len, sampleRate: sr }); }
+  createBuffer(ch, len, sr) {
+    if (typeof AudioBuffer !== 'undefined') return new AudioBuffer({ numberOfChannels: ch, length: len, sampleRate: sr });
+    const chans = Array.from({ length: ch }, () => new Float32Array(len));
+    return { numberOfChannels: ch, length: len, sampleRate: sr, duration: len / sr, getChannelData: i => chans[i], copyToChannel: (src, i, off = 0) => chans[i].set(src, off) };
+  }
   decodeAudioData(data, ok, err) {
     if (!this._decoder) this._decoder = new OfflineAudioContext(1, 1, this._sr);
     const p = this._decoder.decodeAudioData(data);

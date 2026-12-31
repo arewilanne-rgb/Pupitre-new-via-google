@@ -216,9 +216,9 @@ function makeWav16(samples, sr = 44100, { smplUnity = null, smplPitchFrac = 0, l
   return buf;
 }
 
-test('Version bumped to 5.5.0 / 215', () => {
-  assert.equal(APP_VERSION, '5.5.0');
-  assert.equal(APP_VERSION_CODE, 215);
+test('Version bumped to 5.9.0 / 216', () => {
+  assert.equal(APP_VERSION, '5.9.0');
+  assert.equal(APP_VERSION_CODE, 216);
 });
 
 test('Lot 1: Auto-makeup RMS calibration (-16 dBFS target, [0..+14 dB] clamp, anti-clipping, manual override)', () => {
