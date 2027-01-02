@@ -141,14 +141,23 @@ void Node::pullInputs() {
     for (int i = 0; i < numInputs; ++i) {
         Bus& in = inputBus[i];
         const int n = computedChannels(i);
-        bool any = false;
-        for (Connection* c = inHead[i]; c; c = c->nextIn)
+        Connection* only = nullptr;
+        int live = 0;
+        for (Connection* c = inHead[i]; c; c = c->nextIn) {
             if (!c->src->outputBus[c->out].silent) {
-                any = true;
-                break;
+                only = c;
+                if (++live > 1) break;
             }
-        if (!any) {
+        }
+        if (live == 0) {
             in.setSilent(n);
+            continue;
+        }
+        if (live == 1 && only->src->outputBus[only->out].channels == n) {
+            const Bus& src = only->src->outputBus[only->out];
+            in.channels = n;
+            in.silent = false;
+            for (int c = 0; c < n; ++c) std::memcpy(in.ch[c], src.ch[c], sizeof(float) * kQ);
             continue;
         }
         in.channels = n;
@@ -545,7 +554,10 @@ std::vector<uint8_t> Engine::renderOfflineWav24(double durationSec, bool tpdfDit
     const int totalFrames = std::max(kQ, int(std::ceil(std::max(0.0, durationSec) * sampleRate)));
     const int quanta = (totalFrames + kQ - 1) / kQ;
     std::vector<float> interleaved(size_t(quanta) * kQ * 2, 0.f);
+    const bool prevOffline = studioOffline;
+    studioOffline = true;
     renderQuanta(interleaved.data(), quanta);
+    studioOffline = prevOffline;
     return encodeWav24Stereo(interleaved.data(), totalFrames, int(std::lround(sampleRate)), tpdfDither);
 }
 

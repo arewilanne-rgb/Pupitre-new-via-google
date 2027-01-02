@@ -1,7 +1,7 @@
 // SoundFont 2 PCM importer: preset/instrument zones, ranges, tuning, volume envelopes, forward loops.
 // Custom modulators and unsupported nonzero generators are refused explicitly per preset.
 const signed=new Set([0,1,2,3,4,12,17,33,34,35,36,37,38,45,48,50,51,52,56,58,8,9]);
-const allowed=new Set([0,1,2,3,4,8,9,12,17,33,34,35,36,37,38,41,43,44,45,48,50,51,52,53,54,56,58]);
+const allowed=new Set([0,1,2,3,4,8,9,12,17,33,34,35,36,37,38,41,43,44,45,48,50,51,52,53,54,56,57,58]);
 const text=(u,a,n)=>new TextDecoder().decode(u.subarray(a,a+n)).split('\0')[0];
 export function parseSf2(ab){
  const v=new DataView(ab),u=new Uint8Array(ab);if(ab.byteLength<12||text(u,0,4)!=='RIFF'||text(u,8,4)!=='sfbk'||v.getUint32(4,true)+8>ab.byteLength)throw Error('SoundFont SF2 invalide');
@@ -32,8 +32,9 @@ export function parseSf2(ab){
     const sum=(op,def=0)=>(b[op]??def)+(a[op]??0),rr=op=>{const x=range(a[op]??0x7f00),y=range(b[op]??0x7f00);return[Math.max(x[0],y[0]),Math.min(x[1],y[1])];},key=rr(43),vel=rr(44);if(key[0]>key[1]||vel[0]>vel[1])continue;
     const start=sh.start+sum(0)+32768*sum(4),end=sh.end+sum(1)+32768*sum(12),ls=sh.loopStart+sum(2)+32768*sum(45)-start,le=sh.loopEnd+sum(3)+32768*sum(50)-start,mode=b[54]??0;
     if(start<0||end<=start||end>chunks.smpl.n/2||sh.rate<8000||sh.rate>192000||![0,1,3].includes(mode))throw Error('Bornes ou mode SF2 invalides');
-    const root=b[58]??sh.root;if(root>127)throw Error('Racine SF2 non prise en charge');
-    const r={id:'r'+result.length,root,lokey:key[0],hikey:key[1],lovel:vel[0],hivel:vel[1],art:'sus',seq:1,volume:-sum(48)/10,pan:Math.max(-1,Math.min(1,sum(17)/500)),tune:sum(51)*100+sum(52)+sh.correction,scaleTuning:sum(56,100),attack:clampTime(tc(sum(34,-12000))),delay:clampTime(tc(sum(33,-12000))),hold:clampTime(tc(sum(35,-12000))),decay:clampTime(tc(sum(36,-12000))),sustain:Math.min(1,Math.max(0,Math.pow(10,-Math.max(0,sum(37))/200))),release:clampTime(tc(sum(38,-12000))),offset:0,end:end-start,loopMode:mode===1?'loop_continuous':mode===3?'loop_sustain':'no_loop',loopStart:ls,loopEnd:le,sampleRate:sh.rate,bitDepth:chunks.sm24?24:16,channels:1,startSample:start,endSample:end,sampleType:sh.type,sampleID:b[53],filterHz:Math.max(10,Math.min(192000,8.176*Math.pow(2,sum(8,13500)/1200))),filterQ:Math.max(0,Math.min(24,sum(9)/10))};
+    const rawRoot=b[58];const root=(rawRoot!==undefined&&rawRoot>=0&&rawRoot<=127)?rawRoot:sh.root;if(root>127)throw Error('Racine SF2 non prise en charge');
+    const r={id:'r'+result.length,root,lokey:key[0],hikey:key[1],lovel:vel[0],hivel:vel[1],art:'sus',seq:1,volume:-sum(48)/10,pan:Math.max(-1,Math.min(1,sum(17)/500)),tune:sum(51)*100+sum(52)+sh.correction,scaleTuning:sum(56,100),attack:clampTime(tc(sum(34,-12000))),delay:clampTime(tc(sum(33,-12000))),hold:clampTime(tc(sum(35,-12000))),decay:clampTime(tc(sum(36,-12000))),sustain:Math.min(1,Math.max(0,Math.pow(10,-Math.max(0,sum(37))/200))),release:clampTime(tc(sum(38,-12000))),offset:0,end:end-start,loopMode:mode===1?'loop_continuous':mode===3?'loop_sustain':'no_loop',loopStart:ls,loopEnd:le,sampleRate:sh.rate,bitDepth:chunks.sm24?24:16,channels:1,startSample:start,endSample:end,sampleType:sh.type,sampleID:b[53],filterHz:Math.max(10,Math.min(192000,8.176*Math.pow(2,sum(8,13500)/1200))),filterQ:Math.max(-3.0103,Math.min(24,sum(9)/10-3.0103))};
+    const ex=b[57]??0;if(ex>0)r.decentChoke={tags:['sf2_ex_'+ex],by:['sf2_ex_'+ex],mode:'fast'};
     // SF2 stereo sample headers retain their original channel placement.
     if(b[17]===undefined&&a[17]===undefined)r.pan=sh.type===4?-1:sh.type===2?1:0;
     if(mode&&(!(ls>=0)||le<=ls||le>end-start))throw Error('Boucle SF2 invalide');

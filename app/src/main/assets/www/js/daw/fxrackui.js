@@ -3,7 +3,7 @@ import {inst} from '../instruments.js';
 import {studioMeter,prepareStudioReverb} from '../fx-studio.js';
 import {peqView} from './fx-eq-view.js';
 // Feuille « Effets » d'une piste ou du master : effets empilables (delay, écho, chorus…), réglables en direct.
-import { h, svg, ICONS, haptic, toast, sheet } from '../ui.js';
+import { h, svg, ICONS, haptic, toast, sheet, seg } from '../ui.js';
 import { state, update, updateSettings } from '../state.js';
 import { EFFECTS, defaultParams } from '../fxrack.js';
 import { setTrackFx, setMasterFx, audioCtx, ensureAudio, nativeGraphInfo, transport } from '../audio.js';
@@ -41,17 +41,55 @@ const RECIPES = [
 // 3.29.26 : chaînes complètes par instrument, faites des presets de chaque effet (même réglages, même noms)
 const chain=list=>list.map(([type,id])=>{const p=effectPresets(type).find(x=>x.id===id);if(!p)throw Error('Preset absent : '+type+'/'+id);return [type,p.params];});
 const INST_RECIPES=[
+  // Piano (4)
   { nom: 'Piano néo-classique', for: 'piano', aide: 'Feutré, présent, échos suspendus et salle douce : thème lent à la Max Richter', fx: chain([['peq','piano-felt'],['studiocomp','piano-felt'],['studiodelay','piano-ambient'],['spaceverb','piano-neoclassic']]) },
   { nom: 'Piano intime', for: 'piano', aide: 'Tout près du piano, dans une petite pièce chaleureuse', fx: chain([['peq','piano-clarity'],['transient','piano-soft'],['spaceverb','piano-intimate']]) },
   { nom: 'Piano souvenir', for: 'piano', aide: 'Bande usée, léger flottement, brume : un souvenir qui revient', fx: chain([['tape','piano'],['vibrato','piano-detuned'],['echo','piano-tape'],['abyss','piano-haze']]) },
+  { nom: 'Piano de concert', for: 'piano', aide: 'EQ clair, chaleur lampe subtile, compression souple et grande salle de concert', fx: chain([['peq','piano-clarity'],['tape','piano-tube'],['studiocomp','piano-concert'],['spaceverb','piano-concert']]) },
+  // Violons (3)
   { nom: 'Violon solo lyrique', for: 'violons', aide: 'Soyeux, présent, des échos qui chantent entre les phrases', fx: chain([['peq','violins-silk'],['studiocomp','violin-solo'],['studiodelay','violin-solo'],['spaceverb','strings-solo']]) },
+  { nom: 'Violons de cinéma', for: 'violons', aide: 'Pupitre large et soyeux sur bande lampe dans une salle de scoring', fx: chain([['peq','violins-silk'],['tape','violins-silk-tape'],['studiocomp','violins-section'],['spaceverb','violins-section']]) },
+  { nom: 'Violons spiccato nets', for: 'violons', aide: 'Attaque d’archet ciselée, écho rebondi discret et chambre boisée', fx: chain([['peq','violins-silk'],['transient','strings-bow'],['studiodelay','violins-spiccato'],['spaceverb','wood-chamber']]) },
+  // Violoncelles (3)
   { nom: 'Violoncelle intime', for: 'violoncelles', aide: 'Chaleureux et tenu, un écho lointain à la fin des phrases', fx: chain([['peq','cello-warm'],['studiocomp','cello'],['studiodelay','cello-lament'],['spaceverb','strings-cello']]) },
+  { nom: 'Violoncelle solo noble', for: 'violoncelles', aide: 'Timbre chantant, harmoniques lampe et espace de scoring chaleureux', fx: chain([['peq','cello-solo'],['tape','cello-tube'],['studiocomp','cello'],['spaceverb','scoring-stage']]) },
+  { nom: 'Violoncelle profond', for: 'violoncelles', aide: 'Assise grave, grain expressif discret et longue queue cinématographique', fx: chain([['peq','cello-warm'],['drive','cello-grit'],['studiocomp','cello'],['spaceverb','cinema-tail']]) },
+  // Cordes (3)
+  { nom: 'Cordes de scoring', for: 'cordes', aide: 'Ensemble propre, colle analogique douce et salle de musique de film', fx: chain([['peq','strings-orchestra'],['tape','strings'],['studiocomp','strings-glue'],['spaceverb','scoring-stage']]) },
+  { nom: 'Cordes de chambre', for: 'cordes', aide: 'Proximité boisée et dynamique vivante pour quatuors et petites formations', fx: chain([['peq','strings-orchestra'],['studiocomp','strings-glue'],['spaceverb','strings-chamber']]) },
+  { nom: 'Cordes larges épiques', for: 'cordes', aide: 'Largeur cinéma, lampe soyeuse, écho discret et queue orchestrale ample', fx: chain([['peq','strings'],['tape','cinema-silk'],['studiodelay','strings-cinema'],['spaceverb','cinema-tail']]) },
+  // Bois (3)
   { nom: 'Bois pastoraux', for: 'bois', aide: 'Flûte, hautbois ou clarinette dans une salle claire, avec un écho discret', fx: chain([['peq','woodwinds'],['studiodelay','woodwind-pastoral'],['spaceverb','woodwinds']]) },
+  { nom: 'Flûte solo aérienne', for: 'bois', aide: 'Présence douce, tenue régulière, écho stéréo léger et plaque aérée', fx: chain([['peq','woodwinds'],['studiocomp','woodwinds'],['studiodelay','flute-air'],['spaceverb','flute-solo']]) },
+  { nom: 'Bois veloutés studio', for: 'bois', aide: 'Douceur de bande magnétique dans une chambre boisée intime', fx: chain([['peq','woodwinds'],['tape','woodwinds-tape'],['studiocomp','woodwinds'],['spaceverb','wood-chamber']]) },
+  // Cuivres (3)
   { nom: 'Cors lointains', for: 'cuivres', aide: 'Cuivres sans dureté, au fond d’une grande salle, avec un appel qui revient', fx: chain([['peq','brass'],['studiodelay','horn-call'],['spaceverb','horn-distant']]) },
+  { nom: 'Cuivres épiques', for: 'cuivres', aide: 'Punch de transformateur, tenue ferme et grande salle symphonique', fx: chain([['peq','brass-epic'],['tape','brass-transfo'],['studiocomp','brass'],['spaceverb','brass-epic']]) },
+  { nom: 'Trompette solitaire', for: 'cuivres', aide: 'Chant cuivré expressif, écho lointain et plaque soyeuse EMT', fx: chain([['peq','brass'],['studiocomp','brass'],['studiodelay','trumpet-alone'],['spaceverb','emt-plate']]) },
+  // Chœur (3)
   { nom: 'Chœur céleste', for: 'choeur', aide: 'Clair et large, en cathédrale, avec un halo qui monte à l’octave', fx: chain([['peq','choir'],['studiocomp','choir'],['spaceverb','choir-cathedral'],['shimmer','choir-angels']]) },
+  { nom: 'Chœur de chambre', for: 'choeur', aide: 'Voix veloutées sur bande, proche et homogène en petite salle', fx: chain([['peq','choir-velvet'],['tape','voice'],['studiocomp','choir'],['spaceverb','choir-chamber']]) },
+  { nom: 'Voix solo soyeuse', for: 'choeur', aide: 'Clarté intime, écho éthéré et plaque EMT soyeuse', fx: chain([['peq','choir-velvet'],['studiocomp','choir'],['studiodelay','voice-solo'],['spaceverb','emt-plate']]) },
+  // Harpe (3)
   { nom: 'Harpe féerique', for: 'harpe', aide: 'Définie, en cascade, avec un scintillement à la quinte', fx: chain([['peq','harp'],['studiodelay','harp-cascade'],['shimmer','harp-fairy']]) },
+  { nom: 'Harpe de concert', for: 'harpe', aide: 'Chaleur lampe dorée, tenue naturelle et réverbération de salle', fx: chain([['peq','harp'],['tape','harp-tube'],['studiocomp','harp'],['spaceverb','harp']]) },
+  { nom: 'Harpe étoilée', for: 'harpe', aide: 'Brillance aérienne, cascade stéréo et halo infini galactique', fx: chain([['peq','harp'],['exciter','harp'],['studiodelay','harp-cascade'],['abyss','harp-stars']]) },
+  // Célesta, cloches et mallets (3)
   { nom: 'Célesta de conte', for: 'cloches', aide: 'Célesta, glockenspiel ou boîte à musique : échos neigeux et cloches dans l’espace', fx: chain([['peq','celesta'],['studiodelay','celesta-snow'],['abyss','bells-space']]) },
+  { nom: 'Célesta cristallin', for: 'cloches', aide: 'Attaque maîtrisée, salle claire et scintillement céleste discret', fx: chain([['peq','celesta'],['studiocomp','celesta'],['spaceverb','mallets'],['shimmer','celesta-star']]) },
+  { nom: 'Boîte à musique vintage', for: 'cloches', aide: 'Grain de bande adouci, léger flottement et écho nostalgique', fx: chain([['peq','celesta'],['tape','bells-tape'],['vibrato','music-box'],['echo','music-box']]) },
+  // Tambours et percussions (3)
   { nom: 'Tambours de film', for: 'tambours', aide: 'Taikos et toms plus lourds et plus nets, dans une grande salle', fx: chain([['transient','drums-punch'],['peq','drums-film'],['studiocomp','taiko'],['spaceverb','taiko']]) },
+  { nom: 'Taikos de canyon', for: 'tambours', aide: 'Densité transformateur, impact massif et longue queue cinématographique', fx: chain([['peq','drums-film'],['tape','drums-transfo'],['studiocomp','taiko'],['studiodelay','taiko-canyon'],['spaceverb','cinema-tail']]) },
+  { nom: 'Percussions boisées', for: 'tambours', aide: 'Attaque vive et naturelle dans une chambre boisée serrée', fx: chain([['transient','drums-punch'],['peq','drums-film'],['studiocomp','drums'],['spaceverb','drums-woodroom']]) },
+  // Guitare (3)
+  { nom: 'Guitare studio chaude', for: 'guitare', aide: 'Équilibre naturel, bande analogique et salle acoustique claire', fx: chain([['peq','guitar-warm'],['tape','guitar-tape-sat'],['studiocomp','guitar-studio'],['spaceverb','guitar-hall']]) },
+  { nom: 'Guitare plaque soyeuse', for: 'guitare', aide: 'Répétitions pointées précises et plaque studio lumineuse', fx: chain([['peq','guitar-warm'],['studiocomp','guitar-studio'],['studiodelay','guitar-dotted'],['spaceverb','guitar-plate']]) },
+  { nom: 'Guitare ambient', for: 'guitare', aide: 'Chorus chatoyant, échos larges et longue queue orchestrale', fx: chain([['peq','guitar'],['chorus','guitar-shimmer'],['studiodelay','guitar-ambient'],['spaceverb','cinema-tail']]) },
+  // Nappes et synthés (3)
+  { nom: 'Nappe analogique large', for: 'nappes', aide: 'Médiums nettoyés, saturation lampe douce et plaque soyeuse', fx: chain([['peq','pad-sculpt'],['tape','pad-tube'],['studiocomp','pad-smooth'],['spaceverb','pad-plate']]) },
+  { nom: 'Nappe cathédrale', for: 'nappes', aide: 'Chorus soyeux, horizon large et cathédrale infinie', fx: chain([['peq','pad-sculpt'],['chorus','pad-lush'],['studiodelay','pad-horizon'],['spaceverb','pad-cathedral']]) },
+  { nom: 'Nappe pulsée cinéma', for: 'nappes', aide: 'Gate rythmique moderne, échos diffus et plaque EMT', fx: chain([['peq','pad-sculpt'],['gate','pad-trance'],['studiodelay','pad-wash'],['spaceverb','emt-plate']]) },
 ];
 // Recettes de l'instrument de la piste (own) ou toutes les autres ; sur le master, toutes en une seule liste
 export function recipesFor(instrument,own){const mine=targetsOf(instrument),is=r=>!!r.for&&mine.includes(r.for);
@@ -59,7 +97,7 @@ export function recipesFor(instrument,own){const mine=targetsOf(instrument),is=r
 export { INST_RECIPES };
 // Effets rangés par usage dans la grille d'ajout
 const GROUPS = [
-  ['Studio', ['spaceverb','peq','studiocomp','studiodelay','studiolimit']],
+  ['Studio', ['spaceverb', 'fdn', 'peq', 'studiocomp', 'studiodelay', 'studiolimit']],
   ['Rock et guitare', ['amp', 'fuzz', 'drive', 'wah']],
   ['Espace et temps', ['reverb', 'abyss', 'shimmer', 'delay', 'echo', 'widener']],
   ['Modulation', ['gate', 'chorus', 'flanger', 'phaser', 'tremolo', 'vibrato', 'autopan', 'autofilter', 'ringmod']],
@@ -86,6 +124,7 @@ export function openFxRackSheet({ trackId = null } = {}) {
     if(isMaster)setMasterFx(clean);else setTrackFx(trackId,clean);
   };
   const t0 = !isMaster && state.project.song.tracks.find(x => x.id === trackId);
+  let bypassed = false;
   sheet(isMaster ? 'Effets du master' : 'Effets · ' + (t0 ? t0.name : 'piste'), (body, close) => {
     let adding = false;
     const draw = () => {
@@ -95,12 +134,23 @@ export function openFxRackSheet({ trackId = null } = {}) {
       body.append(h('p', { class: 'sheet-text' }, isMaster
         ? 'Ces effets s\'appliquent à tout le morceau, avant la console Effets générale.'
         : 'Empile des effets sur cette piste. Ils s\'enchaînent de haut en bas ; chaque réglage s\'entend tout de suite.'));
+      if (list.length) {
+        body.append(h('div', { class: 'row-gap fx-ab-row' },
+          seg([{ value: false, label: 'A · Avec effets' }, { value: true, label: 'B · Brut' }], bypassed, v => {
+            haptic('select');
+            bypassed = !!v;
+            const cur = read() || [];
+            write(bypassed ? cur.map(f => ({ ...f, on: false })) : cur, false);
+            draw();
+          }, 'tiny'),
+          bypassed ? h('span', { class: 'fine' }, 'Écoute brute temporaire (non enregistrée)') : null));
+      }
       if (!list.length && !adding) body.append(h('p', { class: 'fine' }, 'Aucun effet pour l\'instant.'));
       list.forEach((fx, i) => body.append(card(list, fx, i)));
       const trackInst = trackId ? inst(state.project.song.tracks.find(x => x.id === trackId)?.inst) : null, ownRecipes = recipesFor(trackInst, true);
       const recipeButton = r => h('button', {
             class: 'fx-add recipe', onclick: async () => {
-              haptic('select'); adding = false;
+              haptic('select'); adding = false; bypassed = false;
               for (const [type, p] of r.fx) if (type === 'spaceverb') { try { await prepareStudioReverb(ensureAudio(), { ...defaultParams(type), ...p }); } catch (_) { /* calculée à la création */ } }
               write(list.concat(r.fx.map(([type, p]) => ({ id: uid('fx'), type, on: true, params: { ...defaultParams(type), ...p } }))));
               toast(`${r.nom} ajouté`, 'gold'); draw();
@@ -109,7 +159,7 @@ export function openFxRackSheet({ trackId = null } = {}) {
       if (adding) {
         body.append(h('p', { class: 'sheet-label' }, 'Ajouter un effet'),
           ...GROUPS.flatMap(([g, types]) => [h('p', { class: 'fx-group mini-label' }, g), h('div', { class: 'fx-add-grid' }, types.filter(t => EFFECTS[t]).map(type => { const E = EFFECTS[type]; return h('button', {
-            class: 'fx-add', onclick: async e => { const button=e.currentTarget;button.disabled=true;try{const params=defaultParams(type);if(type==='spaceverb')await prepareStudioReverb(ensureAudio(),params);if(!button.isConnected)return;haptic('select'); adding = false; write(read().concat([{ id: uid('fx'), type, on: true, params }])); draw();}catch(err){button.disabled=false;toast(err.message||'Effet indisponible');} },
+            class: 'fx-add', onclick: async e => { const button=e.currentTarget;button.disabled=true;try{const params=defaultParams(type);if(type==='spaceverb')await prepareStudioReverb(ensureAudio(),params);if(!button.isConnected)return;haptic('select'); adding = false; bypassed = false; write(read().concat([{ id: uid('fx'), type, on: true, params }])); draw();}catch(err){button.disabled=false;toast(err.message||'Effet indisponible');} },
           }, h('b', {}, E.nom), h('small', {}, E.aide)); }))]),
           ...(ownRecipes.length?[h('p',{class:'sheet-label'},'Recettes pour '+(trackInst?.nom||'cette piste')),h('div', { class: 'fx-add-grid' }, ownRecipes.map(recipeButton))]:[]),
           h('p', { class: 'sheet-label' }, ownRecipes.length?'Autres recettes toutes prêtes':'Ou une recette toute prête'),
@@ -117,19 +167,21 @@ export function openFxRackSheet({ trackId = null } = {}) {
           h('div', { class: 'row-end' }, h('button', { class: 'btn ghost', onclick: () => { adding = false; draw(); } }, 'Annuler')));
       } else {
         body.append(h('div', { class: 'row-end' },
-          list.length ? h('button', { class: 'btn ghost', onclick: () => { write([]); draw(); toast('Effets retirés'); } }, 'Tout retirer') : null,
+          list.length ? h('button', { class: 'btn ghost', onclick: () => { bypassed = false; write([]); draw(); toast('Effets retirés'); } }, 'Tout retirer') : null,
           h('button', { class: 'btn primary', onclick: () => { adding = true; draw(); } }, svg(ICONS.plus), 'Ajouter un effet')));
       }
     };
-    const card = (list, fx, i) => rackCard(list, fx, i, write, draw, {trackId});
+    const writeCard = (l, hist = true) => { if (hist) bypassed = false; write(l, hist); };
+    const card = (list, fx, i) => rackCard(list, fx, i, writeCard, draw, {trackId});
     draw();
-  });
+  }, { onClose: () => { if (bypassed) { bypassed = false; const cur = read(); if (cur) write(cur, false); } } });
 }
 
 const comparisons=new Map();
 // 3.29.38 : moteur natif de la tablette (sans AudioWorklet) : ces effets jouent une version de secours à l'écoute ;
 // l'export WAV, calculé par la WebView, les rend en entier. Signalé sur la carte de l'effet.
-const NATIVE_LIGHT={level:'le niveleur est inactif',transient:'le façonneur de transitoires est inactif',shimmer:'la montée d’octave de la réinjection est absente',mlimit:'limiteur remplacé par un compresseur rapide',studiolimit:'limiteur remplacé par un compresseur rapide',studiocomp:'détection simplifiée',peq:'bandes dynamiques simplifiées',spaceverb:'retrait automatique sous la voix (ducking) simplifié',studiodelay:'retrait automatique sous la voix (ducking) simplifié'};
+// 5.7.0 : mlimit et studiolimit tournent désormais sur le TruePeakLimiter natif C++ (plus de repli compresseur).
+const NATIVE_LIGHT={level:'le niveleur est inactif',transient:'le façonneur de transitoires est inactif',shimmer:'la montée d’octave de la réinjection est absente',studiocomp:'détection simplifiée',peq:'bandes dynamiques simplifiées',spaceverb:'retrait automatique sous la voix (ducking) simplifié',studiodelay:'retrait automatique sous la voix (ducking) simplifié'};
 export function rackCard(list, fx, i, write, draw, {trackId=null}={}) {
  const E=EFFECTS[fx.type];if(!E)return null;
  const params={...defaultParams(fx.type),...(fx.params||{})};

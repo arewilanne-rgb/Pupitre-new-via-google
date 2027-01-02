@@ -434,12 +434,12 @@ test('5.5 Lot 4: detectShortenedNotes flags clipped, choked, and brief melodic n
   assert.equal(detectShortenedNotes([nTiny], 4, { inst: 'vln', art: 'stac' }).size, 0);
 
   // Version bump check
-  assert.equal(APP_VERSION, '5.9.2');
-  assert.equal(APP_VERSION_CODE, 230);
+  assert.equal(APP_VERSION, '5.10.0');
+  assert.equal(APP_VERSION_CODE, 231);
 });
 
 test('5.5 Phrasing & Realism: expressivePhrase shapes melodic arches, breaths, CC11/CC1 swells, and restores cleanly', () => {
-  assert.equal(PHRASE_STYLES.length, 4);
+  assert.equal(PHRASE_STYLES.length, 5);
   const raw = [
     { t: 0, d: 1.5, m: 62, v: 0.72 },
     { t: 1.5, d: 1.5, m: 69, v: 0.72 }, // +7 semitone leap -> triggers breath + apex swell

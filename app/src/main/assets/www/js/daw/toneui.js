@@ -2,12 +2,13 @@
 import { h, svg, ICONS, haptic, toast, sheet } from '../ui.js';
 import { state, update, updateSettings } from '../state.js';
 import { inst, variantsOf, artsOf } from '../instruments.js';
-import { ensureAudio, audioCtx, playNote, preload, setTrackTone, transport } from '../audio.js';
+import { ensureAudio, audioCtx, playNote, preload, setTrackTone, setTrackStage, stageDepthOf, transport } from '../audio.js';
 import { getKey, chordsOf } from '../theory.js';
 import { uid, chordAt } from './song.js';
 import { syncBuses, setAmbianceAB, ambianceAB, clearAmbianceAB, liveAmbOpts } from './engine.js';
 import { AMBIANCES, TONE_KEYS, presetsFor, neutralPreset, userPresets, normalizeTone, isNeutralTone, axForTrack, trackTrim } from './ambiances.js';
 import { describeAx } from './ambx.js';
+import { openFxRackSheet } from './fxrackui.js';
 
 export function presetLabel(t) {
   if (!t || t.type === 'audio') return '';
@@ -123,9 +124,25 @@ export function openTonePanel(trackId, { onChange = () => {} } = {}) {
         });
         rows.append(h('label', { class: 'tone-row' }, h('span', {}, m.nom), input, out));
       });
+      const depth0 = Number.isFinite(t.stageDepth) ? t.stageDepth : (stageDepthOf(t.inst) ?? 0.35);
+      const stageTxt = d => (d < 0.34 ? 'Devant' : d < 0.67 ? 'Milieu' : 'Fond') + ' · ' + Math.round(d * 100) + ' %';
+      const dOut = h('output', { class: 'mono tone-val' }, stageTxt(depth0));
+      const dIn = h('input', { type: 'range', class: 'range', min: '0', max: '1', step: '0.05', value: String(depth0), 'aria-label': 'Distance 3D (Devant ↔ Fond)' });
+      dIn.addEventListener('input', () => {
+        const v = +dIn.value;
+        dOut.textContent = stageTxt(v);
+        setTrackStage(trackId, t.inst, v);
+      });
+      dIn.addEventListener('change', () => {
+        const v = Math.round(+dIn.value * 100) / 100;
+        update(pr => { const x = pr.song.tracks.find(y => y.id === trackId); if (x) x.stageDepth = v; });
+        onChange();
+      });
+      rows.append(h('label', { class: 'tone-row' }, h('span', {}, 'Distance 3D'), dIn, dOut));
       fineBox.append(rows,
         h('div', { class: 'row-gap wrap top' },
           h('button', { class: 'btn small', onclick: () => auditionTrack(trackId) }, svg(ICONS.play), 'Écouter'),
+          h('button', { class: 'btn small', onclick: () => openFxRackSheet({ trackId }) }, svg(ICONS.mixer), 'Chaînes d’effets (Recettes)'),
           h('button', { class: 'btn small primary', onclick: () => saveUserPreset(t, tone, draw) }, svg(ICONS.save), 'Enregistrer comme preset'),
           h('button', { class: 'btn small ghost', onclick: () => { applyPreset(trackId, neutralPreset()); onChange(); draw(); } }, 'Remettre à zéro')));
       body.append(fineBox);

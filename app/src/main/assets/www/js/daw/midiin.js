@@ -14,6 +14,11 @@ function dispatch(st, d1, d2) {
   else if (type === 0xa0) msg = { type: 'polypressure', note: d1, val: d2 / 127 };
   else if (type === 0xb0) msg = { type: 'cc', cc: d1, val: d2 / 127 };
   else if (type === 0xd0) msg = { type: 'pressure', val: d1 / 127 };
+  else if (type === 0xc0) msg = { type: 'program', program: d1 & 127 };
+  else if (type === 0xe0) {
+    const raw = ((d2 & 127) << 7) | (d1 & 127);
+    msg = { type: 'pitch', val: raw === 8192 ? 0.5 : Math.max(0, Math.min(1, raw / 16383)) };
+  }
   if (!msg) return;
   msg.channel = st & 15;
   listeners.forEach(fn => { try { fn(msg); } catch (e) { /* un écran fermé */ } });

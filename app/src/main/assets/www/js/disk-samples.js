@@ -2,7 +2,7 @@ import {PriorityTaskQueue} from './audio-jobs.js';
 
 const minimumBankBytes=15*1024*1024;
 const cacheByContext=new WeakMap();
-const queue=new PriorityTaskQueue(4,'nativeDiskSamples');
+const queue=new PriorityTaskQueue(6,'nativeDiskSamples');
 
 export function diskLoop(region) {
   if(!region.loopMode?.startsWith('loop_'))return null;
@@ -44,17 +44,19 @@ export async function loadDiskSample(ctx,id,meta,region,readBlob,priority,levels
   if(!stream&&!bytes)return null;
   const ready=getDiskSample(ctx,id,region);
   if(ready)return ready;
+  const isCached=!!(stream&&region.sha256&&ctx.isDiskCached?.(region.sha256));
+  const effectivePriority=isCached?priority+20:priority;
   const cache=contextCache(ctx);
   const old=cache.get(id);
-  if(old?.region===region)return old.promise;
+  if(old?.region===region){queue.promote(id,effectivePriority);return old.promise;}
   const entry={region,get:null,promise:null};
-  entry.promise=queue.run({},async()=>{
+  entry.promise=queue.run(id,async()=>{
     const loop=diskLoop(region);
     const buf=stream?await ctx.openDiskSample(region,loop,readBlob,id,levels):await ctx.openNativeBytes(region,readBlob);
     if(!buf)return null;
     const mappedLoop=loop?{buffer:buf,start:loop.start+loop.fade,end:loop.end,base:0}:null;
     return entry.get={buf,region,duration:buf.duration,nativeDisk:true,mappedLoop};
-  },priority).catch(()=>null).finally(()=>{
+  },effectivePriority).catch(()=>null).finally(()=>{
     if(!entry.get&&cache.get(id)===entry)cache.delete(id);
     while(cache.size>384){
       const victim=[...cache.entries()].find(([,v])=>v.get);

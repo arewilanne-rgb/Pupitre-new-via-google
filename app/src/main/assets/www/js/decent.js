@@ -95,10 +95,13 @@ export function staticDecent(text,{variant=null}={}){
  const parsePoles=t=>{const m=/(\d)p/.exec(t||'');return m?Number(m[1]):null;};
  // 3.29.27 : effets de couche de l'auteur rejoués voix par voix : passe-haut (« Low Cut »), égaliseur, chorus
  const groupFx=new Map();
- for(const g of groups){const fx=g.querySelector(':scope > effects');if(!fx)continue;[...fx.children].forEach((e,i)=>{const type=e.getAttribute('type');if(type==='gain'){if(!gainFx.has(g))gainFx.set(g,[]);gainFx.get(g).push({index:i,level:num(e.getAttribute('level'),0)});}else if(/^lowpass/.test(type)){const hz=num(e.getAttribute('frequency'),22000),res=num(e.getAttribute('resonance'),type==='lowpass_1pl'?.5:.7);if(!lowpassAll.has(g))lowpassAll.set(g,[]);lowpassAll.get(g).push({index:i,hz,res,type});if(!lowpass.has(g)){lowpass.set(g,{index:i,hz,res});g.setAttribute('pupitreFilter',hz+'|'+res);}}else if(/^highpass/.test(type)){(groupFx.get(g)||groupFx.set(g,[]).get(g)).push({index:i,type:'highpass',hz:num(e.getAttribute('frequency'),20),res:num(e.getAttribute('resonance'),.7)});}
-  else if(['peak','notch','bandpass'].includes(type)){(groupFx.get(g)||groupFx.set(g,[]).get(g)).push({index:i,type,hz:num(e.getAttribute('frequency'),1000),q:num(e.getAttribute('q'),num(e.getAttribute('resonance'),.7)),gain:num(e.getAttribute('gain'),0)});}
-  else if(type==='chorus'){(groupFx.get(g)||groupFx.set(g,[]).get(g)).push({index:i,type:'chorus',mix:Math.max(0,Math.min(1,num(e.getAttribute('mix'),.5))),depth:Math.max(0,Math.min(1,num(e.getAttribute('modDepth'),.2))),rate:Math.max(.01,Math.min(20,num(e.getAttribute('modRate'),.2)))});}
-  else ignored.push('effet de couche '+type);});fx.remove();}
+ const parseSubEffect=(e,i)=>{const type=e.getAttribute('type')||'';
+  if(/^highpass/.test(type))return{index:i,type,hz:num(e.getAttribute('frequency'),20),res:num(e.getAttribute('resonance'),.7)};
+  if(['peak','notch','bandpass','lowshelf','highshelf'].includes(type))return{index:i,type,hz:num(e.getAttribute('frequency'),type==='lowshelf'?200:type==='highshelf'?4000:1000),q:num(e.getAttribute('q'),num(e.getAttribute('resonance'),.7)),gain:num(e.getAttribute('gain'),0)};
+  if(type==='chorus')return{index:i,type:'chorus',mix:Math.max(0,Math.min(1,num(e.getAttribute('mix'),.5))),depth:Math.max(0,Math.min(1,num(e.getAttribute('modDepth'),.2))),rate:Math.max(.01,Math.min(20,num(e.getAttribute('modRate'),.2)))};
+  return null;};
+ for(const g of groups){const fx=g.querySelector(':scope > effects');if(fx){[...fx.children].forEach((e,i)=>{const type=e.getAttribute('type')||'';if(type==='gain'){if(!gainFx.has(g))gainFx.set(g,[]);gainFx.get(g).push({index:i,level:num(e.getAttribute('level'),0)});}else if(/^lowpass/.test(type)){const hz=num(e.getAttribute('frequency'),22000),res=num(e.getAttribute('resonance'),type==='lowpass_1pl'?.5:.7);if(!lowpassAll.has(g))lowpassAll.set(g,[]);lowpassAll.get(g).push({index:i,hz,res,type});if(!lowpass.has(g)){lowpass.set(g,{index:i,hz,res,type});g.setAttribute('pupitreFilter',hz+'|'+res);g.setAttribute('pupitreFilterType',type);}}else{const sub=parseSubEffect(e,i);if(sub)(groupFx.get(g)||groupFx.set(g,[]).get(g)).push(sub);else ignored.push('effet de couche '+type);}});fx.remove();}
+  for(const smp of g.querySelectorAll(':scope > sample')){const sfx=smp.querySelector(':scope > effects');if(!sfx)continue;const sList=[];[...sfx.children].forEach((e,i)=>{const type=e.getAttribute('type')||'';const sub=parseSubEffect(e,i);if(sub)sList.push(sub);else if(/^lowpass/.test(type))sList.push({index:i,type,hz:num(e.getAttribute('frequency'),22000),res:num(e.getAttribute('resonance'),.7)});else ignored.push('effet d’échantillon '+type);});sfx.remove();const liveS=sList.filter(q=>q.type==='chorus'?q.mix>1e-4:/^highpass/.test(q.type)?q.hz>=20:Math.abs(q.gain??0)>.05||q.type!=='peak').map(({index,...q})=>q);if(liveS.length)smp.setAttribute('pupitreGroupFx',JSON.stringify(liveS));}}
  for(const sq of [...root.querySelectorAll(':scope > noteSequences')]){if(sq.children.length)ignored.push('séquences de notes');sq.remove();}
  // 3.26.17 : vélocité → filtre (Strands) : une note douce ferme le filtre visé ; un bouton Decent peut activer ou couper ce lien
  const velFilter=new Map();
@@ -289,7 +292,10 @@ export function staticDecent(text,{variant=null}={}){
   if(!targets.length){ignored.push(label+' (aucune couche)');continue;}
   // filtre de couche : la position du bouton (0…1) passe par sa table ; l'enveloppe de filtre s'ajoute à cette position
   let p=param,kind=param==='AMP_VOLUME'?'volume':PARAMS[param],unit=null;
-  if(filterParam){if(param==='FX_FILTER_FREQUENCY'){p='FILTER_POS';kind='filter';unit='Hz';const tab=table||[[0,lo],[1,hi]];for(const g of targets){if(!lowpass.has(g))continue;filterTab.set(g,tab);filterX.set(g,x);}table=tab;lo=0;hi=1;}
+  if(filterParam){const effIdx=Number(b.getAttribute('effectIndex')??0);const extraTargets=targets.filter(g=>{const list=lowpassAll.get(g)||[];return list.findIndex(q=>q.index===effIdx)>0;});
+   if(extraTargets.length===targets.length){const firstList=lowpassAll.get(extraTargets[0])||[];const exIdx=Math.max(0,firstList.findIndex(q=>q.index===effIdx)-1);
+    p=(param==='FX_FILTER_FREQUENCY'?'EXTRA_HZ_':'EXTRA_Q_')+exIdx;kind=param==='FX_FILTER_FREQUENCY'?'filter':'res';unit=param==='FX_FILTER_FREQUENCY'?'Hz':'q';}
+   else if(param==='FX_FILTER_FREQUENCY'){p='FILTER_POS';kind='filter';unit='Hz';const tab=table||[[0,lo],[1,hi]];for(const g of targets){if(!lowpass.has(g))continue;filterTab.set(g,tab);filterX.set(g,x);}table=tab;lo=0;hi=1;}
    else{p='FILTER_RES';kind='res';unit='q';}}
   if(levelParam){p='AMP_DB';kind='volume';unit='dB';for(const g of targets)gainBound.add(g);}
   if(type==='modulator'){p=MODP[param];kind=p.toLowerCase();unit=p==='FENV_S'||p==='FENV_AMT'?'%':'s';for(const g of targets){const e=fenvOf.get(g),k={FENV_A:'a',FENV_D:'d',FENV_S:'s',FENV_R:'r',FENV_AMT:'amt'}[p];e[k]=v;}}
@@ -377,7 +383,7 @@ export function staticDecent(text,{variant=null}={}){
  else if(busImport?.buses?.length)rep.push('Bus de micros de l’auteur et leurs filtres');
  if(chain.some(e=>e.type==='conv'))approx.push('Réverbération à réponse impulsionnelle : niveau de la salle calibré par Pupitre');
  if(chain.some(e=>e.irOptions))rep.push('Menu de salles de l’auteur');
- const gfxTypes=[...new Set([...groupFx.values()].flat().map(q=>({highpass:'passe-haut',chorus:'chorus',peak:'égaliseur',notch:'coupe-bande',bandpass:'passe-bande'})[q.type]))];
+ const gfxTypes=[...new Set([...groupFx.values()].flat().map(q=>/^highpass/.test(q.type)?'passe-haut':({chorus:'chorus',peak:'égaliseur',lowshelf:'grave',highshelf:'aigu',notch:'coupe-bande',bandpass:'passe-bande'})[q.type]).filter(Boolean))];
  if(lowpass.size||gfxTypes.length)rep.push('Effets de couche : '+['passe-bas',...gfxTypes].filter((x,i)=>i||lowpass.size).join(', '));
  if(gfxTypes.includes('chorus'))approx.push('Chorus de couche : modèle de Pupitre (retard modulé de 7 ms)');
  if(lfoTargets.size)rep.push('Vibrato LFO de l’auteur, vitesse et quantité réglables');
@@ -404,9 +410,10 @@ export function staticDecent(text,{variant=null}={}){
   if(placed.length){ui={width:W,height:H,tabs:tabs.map(t=>(t.getAttribute('name')||'').slice(0,30)),controls:placed,labels};color(ui,'bgColor',uiRoot.getAttribute('bgColor'));const bgi=uiRoot.getAttribute('bgImage');if(bgi&&/\.(png|jpe?g|webp)$/i.test(bgi))ui.bgImage=bgi.slice(0,300);rep.push('Interface de l’auteur : '+placed.length+' bouton'+(placed.length>1?'s':'')+' à leur place');}
  }
  const fidelity={reproduced:rep.slice(0,20).map(x=>x.slice(0,160)),approximated:approx.slice(0,20).map(x=>x.slice(0,160)),ignored:[...new Set(ignored)].slice(0,20).map(x=>x.slice(0,160))};
- return {buses:busImport?.buses||null,fidelity,ui,polyphonic:!!busImport?.polyphonic,unsupportedCC,text:new XMLSerializer().serializeToString(doc),note,controls:controls.map(({el,...c})=>c),fx:busImport?chain:chain.some(e=>e.type==='conv'&&e.ir||e.type==='reverb'||e.type==='delay'||e.type==='lp'&&(e.hz<20000||controls.some(c=>c.fx?.k==='hz')))?chain:null,variant:busImport?.playingVariant||(chosen?{key:chosen.key,name:chosen.name,count:variants.length}:null)};
+ const hasFxHz=controls.some(c=>Array.isArray(c.fx)?c.fx.some(t=>t.k==='hz'):c.fx?.k==='hz');
+ return {buses:busImport?.buses||null,fidelity,ui,polyphonic:!!busImport?.polyphonic,unsupportedCC,text:new XMLSerializer().serializeToString(doc),note,controls:controls.map(({el,...c})=>c),fx:busImport?chain:chain.some(e=>e.type==='conv'&&e.ir||['reverb','delay','chorus','hp','ls','hs','peak'].includes(e.type)||e.type==='lp'&&(e.hz<20000||hasFxHz))?chain:null,variant:busImport?.playingVariant||(chosen?{key:chosen.key,name:chosen.name,count:variants.length}:null)};
 }
-export const CTL_PARAMS=['GLIDE','LAYER_ON','HP_FREQ','CHORUS_MIX','AMP_VOLUME','ENV_ATTACK','ENV_DECAY','ENV_SUSTAIN','ENV_RELEASE','FILTER_POS','FILTER_RES','FENV_A','FENV_D','FENV_S','FENV_R','FENV_AMT','FILTER_VEL','AMP_DB','AMP_VEL_TRACK','VIB_FREQ','VIB_DELAY','VIB_AMOUNT'];
+export const CTL_PARAMS=['GLIDE','LAYER_ON','HP_FREQ','CHORUS_MIX','AMP_VOLUME','ENV_ATTACK','ENV_DECAY','ENV_SUSTAIN','ENV_RELEASE','FILTER_POS','FILTER_RES','FENV_A','FENV_D','FENV_S','FENV_R','FENV_AMT','FILTER_VEL','AMP_DB','AMP_VEL_TRACK','VIB_FREQ','VIB_DELAY','VIB_AMOUNT','FLFO_FREQ','FLFO_DELAY','FLFO_AMOUNT','ALFO_FREQ','ALFO_DELAY','ALFO_AMOUNT','EXTRA_HZ_0','EXTRA_HZ_1','EXTRA_HZ_2','EXTRA_HZ_3','EXTRA_HZ_4','EXTRA_HZ_5','EXTRA_HZ_6','EXTRA_HZ_7','EXTRA_Q_0','EXTRA_Q_1','EXTRA_Q_2','EXTRA_Q_3','EXTRA_Q_4','EXTRA_Q_5','EXTRA_Q_6','EXTRA_Q_7'];
 export function parseDecent(text){
  if(text.length>4*1048576||/<!DOCTYPE|<!ENTITY/i.test(text))throw Error('Decent Sampler : XML trop volumineux ou déclarations externes refusées');
   const doc=parseDecentXml(text),root=doc.documentElement;
@@ -440,6 +447,7 @@ export function parseDecent(text){
    if(trigger==='release'){if(loop)throw Error('Decent Sampler : release bouclée non bornée non prise en charge');const text=String(a.releaseTriggerDecay??'0');if(/dB$/i.test(text)){r.releaseDecayDb=Math.abs(Number(text.slice(0,-2)));if(!Number.isFinite(r.releaseDecayDb)||r.releaseDecayDb>200)throw Error('Décroissance de release hors limites');}else{r.releaseDecayFactor=Number(text);if(!Number.isFinite(r.releaseDecayFactor)||r.releaseDecayFactor<0||r.releaseDecayFactor>1)throw Error('Décroissance de release hors limites');}if(r.releaseHoldHigh!==undefined&&r.releaseHoldHigh<=r.releaseHoldLow||r.releaseHoldLow<0||r.releaseHoldLow>3600||r.releaseHoldHigh>3600)throw Error('Durée de release hors limites');}
    if(['attackCurve','decayCurve','releaseCurve'].some(k=>a[k]!==undefined)){r.envelopeCurves=[['attackCurve',-100],['decayCurve',100],['releaseCurve',100]].map(([k,d])=>numeric(a,k,d)); /* 3.29.39 : défauts de Decent pour une courbe non écrite */if(r.envelopeCurves.some(x=>Math.abs(x)>100))throw Error('Decent : courbe d’enveloppe hors limites');}
    if(a.silencedByTags!==undefined){const split=x=>String(x||'').split(',').map(t=>t.trim()).filter(Boolean);r.decentChoke={tags:split(a.tags),by:split(a.silencedByTags),mode:a.silencingMode||'fast',...(a.silencingDecay!==undefined?{decay:Math.max(0,Math.min(10,numeric(a,'silencingDecay',0)))}:{})};if(!['fast','normal'].includes(r.decentChoke.mode)||[...r.decentChoke.tags,...r.decentChoke.by].some(t=>t.length>80)||r.decentChoke.by.length>64||r.decentChoke.tags.length>64)throw Error('Decent : étouffement par tags invalide');}
+   if(tagNames.length)r._allTags=tagNames;
    if(a.pupitreBus!==undefined){r.micBus=Number(a.pupitreBus);if(!Number.isInteger(r.micBus)||r.micBus< -1||r.micBus>15)throw Error('Decent : micro invalide');}
    // 3.29.27 : envois de la couche vers les bus d'effets de l'auteur (k:dosage)
    if(a.pupitreSends!==undefined){r.sends=String(a.pupitreSends).split(',').filter(Boolean).map(x=>{const [k,g]=x.split(':').map(Number);return[k,g];});if(r.sends.length>8||r.sends.some(([k,g])=>!Number.isInteger(k)||k<0||k>15||!(g>=0&&g<=4)))throw Error('Decent : envoi de couche invalide');}
@@ -451,8 +459,8 @@ export function parseDecent(text){
    if(links){r.ctl=links.split('!').map(q=>{const [c,p,lo,hi,d,t]=q.split('|');return {c,p,lo:Number(lo),hi:Number(hi),d:Number(d),...(t?{t:parseTable(t)}:{})};});if(r.ctl.length>32||r.ctl.some(q=>!/^c\d{1,2}$/.test(q.c)||!CTL_PARAMS.includes(q.p)||!Number.isFinite(q.lo)||!Number.isFinite(q.hi)||!(q.d>=0&&q.d<=1)))throw Error('Decent Sampler : bouton de piste invalide');}
    if(ga.pupitreExtraFilters)r.extraFilters=JSON.parse(ga.pupitreExtraFilters);
    if(ga.pupitreOptional==='1'){r.optionalLayer=true;r.layerName=String(ga.name||'').slice(0,60);}
-   if(ga.pupitreGroupFx){r.groupFx=JSON.parse(ga.pupitreGroupFx);if(!Array.isArray(r.groupFx)||r.groupFx.length>8||r.groupFx.some(q=>!['highpass','peak','notch','bandpass','chorus'].includes(q?.type)))throw Error('Decent : effet de couche invalide');}
-   if(ga.pupitreFilter){const [hz,res]=ga.pupitreFilter.split('|').map(Number);if(Number.isFinite(hz)&&hz>0){r.filterLinearQ=res||.7;r.filterHz=Math.min(22000,hz);r.filterQ=Math.max(0,Math.min(24,20*Math.log10(Math.max(1e-3,res||.7))));}}
+   if(ga.pupitreGroupFx||sa.pupitreGroupFx){const merged=[...(ga.pupitreGroupFx?JSON.parse(ga.pupitreGroupFx):[]),...(sa.pupitreGroupFx?JSON.parse(sa.pupitreGroupFx):[])];if(!Array.isArray(merged)||merged.length>16||merged.some(q=>!q||!/^(?:highpass(?:_[1246]pl?)?|lowpass(?:_[1246]pl?)?|lowshelf|highshelf|peak|notch|bandpass|chorus|gain|tone)$/.test(q.type)))throw Error('Decent : effet de couche invalide');if(merged.length)r.groupFx=merged;}
+   if(ga.pupitreFilter){const [hz,res]=ga.pupitreFilter.split('|').map(Number);if(Number.isFinite(hz)&&hz>0){r.filterLinearQ=res||.7;r.filterHz=Math.min(22000,hz);r.filterQ=Math.max(0,Math.min(24,20*Math.log10(Math.max(1e-3,res||.7))));if(ga.pupitreFilterType)r.filterType=ga.pupitreFilterType;}}
    if(ga.pupitreFtab){r.ftab=parseTable(ga.pupitreFtab);r.fx0=Number(ga.pupitreFx0);if(!r.ftab.length||!Number.isFinite(r.fx0))throw Error('Decent Sampler : filtre de couche invalide');}
    if(ga.pupitreVf){const [amt,x0,main,...rest]=ga.pupitreVf.split('|');r.vf={amt:Number(amt),x0:Number(x0),main:main==='1',tab:parseTable(rest.join('|'))};if(!Number.isFinite(r.vf.amt)||!Number.isFinite(r.vf.x0)||!r.vf.tab.length)throw Error('Decent Sampler : filtre de vélocité invalide');}
    if(ga.pupitreFenv){const [fa,fd,fs,fr,amt]=ga.pupitreFenv.split('|').map(Number);r.fenv={a:fa,d:fd,s:fs,r:fr,amt};if(![fa,fd,fs,fr,amt].every(Number.isFinite))throw Error('Decent Sampler : enveloppe de filtre invalide');}
@@ -463,6 +471,9 @@ export function parseDecent(text){
   }
  }
  if(!out.length)throw Error('Decent Sampler : aucune zone active');
+ {const chokeBy=new Set();for(const r of out)if(r.decentChoke?.by?.length)for(const t of r.decentChoke.by)chokeBy.add(t);
+  if(chokeBy.size)for(const r of out)if(!r.decentChoke&&r._allTags?.some(t=>chokeBy.has(t)))r.decentChoke={tags:r._allTags.filter(t=>chokeBy.has(t)),by:[],mode:'fast'};
+  for(const r of out)delete r._allTags;}
  const sequences=new Map();for(const r of out)if(r.decentRR){const key=[...(r.rrMode?[r.rrMode,r.decentRRGroup]:[]),r.root,r.lokey,r.hikey,r.lovel,r.hivel,r.trigger||'attack'].join(':');if(!sequences.has(key))sequences.set(key,[]);sequences.get(key).push(r);}
  let rrCompacted=0;
  for(const [key,rs]of sequences){

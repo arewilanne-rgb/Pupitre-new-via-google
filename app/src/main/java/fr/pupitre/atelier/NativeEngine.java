@@ -72,7 +72,6 @@ public final class NativeEngine {
             if (loaded) destroy(p);
         }
     }
-
     @JavascriptInterface public boolean engineAvailable() { return loaded; }
 
     @JavascriptInterface public String engineStart(String json) {
@@ -140,6 +139,7 @@ public final class NativeEngine {
     }
 
     @JavascriptInterface public void engineStop() {
+        cache.abortAll();
         synchronized (streamLock) {
             if (streamHandle != 0) {
                 long s = streamHandle;
@@ -259,7 +259,6 @@ public final class NativeEngine {
             return "";
         }
     }
-
     @JavascriptInterface public String engineStretchPCM(String pcmBase64, int sr, int channels, double rate) {
         if (!loaded) return "";
         byte[] pcm = decodeBase64(pcmBase64);
@@ -325,5 +324,12 @@ public final class NativeEngine {
                 if (loaded) streamFree(s);
             }
         }
+    }
+    long diskCacheBytes() {
+        return cache.bytesUsed();
+    }
+
+    long clearDiskCache() {
+        return cache.clearAll();
     }
 }

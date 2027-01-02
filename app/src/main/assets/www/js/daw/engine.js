@@ -1,7 +1,7 @@
 import {faithfulPlayback} from '../playback-fidelity.js';
 // Moteur du DAW : lecture du morceau depuis le curseur ou en boucle, bus de pistes, enregistrement MIDI.
 import {performanceSettings} from '../performance.js';
-import { setBusExpression, setTrackControls, setEmotionTrack, transport, outputDelay, ensureAudio, preload, setBusParams, retainTrackBuses, setTrackTone, setTrackExternal, setTrackFx, setTrackModMode, setMasterFx, setMastering, setSendRoom, resetTrackBus, setTrackStage, setTrackSection, setTrackAmbiance, getEngine, getVariants,prepareAmbianceRooms,cancelInstrumentPreload } from '../audio.js';
+import { setBusExpression, setTrackControls, setEmotionTrack, setStrip, setTrackGroup, transport, outputDelay, ensureAudio, preload, setBusParams, retainTrackBuses, setTrackTone, setTrackExternal, setTrackFx, setTrackModMode, setMasterFx, setMastering, setSendRoom, resetTrackBus, setTrackStage, setTrackSection, setTrackAmbiance, getEngine, getVariants,prepareAmbianceRooms,cancelInstrumentPreload, stageDepthOf } from '../audio.js';
 import { trackPlan, ambBypass } from './ambiances.js';
 import { segmentAt, layersFor, lifeKind } from './ambx.js';
 import { inst } from '../instruments.js';
@@ -59,6 +59,8 @@ export function syncBuses(song){
 function applyBuses(song,plans) {
   const currentIds=new Set(song.tracks.map(t=>t.id));for(const id of frozenBuses.keys())if(!currentIds.has(id))frozenBuses.delete(id);
   retainTrackBuses(song.tracks.map(t=>t.id));
+  const stageScale = Number.isFinite(+song.stageDepthScale) ? Math.max(0, Math.min(2, +song.stageDepthScale)) : 1;
+  const globalEmotion = Number.isFinite(+song.emotionGlobal) ? Math.max(0, Math.min(1, +song.emotionGlobal)) : 0;
   song.tracks.forEach(t => {
     // 3.18.2 : la 3.18.2 de test imposait le mode de jeu de certains presets cinéma (trémolo, pizzicato…) : retiré
     if (/^cin_/.test(t.preset || '') && ['trem', 'pizz', 'stac', 'marc', 'spic', 'accent'].includes(t.art)) t.art = null;
@@ -75,6 +77,7 @@ function applyBuses(song,plans) {
       setTrackExternal(t.id, null, {});
       setTrackStage(t.id, null, null);
       setTrackSection(t.id, false);
+      setStrip(t.id, null);
       setEmotionTrack({ id: t.id, inst: t.inst, type: 'audio' });
       return;
     }
@@ -88,10 +91,19 @@ function applyBuses(song,plans) {
     if(t.live?.inst===t.inst&&!t.freeze&&(!transport.playing||!hasAuto(t,'expr')))setBusExpression(t.id,t.live.gain??1);
     setTrackExternal(t.id,t.freeze?null:t.inst,t.external||{});
     setTrackModMode(t.id, t.modMode || 'nuance');
-    // 3.29.34 : profondeur sur la scène : celle de l'ambiance de la section, sinon celle du mixage automatique
-    setTrackStage(t.id, t.type === 'audio' || t.freeze ? null : t.inst, Number.isFinite(seg.x.stageD) ? seg.x.stageD : Number.isFinite(t.stageDepth) ? t.stageDepth : null);
+    if (typeof setTrackGroup === 'function' && t.subgroup !== undefined) setTrackGroup(t.id, t.subgroup || '');
+    // Wire AutoMix dynamicKey / studio-bus channel strip settings into audio.js
+    const stripCfg = t.strip || (t.dynamicKey ? { dynamicKey: t.dynamicKey } : null);
+    setStrip(t.id, t.freeze ? null : stripCfg);
+    // 3.29.34 : profondeur sur la scène : celle de l'ambiance de la section, sinon celle du mixage automatique, modulée par stageDepthScale de la Signature
+    const baseDepth = Number.isFinite(seg.x.stageD) ? seg.x.stageD : Number.isFinite(t.stageDepth) ? t.stageDepth : null;
+    const effectiveDepth = t.type === 'audio' || t.freeze ? null
+      : baseDepth !== null ? Math.max(0, Math.min(1, baseDepth * stageScale))
+      : stageScale !== 1 ? Math.max(0, Math.min(1, (stageDepthOf(t.inst) || 0) * stageScale))
+      : null;
+    setTrackStage(t.id, t.type === 'audio' || t.freeze ? null : t.inst, effectiveDepth);
     setTrackSection(t.id, t.type !== 'audio' && !t.freeze && stringSection(t));
-    setEmotionTrack(t);
+    setEmotionTrack(t, false, globalEmotion);
   });
   setMasterFx(song.masterFx || []);
   setMastering(song.mastering || null);
@@ -131,7 +143,7 @@ export function buildScore(song, from, bpm=transport.bpm) {
   const L = focus ? { on: true, start: focus.start, end: focus.end } : song.loop;
   if (focus && focus.only) song = { ...song, tracks: song.tracks.filter(t => t.id === focus.only) };
   if (L.on && L.end > L.start) {
-    const ev = songEvents(song, { from: L.start, to: L.end }).concat(audioEvents(song,bpm,{from:L.start,to:L.end})).map(e => ({ ...e, beat: e.beat - L.start })).concat(autoEvents(song, L.start, L.end));
+    const ev = songEvents(song, { from: L.start, to: L.end, bpm }).concat(audioEvents(song,bpm,{from:L.start,to:L.end})).map(e => ({ ...e, beat: e.beat - L.start })).concat(autoEvents(song, L.start, L.end));
     if (song.metro) metronomeEvents(L.start, L.end).forEach(e => ev.push({ ...e, beat: e.beat - L.start }));
     return { events: ev, length: L.end - L.start, loop: true, offset: L.start };
   }
@@ -139,7 +151,7 @@ export function buildScore(song, from, bpm=transport.bpm) {
   const reach = recordReach > from ? recordReach : 0;
   const end = Math.max(lastNoteEnd(song), from + BEATS_PER_BAR, reach);
   const to = reach ? Math.ceil(end / BEATS_PER_BAR) * BEATS_PER_BAR : Math.min(songLength(song), Math.ceil(end / BEATS_PER_BAR) * BEATS_PER_BAR);
-  const ev = songEvents(song, { from, to }).concat(audioEvents(song,bpm,{from,to})).map(e => ({ ...e, beat: e.beat - from })).concat(autoEvents(song, from, to));
+  const ev = songEvents(song, { from, to, bpm }).concat(audioEvents(song,bpm,{from,to})).map(e => ({ ...e, beat: e.beat - from })).concat(autoEvents(song, from, to));
   if (song.metro) metronomeEvents(from, to).forEach(e => ev.push({ ...e, beat: e.beat - from }));
   return { events: ev, length: Math.max(1, to - from), loop: false, offset: from };
 }
@@ -212,11 +224,34 @@ export function stopSong() { playRequest++;refreshGeneration++;busGeneration++;p
 
 // ---------- Enregistrement MIDI ----------
 // Les notes jouées au clavier pendant la lecture sont rangées dans un clip de la piste choisie.
-export function mergeRecorded(track, notes, grid, preferId = null) {
+export function quantizeNotesNonDestructive(notes, { grid = 0.25, strength = 1, swing = 0 } = {}) {
+  if (!Array.isArray(notes) || !(grid > 0)) return notes;
+  const s = Math.max(0, Math.min(1, Number(strength) || 0));
+  const sw = Math.max(-0.5, Math.min(0.5, Number(swing) || 0));
+  for (const n of notes) {
+    if (!n || typeof n.t !== 'number') continue;
+    if (n.rawT === undefined) n.rawT = n.t;
+    const idx = Math.round(n.rawT / grid);
+    const target = idx * grid + ((idx & 1) ? sw * grid : 0);
+    n.t = r6(n.rawT + (target - n.rawT) * s);
+  }
+  return notes;
+}
+
+export function mergeRecorded(track, notes, grid, preferId = null, opts = {}) {
   if (!notes.length) return null;
-  const qn = notes.map(n => ({ ...n, t: r6(Math.round(n.t / grid) * grid), d: r6(Math.max(grid, Math.round(n.d / grid) * grid)) }));
-  const first = Math.min(...qn.map(n => n.t));
-  const last = Math.max(...qn.map(n => n.t + n.d));
+  const fine = 1 / 48;
+  const step = grid > 0 ? grid : fine;
+  let qn = notes.map(n => ({ ...n, t: r6(Math.round(n.t / step) * step), d: r6(Math.max(step, Math.round(n.d / step) * step)) }));
+  const punch = opts?.punch && Number.isFinite(opts.punch.start) && Number.isFinite(opts.punch.end) && opts.punch.end > opts.punch.start
+    ? opts.punch
+    : null;
+  if (punch) {
+    qn = qn.filter(n => n.t >= punch.start && n.t < punch.end);
+    if (!qn.length && !punch.replace) return null;
+  }
+  const first = qn.length ? Math.min(...qn.map(n => n.t)) : punch.start;
+  const last = qn.length ? Math.max(...qn.map(n => n.t + n.d)) : punch.end;
   const start = Math.floor(first / BEATS_PER_BAR) * BEATS_PER_BAR;
   const end = Math.ceil(last / BEATS_PER_BAR) * BEATS_PER_BAR;
   // Fusion transitive : une longue prise peut traverser plusieurs clips préexistants.
@@ -232,11 +267,17 @@ export function mergeRecorded(track, notes, grid, preferId = null) {
     const ns = Math.min(clip.start, start), ne = Math.max(clip.start + clip.len, end);
     clip.notes.forEach(n => { n.t = r6(n.t + clip.start - ns); });
     clip.start = ns; clip.len = ne - ns;
+    if (punch?.replace) {
+      clip.notes = clip.notes.filter(n => {
+        const st = clip.start + n.t;
+        return st < punch.start || st >= punch.end;
+      });
+    }
     qn.forEach(n => clip.notes.push({ t: r6(n.t - clip.start), d: n.d, m: n.m, v: n.v, ...(n.art?{art:n.art}:{}) }));
     clip.notes.sort((a, b) => a.t - b.t || a.m - b.m);
     return clip;
   }
-  let clip = overlaps[0];
+  let clip = (preferId && overlaps.find(c => c.id === preferId)) || overlaps[0];
   if (!clip) {
     clip = newClip(start, end - start, [], 'Prise');
     track.clips.push(clip);
@@ -247,6 +288,12 @@ export function mergeRecorded(track, notes, grid, preferId = null) {
     overlaps.slice(1).forEach(c=>c.notes.forEach(n=>clip.notes.push({...n,t:n.t+c.start-ns})));
     track.clips=track.clips.filter(c=>c===clip||!overlaps.includes(c));
     clip.start = ns; clip.len = ne - ns;
+    if (punch?.replace) {
+      clip.notes = clip.notes.filter(n => {
+        const st = clip.start + n.t;
+        return st < punch.start || st >= punch.end;
+      });
+    }
   }
   qn.forEach(n => clip.notes.push({ t: r6(n.t - clip.start), d: n.d, m: n.m, v: n.v, ...(n.art?{art:n.art}:{}) }));
   clip.notes.sort((a, b) => a.t - b.t || a.m - b.m);

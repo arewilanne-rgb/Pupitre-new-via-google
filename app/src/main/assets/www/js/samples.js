@@ -320,7 +320,7 @@ function applyDecodedEnrichment(name,meta,region,buf,key,disk=false){
  if(meta?.mapped&&meta.pack)observePeak(name,region,buf,disk);
  // Lot 8 : repli sur les points de boucle WAV smpl si absents du manifeste
  if(region&&!region.loopExplicit&&region.loopStart==null&&buf.wavSmpl&&buf.wavSmpl.loopEnd>buf.wavSmpl.loopStart&&buf.wavSmpl.loopEnd<=buf.length){
-  region.loopStart=buf.wavSmpl.loopStart;region.loopEnd=buf.wavSmpl.loopEnd;if(!region.loop)region.loop='loop_continuous';
+  region.loopStart=buf.wavSmpl.loopStart;region.loopEnd=buf.wavSmpl.loopEnd;if(!region.loopMode||region.loopMode==='no_loop')region.loopMode='loop_continuous';
  }
  // Lot 1 : calibration RMS auto-makeup à la volée pour les banques déjà installées sans autoMakeupGainDb précalculé
  if(name&&meta&&meta.autoMakeupGainDb==null&&(!region||(region.art!=='__ir'&&region.trigger!=='release'&&region.trigger!=='release_key'&&(region.hivel??127)>=90))){
@@ -355,11 +355,16 @@ function applyDecodedEnrichment(name,meta,region,buf,key,disk=false){
  return null;
 }
 
+function pruneDeadRegions(){
+ if(decodedRegions.size<=512)return;
+ for(const [k,ref] of decodedRegions)if(ref?.deref?.()===undefined)decodedRegions.delete(k);
+}
+
 async function decodeNativeRegion(blob,region,rate,pcmLookupDone){
  const key=region.sha256?region.sha256+':'+rate:null,ready=key&&decodedRegions.get(key)?.deref?.();if(ready)return ready;
  let pending=key&&pendingNative.get(key);if(pending)return pending;
  pending=Promise.resolve().then(async()=>{const cached=!pcmLookupDone && await readDecodedPCM(region);if(cached)return cached;const started=performance.now();let buf=await tryWorkerWave(blob,region.file||'').catch(()=>null);if(!buf){const ab=await blob.arrayBuffer();buf=await decodePcmWaveCooperative(ab,(channels,length,sampleRate)=>new AudioBuffer({numberOfChannels:channels,length,sampleRate}));if(!buf){let decoder=nativeDecoders.get(rate);if(!decoder){decoder=new OfflineAudioContext(2,128,rate);nativeDecoders.set(rate,decoder);}buf=await decoder.decodeAudioData(ab);if(/\.flac$/i.test(region.file))await canonicalDecodedFlac(buf,region.bitDepth);}}markDuration('sample.decode',started);void rememberDecodedPCM(region,buf);return buf;});
- if(key){pendingNative.set(key,pending);pending.then(buf=>{if(typeof WeakRef!=='undefined')decodedRegions.set(key,new WeakRef(buf));},()=>{}).then(()=>{if(pendingNative.get(key)===pending)pendingNative.delete(key);});}
+ if(key){pendingNative.set(key,pending);pending.then(buf=>{if(typeof WeakRef!=='undefined'){decodedRegions.set(key,new WeakRef(buf));pruneDeadRegions();}},()=>{}).then(()=>{if(pendingNative.get(key)===pending)pendingNative.delete(key);});}
  return pending;
 }
 
@@ -388,7 +393,7 @@ export function loadSample(ctx, name, key, full=false, priority=10,{signal=null,
     })().then(async s=>{if(!s)return null;if(!s.stream)return s;
       const sharedId=s.region?.sha256?s.region.sha256+':'+s.stream.rate:null;
       let buf=sharedId&&decodedRegions.get(sharedId)?.deref?.();
-      if(!buf){let pending=sharedId&&pendingNative.get(sharedId);if(!pending){pending=(async()=>{const b=await decodeSegmented(s.stream,priority);void rememberDecodedPCM(s.region,b);return b;})();if(sharedId){pendingNative.set(sharedId,pending);pending.then(b=>{if(typeof WeakRef!=='undefined')decodedRegions.set(sharedId,new WeakRef(b));},()=>{}).finally(()=>pendingNative.delete(sharedId));}}buf=await pending;}
+      if(!buf){let pending=sharedId&&pendingNative.get(sharedId);if(!pending){pending=(async()=>{const b=await decodeSegmented(s.stream,priority);void rememberDecodedPCM(s.region,b);return b;})();if(sharedId){pendingNative.set(sharedId,pending);pending.then(b=>{if(typeof WeakRef!=='undefined'){decodedRegions.set(sharedId,new WeakRef(b));pruneDeadRegions();}},()=>{}).finally(()=>pendingNative.delete(sharedId));}}buf=await pending;}
       const extraMeta=applyDecodedEnrichment(name,manifest?.[name],s.region,buf,key);
       return {...s,buf,stream:null,...(extraMeta||{})};
     }).then(async s=>{s=await prepareMappedSampleAsync(ctx,s);

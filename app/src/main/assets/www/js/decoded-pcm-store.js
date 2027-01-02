@@ -82,6 +82,34 @@ export function rememberDecodedPCM(r,buffer){
  if(!draining)draining=drain();return result;
 }
 export async function flushDecodedPCM(){while(draining)await draining;}
+export async function refreshDecodedPCMBytes(){
+  try{
+    const bytes=await tx('readonly',(_,m)=>new Promise((ok,no)=>{
+      const r=m.getAll();
+      r.onsuccess=()=>ok((r.result||[]).reduce((n,e)=>n+(Number(e?.bytes)||0),0));
+      r.onerror=()=>no(r.error);
+    }));
+    stats.bytes=bytes;
+    return bytes;
+  }catch(_){return stats.bytes;}
+}
+export async function clearDecodedPCM(){
+  for(const [k,item] of queued){queued.delete(k);queuedBytes=Math.max(0,queuedBytes-item.bytes);pending.delete(k);item.resolve(false);}
+  while(draining)await draining;
+  let before=stats.bytes;
+  try{
+    before=await tx('readwrite',(s,m)=>new Promise((ok,no)=>{
+      const r=m.getAll();
+      r.onsuccess=()=>{
+        const total=(r.result||[]).reduce((n,e)=>n+(Number(e?.bytes)||0),0);
+        s.clear();m.clear();stats.bytes=0;ok(total);
+      };
+      r.onerror=()=>no(r.error);
+    }));
+    stats.bytes=0;
+  }catch(_){failure();return 0;}
+  return before;
+}
 export const decodedPCMStats=()=>({...stats,budgetBytes:BUDGET,entryLimitBytes:ENTRY_LIMIT,queuedBytes,queueBudgetBytes:QUEUE_LIMIT,writeActive:!!draining,disposable:true,sourceFilesChanged:false});
 
 

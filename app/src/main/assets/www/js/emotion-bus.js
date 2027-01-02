@@ -21,7 +21,7 @@ function acquireSharedHall(ctx,initC,isOfflineCtx,hallTarget){
  const out=track(ctx.createGain());out.gain.value=1;
  const makeSlot=()=>{
   const cv=track(ctx.createConvolver());cv.normalize=true;
-  const lp=track(ctx.createBiquadFilter());lp.type='lowpass';lp.frequency.value=clamp(initC.tapLp*1.05,1800,12000);lp.Q.value=.60;
+  const lp=track(ctx.createBiquadFilter());lp.type='lowpass';lp.frequency.value=clamp(initC.tapLp*1.05,1800,12000);lp.Q.value=20*Math.log10(.60);
   const g=track(ctx.createGain());g.gain.value=0;
   connect(send,cv,lp,g,out);
   return {cv,g,lp};
@@ -134,7 +134,7 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
  const nodes=[],osc=[],tapGates=[],earlyLps=[];
  const keep=n=>(nodes.push(n),n);
  const gain=v=>{const n=keep(ctx.createGain());n.gain.value=v;return n;};
- const eq=(type,hz,q=.76)=>{const n=keep(ctx.createBiquadFilter());n.type=type;n.frequency.value=hz;n.Q.value=q;n.gain.value=0;return n;};
+ const eq=(type,hz,q=.76)=>{const n=keep(ctx.createBiquadFilter());n.type=type;n.frequency.value=hz;n.Q.value=(type==='lowpass'||type==='highpass')?20*Math.log10(Math.max(1e-4,q)):q;n.gain.value=0;return n;};
  const lfo=(hz,dest,amp)=>{
   const o=keep(ctx.createOscillator()),depth=gain(amp);
   o.frequency.value=hz;connect(o,depth,dest);o.start();osc.push(o);return {osc:o,depth};
@@ -205,7 +205,7 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
 
  // Concert Hall / Scoring Stage Reverb Tail:
  // Native studio45 FDN room on Android; real dual-convolver acoustic IR crossfade on WebAudio (ZERO comb loops).
- const roomInput=eq('highpass',185,.707);
+ const roomInput=eq('highpass',210,.707);
  const roomDiff=eq('allpass',1140,.65);
  connect(input,roomInput,roomDiff,bloom,hall);
  const isOfflineCtx=(typeof OfflineAudioContext!=='undefined'&&ctx instanceof OfflineAudioContext)||!!ctx._t?.offline||!!ctx.offline;
@@ -300,7 +300,7 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
   for(const p of dynamic){if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(at);else p.cancelScheduledValues(at);}
 
   // 1. Sympathetic wood-body bloom: smooth phrase-scale chest depth on climaxes & sustained cantabile notes
-  const bodyBloom=(1.05+P.duckDb*.5)*kick+.42*n.amount*cantabile;
+  const bodyBloom=Math.min(3.2,(1.35+P.duckDb*.6)*kick+.72*n.amount*cantabile);
   target(resonance.gain,bodyBloom,at,.18);
   if(bodyBloom>.05&&dur<60&&dur>=.45)target(resonance.gain,0,at+Math.min(.95,dur*.85),.38);
 
@@ -324,17 +324,18 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
   const baseArc=n.shine*.55*lyric+agility*.25*n.amount;
   target(arc.gain,baseArc,at,.14);
   if(cantabile>.25&&dur>=.38){
-   // True messa di voce: gentle swell into the heart of a sustained note
+   // True messa di voce: gentle breath onset & real dynamic bloom into the heart of a sustained note
    const peakAt=at+Math.min(dur*.45,.52);
-   target(arc.gain,baseArc+n.swell*.75,peakAt,.32);
-   target(surge.gain,1+.032*n.amount*cantabile+.02*kick,peakAt,.34);
+   target(surge.gain,1-.06*n.amount*cantabile,at,.05);
+   target(arc.gain,Math.min(3.5,baseArc+n.swell*1.4+kick*.85),peakAt,.32);
+   target(surge.gain,1+.16*n.amount*cantabile+.12*kick,peakAt,Math.min(.42,Math.max(.22,dur*.38)));
   } else {
    // Direct signal stays 100% continuous (no onset ducking!) during agile/rapid passages
    target(surge.gain,1,at,.09);
   }
 
   // 4. Acoustic Hall Radiance: continuous early reflections (ZERO 6 ms desk dip!) & smooth climax bloom
-  target(bloom.gain,1+.52*kick+(n.ending&&lyric>.35?.36*n.amount:0),.001+at,.22);
+  target(bloom.gain,1+.72*kick+(n.ending&&lyric>.35?.45*n.amount:0),.001+at,.22);
   target(open.gain,pressure*(1+.22*kick),at,.16);
 
   // 5. Phrase-ending natural exhale ONLY on genuine phrase endings or long sustained notes (NEVER between fast notes!)

@@ -38,7 +38,7 @@ import { tempoCurveSection } from './tempo-curve-ui.js';
 import { bankArtsBlock } from './bank-arts-ui.js';
 import { state, update, updateQuiet, onChange, undo, redo, canUndo, canRedo, saveToCarnet, updateSettings, recoveryStatus, recoveryCopies, restoreRecovery, save as saveState } from '../state.js';
 import { encodeWavBlob } from '../wav.js';
-import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing } from '../audio.js';
+import { setTrackControls, setEmotionTrack, transport, holdNote, ensureAudio, preload, preloadInstrument, renderOffline, masterBuffer, encodeWav, silence, setBusExpression, setBusPressure, setBusPitch, beginControllerTouch, setBusMod, playClick, setScalePcs, playNote, activeVoices, isCapturing, outputInfo } from '../audio.js';
 import { getKey, keyShort, chordsOf, chordById, suggestChords, noteName, scaleNotes, isChordTone, mapProgression, scaleChords, chordFitsScale, FN_LABEL } from '../theory.js';
 import { inst, variantsOf, variantOf, gmOf, hitLabel, ART_INFO } from '../instruments.js';
 import { buildMidi, toBase64, parseMidi } from '../midi.js';
@@ -277,6 +277,55 @@ export function renderDaw(root, { go }) {
     onpointerup: () => clearTimeout(undoHeld), onpointerleave: () => clearTimeout(undoHeld), oncontextmenu: e => { e.preventDefault(); clearTimeout(undoHeld); undoLong = true; openHistory(); } }, svg(ICONS.undo));
   const redoBtn = h('button', { class: 'tb-btn', 'aria-label': 'Rétablir', onclick: () => { if (redo()) haptic('tap'); } }, svg(ICONS.redo));
 
+  // Indicateur léger du moteur audio actif (Natif · DFD / Natif · RAM / WebAudio)
+  let engineCtx = null;
+  let badgeSig = '';
+  const engineBadge = h('span', { id: 'daw-engine-badge', class: 'daw-engine-badge webaudio', role: 'status', 'aria-live': 'polite' });
+  function updateEngineBadge() {
+    if (destroyed) return;
+    let info = null;
+    try { info = outputInfo(); } catch (_) { info = null; }
+    const ctx = engineCtx && engineCtx.state !== 'closed' ? engineCtx : null;
+    const ng = info?.nativeGraph || {};
+    const ns = info?.nativeStats || null;
+    const rate = info?.rate || ctx?.sampleRate || 0;
+    const bridgeEng = typeof window !== 'undefined' ? window.PupitreEngine : null;
+    const bridgeHasDfd = !!(bridgeEng
+      && typeof bridgeEng.diskSampleBegin === 'function'
+      && typeof bridgeEng.diskSampleAppend === 'function'
+      && typeof bridgeEng.diskSampleCommit === 'function'
+      && typeof bridgeEng.diskSampleAbort === 'function'
+      && typeof bridgeEng.engineLoadCachedSample === 'function');
+    const isNative = rate > 0 ? !!(ng.active || ctx?.__native) : !!(ng.available && ng.requested && !ng.failed);
+    const hasDfd = isNative && (rate > 0
+      ? !!(ctx?.supports?.('dfd55') || ctx?.supports?.('dfd') || (ng.active && bridgeHasDfd))
+      : bridgeHasDfd);
+    const missing = Array.isArray(ns?.missingBridge)
+      ? ns.missingBridge
+      : (typeof ctx?.healthStats === 'function' ? (ctx.healthStats()?.missingBridge || []) : []);
+    const caps = ctx?._caps ? [...ctx._caps] : [];
+    const buf = ns?.buffer || ctx?._info?.buffer || (info?.requestedBufferMs ? `${info.requestedBufferMs} ms` : 0);
+    const baseMs = info?.baseLatencyMs || 0;
+    const text = isNative ? (hasDfd ? 'Natif · DFD' : 'Natif · RAM') : 'WebAudio';
+    const modeCls = (missing.length || ng.failed) ? 'warn' : (isNative ? (hasDfd ? 'native-dfd' : 'native-ram') : 'webaudio');
+    const cls = `daw-engine-badge ${modeCls}`;
+    const tips = [rate > 0 ? `Moteur : ${text}` : `Moteur : ${text} (en attente)`];
+    if (info?.route) tips.push(`Sortie : ${info.route}`);
+    if (rate > 0) tips.push(`${rate} Hz`);
+    if (typeof buf === 'number' && buf > 0) tips.push(`Tampon : ${buf} éch.${baseMs > 0 ? ` (${baseMs} ms)` : ''}`);
+    else if (buf) tips.push(`Tampon : ${buf}`);
+    if (caps.length) tips.push(`Capacités : ${caps.join(', ')}`);
+    if (missing.length) tips.push(`Pont incomplet : ${missing.join(', ')}`);
+    if (ng.failed && ng.error) tips.push(`Repli WebAudio : ${ng.error}`);
+    const title = tips.join(' · ');
+    const sig = `${text}|${cls}|${title}`;
+    if (sig === badgeSig) return;
+    badgeSig = sig;
+    if (engineBadge.textContent !== text) engineBadge.textContent = text;
+    if (engineBadge.className !== cls) engineBadge.className = cls;
+    if (engineBadge.title !== title) engineBadge.title = title;
+  }
+
   playBtn.addEventListener('click', () => togglePlay());
   recBtn.addEventListener('click', () => {
     armed = !armed;
@@ -343,6 +392,7 @@ export function renderDaw(root, { go }) {
     if (countingIn) return;
     countingIn = true;
     const ctx = ensureAudio();
+    engineCtx = ctx; updateEngineBadge();
     try { await preload(songEvents(song()).filter(e => !e.click && !e.auto && e.beat >= cursor && e.beat < cursor + 16), 0); } catch (_) { /* on joue quand même */ }
     if (!armed) { countingIn = false; return; }
     const bpmHere = tempoAt(tempoPoints(song(), state.project.bpm), cursor);
@@ -384,7 +434,8 @@ export function renderDaw(root, { go }) {
 
   async function togglePlay() {
     if(preparing){toast('Préparation en cours. Attends sa fin ou annule-la.');return;}
-    ensureAudio();
+    engineCtx = ensureAudio();
+    updateEngineBadge();
     if (transport.playing || starting) {
       const p = songPosition();
       starting = false; stopSong();
@@ -451,12 +502,14 @@ export function renderDaw(root, { go }) {
         h('button', { class: 'tb-btn small', 'aria-label': 'Accélérer', onclick: () => bpm(2) }, svg(ICONS.plus))),
       h('button', { class: 'tb-chip', onclick: () => openKeySheet() }, keyShort(getKey(state.project.keyId))),
       h('span', { class: 'tb-flex' }),
+      engineBadge,
       h('button', { class: 'tb-btn labeled' + (panel === 'keys' ? ' on' : ''), onclick: () => openPanel(panel === 'keys' ? null : 'keys') }, svg(ICONS.piano), h('span', {}, 'Clavier')),
       h('button', { class: 'tb-btn labeled' + (panel === 'mixer' ? ' on' : ''), onclick: () => openPanel(panel === 'mixer' ? null : 'mixer') }, svg(ICONS.mixer), h('span', {}, 'Mixage')),
       h('button', { class: 'tb-btn labeled', onclick: () => openFxConsole() }, svg(ICONS.fx), h('span', {}, 'Effets')),
       h('button', { class: 'tb-btn', 'aria-label': 'Menu du morceau', onclick: openMenu }, svg(ICONS.more)));
     undoBtn.disabled = !canUndo();
     redoBtn.disabled = !canRedo();
+    updateEngineBadge();
   }
 
   function bpm(d) {
@@ -1365,6 +1418,8 @@ export function renderDaw(root, { go }) {
         modName:sampleMeta(inst(t.inst)?.sample)?.mark?'Experimental':null,
         modValue:modLive[t.id]??(sampleMeta(inst(t.inst)?.sample)?.mark?(t.external?.mix??0):((t.modMode||'nuance')==='vibrato'?0:1)),modMode:t.modMode||'nuance',
         onMod:(v,mode)=>modWheel(v,mode),
+        onPitch:v=>pitchWheel(v),
+        pitchRange:t.pitchRange===12?12:2,
         expressionValue:expressionLive[t.id]??1,pressureValue:pressureLive[t.id]??1,
         onExpression:v=>expressionWheel('expr',v),onPressure:v=>expressionWheel('pressure',v),
         onSustain:on=>{const tr=trackById(selTrack);if(tr&&tr.type!=='audio'){ensureAudio();setBusSustain(tr.id,on?1:0,null,tr.inst,state.project.variants[tr.inst]);}},
@@ -1450,8 +1505,24 @@ export function renderDaw(root, { go }) {
     if(param==='pressure'){pressureLive[selTrack]=v;setBusPressure(selTrack,v);keyboardEl?.setPressure?.(v);}else{expressionLive[selTrack]=v;setBusExpression(selTrack,v);keyboardEl?.setExpression?.(v);}
     if(armed&&transport.playing){const last=[...recMod].reverse().find(p=>p.trackId===selTrack&&p.param===param),b=songPosition();if(!last||b-last.b>=.04||Math.abs(last.v-v)>.015)recMod.push({trackId:selTrack,param,b,v});}
   }
+  function pitchWheel(value){
+    if(!selTrack)return;
+    const v=Math.max(0,Math.min(1,value));
+    ensureAudio();
+    if(armed&&transport.playing)beginControllerTouch(selTrack,'pitch');
+    const tr=trackById(selTrack);
+    const range=tr?.pitchRange===12?12:2;
+    setBusPitch(selTrack,v,range);
+    keyboardEl?.setPitch?.(v);
+    if(armed&&transport.playing){
+      const last=[...recMod].reverse().find(p=>p.trackId===selTrack&&p.param==='pitch'),b=songPosition();
+      if(!last||b-last.b>=.03||Math.abs(last.v-v)>.01||Math.abs(v-.5)<.005)recMod.push({trackId:selTrack,param:'pitch',b,v});
+    }
+  }
   const offMidi = onMidi(msg => {
     if(keyboardEl?.liveMidi?.(msg))return;
+    if(msg.type==='pitch'){pitchWheel(msg.val);return;}
+    if(msg.type==='program')return;
     if(msg.type==='cc'&&msg.cc!==1){const tr=trackById(selTrack);if(tr&&setBankMidiCC(tr.id,tr.inst,msg.cc,msg.val)){updateQuiet(pr=>{const x=pr.song.tracks.find(t=>t.id===tr.id);if(x)x.instCtl={inst:x.inst,v:{...trackControlValues(tr.id)}};});if(msg.cc!==64)return;}}
     if(msg.type==='polypressure'){if(selTrack){ensureAudio();setNotePressure(selTrack,msg.note,msg.val);}return;}
     if((msg.type==='cc'&&msg.cc===11)||msg.type==='pressure'){expressionWheel(msg.type==='pressure'?'pressure':'expr',msg.val);return;}
@@ -1464,6 +1535,11 @@ export function renderDaw(root, { go }) {
     if (msg.type === 'cc' && msg.cc === 64) {
       const tr = trackById(selTrack);
       if (tr && tr.type !== 'audio') { ensureAudio(); setBusSustain(tr.id, msg.val, null, tr.inst, state.project.variants[tr.inst]); }
+      const on = msg.val >= .5;
+      if (armed && transport.playing && selTrack) {
+        beginControllerTouch(selTrack, 'sustain');
+        recMod.push({ trackId: selTrack, param: 'sustain', b: songPosition(), v: on ? 1 : 0 });
+      }
       if (msg.val >= .2) sustain.add(channel);
       else { sustain.delete(channel); [...deferred].filter(k => k.startsWith(channel + ':')).forEach(release); }
     } else if (msg.type === 'on') {
@@ -2683,13 +2759,13 @@ export function renderDaw(root, { go }) {
     globalThis.AndroidBridge?.keepAwake?.(true);
     (async()=>{let s=null;try{
       s=sourceSongForExport(originals);await syncBuses(s);
-      const ev=songEvents(s).concat(audioEvents(s,state.project.bpm));if(!ev.length)throw Error('Aucun son à exporter : le morceau est vide ou toutes les pistes sont muettes.');
+      const ev=songEvents(s,{bpm:state.project.bpm}).concat(audioEvents(s,state.project.bpm));if(!ev.length)throw Error('Aucun son à exporter : le morceau est vide ou toutes les pistes sont muettes.');
       const end=Math.max(...ev.map(e=>e.beat+e.dur));ev.push(...autoEvents(s,0,end));
       await new Promise(r=>setTimeout(r,30));
-      const buf=await renderOffline(ev,state.project.bpm,end,rate,songTimeMap(s,state.project.bpm),{...(mode==='raw'?{mastering:[],raw:true}:mode==='master'?{mastering:(s.mastering&&s.mastering.on!==false?(s.mastering.fx||[]).filter(f=>f&&f.type):[])}:{}),exporting:true,onProgress:x=>set(x.phase,x.p??null)});
+      const buf=await renderOffline(ev,state.project.bpm,end,rate,songTimeMap(s,state.project.bpm),{...(mode==='raw'?{mastering:[],raw:true}:mode==='master'?{mastering:(s.mastering&&s.mastering.on!==false?(s.mastering.fx||[]).filter(f=>f&&f.type):[])}:{finish:true}),exporting:true,native24:bits===24&&mode!=='raw',onProgress:x=>set(x.phase,x.p??null)});
       set('encode');await new Promise(r=>setTimeout(r,30));
       const wavBlob=encodeWavBlob(buf,{bitDepth:bits,float:bits===32,normalize:false,dither:dither&&bits!==32,attribution:creditsForSong(s,state.project.variants)}),bytes={byteLength:wavBlob.size};
-      let peak=0;for(let c=0;c<buf.numberOfChannels;c++){const d=buf.getChannelData(c);for(let i=0;i<d.length;i+=2)peak=Math.max(peak,Math.abs(d[i]));}
+      let peak=0;for(let c=0;c<buf.numberOfChannels;c++){const d=buf.getChannelData(c);for(let i=0;i<d.length;i++)peak=Math.max(peak,Math.abs(d[i]));}
       set('save');const name=baseName()+(mode==='master'?'-master':mode==='raw'?'-brut':'')+'.wav';
       await saveBlob(wavBlob,name,'audio/wav');
       finished=true;bar.value=1;title.textContent='Export terminé : '+name;
@@ -2709,19 +2785,20 @@ export function renderDaw(root, { go }) {
   async function exportStems(ids) {
     const s = sourceSongForExport(true);
     const open = { ...s, tracks: s.tracks.map(t => ({ ...t, mute: false, solo: false })) };
-    const all = songEvents(open).concat(audioEvents(open, state.project.bpm));
+    const all = songEvents(open, { bpm: state.project.bpm }).concat(audioEvents(open, state.project.bpm));
     const list = s.tracks.filter(t => (!ids || ids.includes(t.id)) && all.some(e => e.opts && e.opts.bus === t.id));
     if (!list.length) { toast('Aucune piste avec des notes à exporter'); return; }
     const end = Math.max(...all.map(e => e.beat + e.dur));
+    const stemRate = outputInfo().rate || 48000;
     stopSong();
-    syncBuses(open);
+    await syncBuses(open);
     globalThis.AndroidBridge?.keepAwake?.(true);
     try {
       for (let i = 0; i < list.length; i++) {
         const t = list[i];
         toast(`Rendu ${i + 1}/${list.length} : ${t.name}…`);
         const ev = all.filter(e => e.opts && e.opts.bus === t.id).concat(autoEvents(open, 0, end).filter(e => e.bus === t.id));
-        const buf = await renderOffline(ev, state.project.bpm, end, 44100, songTimeMap(song(), state.project.bpm), { mastering: [], console: false }); // pistes séparées : sans mastering ni console
+        const buf = await renderOffline(ev, state.project.bpm, end, stemRate, songTimeMap(song(), state.project.bpm), { mastering: [], raw: true, exporting: true }); // pistes séparées brutes : sommation exacte
         const safe = t.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase() || 'piste';
         await saveBlob(encodeWavBlob(buf, { bitDepth: 32, float: true, normalize: false, attribution:creditsForSong({...s,tracks:[t]},state.project.variants) }), `${baseName()}-${String(i + 1).padStart(2, '0')}-${safe}.wav`, 'audio/wav').catch(e=>toast(e.message));
       }
@@ -2827,6 +2904,7 @@ export function renderDaw(root, { go }) {
     if (!transport.playing && !armed && !countingIn) setRecordReach(0);
     keyboardEl?.sync(transport.playing,armed);
     placeCursor();
+    updateEngineBadge();
   };
   document.addEventListener('transport', syncPlay);
   const audioError=e=>toast(e.detail||'Lecture audio impossible');
@@ -2834,8 +2912,15 @@ export function renderDaw(root, { go }) {
   const panic = () => { if (armed) { finishRecording(); armed = false; recBtn.classList.remove('on'); } held.forEach(r => r()); held.clear(); deferred.clear(); sustain.clear(); keyboardEl?.panic(); };
   document.addEventListener('pupitre-pause', panic);
   // Moteur audio recréé (passage au Bluetooth) : on rebranche pistes, effets et modulation
-  const audioReset = () => { panic(); syncBuses(song()); keyboardWarmSignature = ''; warmKeyboardTrack(); };
+  const audioReset = () => { panic(); syncBuses(song()); keyboardWarmSignature = ''; warmKeyboardTrack(); engineCtx = null; updateEngineBadge(); };
   document.addEventListener('audio-reset', audioReset);
+  const syncEngine = () => updateEngineBadge();
+  const syncEngineVisible = () => { if (!document.hidden) updateEngineBadge(); };
+  document.addEventListener('native-engine-fallback', syncEngine);
+  document.addEventListener('audio-stable', syncEngine);
+  document.addEventListener('audio-light', syncEngine);
+  document.addEventListener('audio-route', syncEngine);
+  document.addEventListener('visibilitychange', syncEngineVisible);
   document.addEventListener('midi-devices', syncKeyboardOutput);
   // Raccourcis d'un clavier d'ordinateur (tablette avec clavier, Chromebook)
   const shortcuts = e => {
@@ -2915,6 +3000,11 @@ export function renderDaw(root, { go }) {
       document.removeEventListener('midi-devices', syncKeyboardOutput);
       document.removeEventListener('audio-error',audioError);
       document.removeEventListener('pupitre-pause', panic); document.removeEventListener('audio-reset', audioReset); document.removeEventListener('keydown', shortcuts);
+      document.removeEventListener('native-engine-fallback', syncEngine);
+      document.removeEventListener('audio-stable', syncEngine);
+      document.removeEventListener('audio-light', syncEngine);
+      document.removeEventListener('audio-route', syncEngine);
+      document.removeEventListener('visibilitychange', syncEngineVisible);
       if (mixerEl) mixerEl.destroy();
       if (armed) finishRecording();
       offMidi();

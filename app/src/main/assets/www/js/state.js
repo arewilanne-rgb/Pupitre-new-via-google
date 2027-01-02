@@ -118,6 +118,7 @@ function load() {
 // et la sauvegarde réutilise ce texte au lieu de tout reconvertir.
 let projCache = null;
 let carnetDirty = true; // première sauvegarde : le carnet passe dans sa propre clé
+let lastSavedPayload = null;
 function projectJson() { if (projCache === null) projCache = JSON.stringify(data.project); return projCache; }
 let saveTimer = null;
 export function flushSave() {
@@ -125,10 +126,14 @@ export function flushSave() {
   if (!storeReady) return; // avant la lecture de la base : ne rien écraser saveTimer = null;
   const now = Date.now();
   if (carnetDirty && carnetLoaded) { carnetDirty = false; writeCarnet(data.carnet).catch(() => { carnetDirty = true; document.dispatchEvent(new CustomEvent('save-error')); }); }
-  const serializationStarted=performance.now();const raw = '{"project":' + projectJson() + ',"settings":' + JSON.stringify(data.settings) + ',"progress":' + JSON.stringify(data.progress) + ',"savedAt":' + now + '}';
-  markDuration('save.serialize',serializationStarted);const storageStarted=performance.now();let ok = true;
+  const serializationStarted=performance.now();const body = '{"project":' + projectJson() + ',"settings":' + JSON.stringify(data.settings) + ',"progress":' + JSON.stringify(data.progress);
+  markDuration('save.serialize',serializationStarted);
+  if (body === lastSavedPayload && !carnetDirty) return;
+  const raw = body + ',"savedAt":' + now + '}';
+  const storageStarted=performance.now();let ok = true;
   try { writeSavedState({ project: data.project, settings: data.settings, progress: data.progress }, localStorage, now, raw); }
   catch (e) { ok = false; }
+  if (ok) lastSavedPayload = body;
   markDuration('save.localStorage',storageStarted);
   // copie dans la base à chaque sauvegarde ; si localStorage est plein, c'est elle qui sera relue au démarrage
   if (raw !== lastMirror) mirrorProject(raw, now).then(() => { lastMirror = raw; }, () => { if (!ok) document.dispatchEvent(new CustomEvent('save-error')); });
@@ -162,7 +167,7 @@ export async function initStore() {
         data.project = { ...newProject(), ...d.project };
         if (d.settings) data.settings = { ...data.settings, ...d.settings };
         if (d.progress) data.progress = { ...data.progress, ...d.progress };
-        projCache = null; recoveryStatus.fromDb = true;
+        projCache = null; lastSavedPayload = null; recoveryStatus.fromDb = true;
       }
     }
   } catch (_) { carnetLoaded = true; /* la base est un complément : localStorage suffit */ }
@@ -205,15 +210,21 @@ const future = [];
 const pastAt = [], futureAt = [];
 let lastPush = 0;
 function clearHistory() { past.length = 0; future.length = 0; pastAt.length = 0; futureAt.length = 0; lastPush = 0; }
-// Mémoire bornée : 80 étapes au plus, et pas plus d'environ 30 Mo de copies (un gros projet de 1,6 Mo garde
+// Mémoire bornée : 120 étapes au plus, et pas plus d'environ 30 Mo de copies (un gros projet de 1,6 Mo garde
 // encore une quinzaine d'étapes) ; sinon un long travail sur un gros morceau remplissait la mémoire du téléphone
 // et tout ralentissait (ramasse-miettes de plus en plus fréquent).
+const HISTORY_MAX = 120;
 const HISTORY_CHARS = 30e6;
 function remember(before) {
   const now = Date.now();
+  if (past.length && past[past.length - 1] === before) {
+    lastPush = now;
+    future.length = 0; futureAt.length = 0;
+    return;
+  }
   if (now - lastPush > 450 || !past.length) {
     past.push(before); pastAt.push(now);
-    if (past.length > 80) { past.shift(); pastAt.shift(); }
+    if (past.length > HISTORY_MAX) { past.shift(); pastAt.shift(); }
     let total = 0; for (const x of past) total += x.length;
     while (past.length > 10 && total > HISTORY_CHARS) { total -= past.shift().length; pastAt.shift(); }
   }
@@ -254,7 +265,7 @@ export function redo() {
 
 // Historique visible : étapes du plus récent au plus ancien. Chaque étape = { before, after, at } (textes JSON) ;
 // `undone` : étapes annulées (rétablissables), de la prochaine à rétablir à la plus lointaine.
-export function historySteps(max = 30) {
+export function historySteps(max = 50) {
   const done = [], undone = [], cur = projectJson();
   for (let i = past.length - 1, after = cur; i >= 0 && done.length < max; i--) { done.push({ before: past[i], after, at: pastAt[i] }); after = past[i]; }
   for (let i = future.length - 1, before = cur; i >= 0 && undone.length < max; i--) { undone.push({ before, after: future[i], at: futureAt[i] }); before = future[i]; }

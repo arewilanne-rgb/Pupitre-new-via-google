@@ -89,7 +89,15 @@ export function parseProject(text) {
   s.chords.forEach(c=>valid(Number.isInteger(c.bar) && number(c.bar,0,s.bars-1) && typeof c.id==='string' && c.id.length<24 && (c.ext===undefined||EXTENSIONS.some(x=>x.value===c.ext)) && (c.inv===undefined||Number.isInteger(c.inv)&&number(c.inv,0,4))));
   if (s.masterFx !== undefined) s.masterFx = cleanFx(s.masterFx);
   // 3.26.26 : salle partagée (préréglage de réverbération Studio) ; absente ou illisible = salle d'origine
-  if (s.sendRoom !== undefined) { const r = s.sendRoom && cleanFx([{ id: 'salle', type: 'spaceverb', params: s.sendRoom.params }])[0]; s.sendRoom = r ? { preset: String(s.sendRoom.preset || '').slice(0, 40), name: String(s.sendRoom.name || '').slice(0, 40), params: r.params } : null; }
+  if (s.sendRoom !== undefined) {
+    const rawP = s.sendRoom?.params;
+    const r = s.sendRoom && cleanFx([{ id: 'salle', type: 'spaceverb', params: rawP }])[0];
+    if (r) {
+      if (['procedural', 'stpauls', 'custom'].includes(rawP?.irSource)) r.params.irSource = rawP.irSource;
+      if (typeof rawP?.customIrId === 'string' && rawP.customIrId.length > 0 && rawP.customIrId.length <= 80) r.params.customIrId = rawP.customIrId;
+      s.sendRoom = { preset: String(s.sendRoom.preset || '').slice(0, 40), name: String(s.sendRoom.name || '').slice(0, 40), params: r.params };
+    } else s.sendRoom = null;
+  }
   if (s.mastering !== undefined) s.mastering = { on: s.mastering?.on !== false, preset: String(s.mastering?.preset || '').slice(0, 40), target: number(s.mastering?.target, -30, -6) ? s.mastering.target : -14, fx: cleanFx(s.mastering?.fx) };
   p.fx=normalizeFx(p.fx);
   return { ...newProject(), ...p, name: String(p.name || 'Morceau').slice(0,40) };

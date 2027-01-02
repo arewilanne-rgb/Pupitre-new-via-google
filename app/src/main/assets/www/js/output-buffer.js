@@ -41,6 +41,6 @@ export function bufferLookAhead(hint, baseLatency) {
 }
 // Départ d'une partition : garder deux paquets d'avance évite que le premier groupe de notes arrive
 // pendant un saut de l'horloge d'un gros tampon. Le clavier direct n'utilise jamais cette avance.
-export const transportStartLead = (hint, baseLatency) => Math.max(.1, 2 * bufferLookAhead(hint, baseLatency) + .01);
+export const transportStartLead = (hint, baseLatency, isNative = false) => isNative ? 0.03 : Math.max(.1, 2 * bufferLookAhead(hint, baseLatency) + .01);
 
 

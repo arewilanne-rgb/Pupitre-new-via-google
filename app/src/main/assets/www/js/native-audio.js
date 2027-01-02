@@ -24,6 +24,10 @@ const BRIDGE_BYTES = 16 * 1024 * 1024;
 const PREPARE_PART = 1 << 14; // preparation: bounded 64 KiB payload, then yield to the UI
 
 const domError = (name, msg) => { try { return new DOMException(msg, name); } catch (_) { const e = new Error(msg); e.name = name; return e; } };
+const isAudioBuffer = b => !!b && (
+  (typeof AudioBuffer !== 'undefined' && b instanceof AudioBuffer) ||
+  (typeof AudioBuffer === 'undefined' && typeof b.getChannelData === 'function' && Number.isInteger(b.numberOfChannels) && Number.isInteger(b.length) && b.sampleRate > 0)
+);
 
 // Rend la main à l'interface sans le plancher de 4 ms des minuteries imbriquées
 let yieldPort=null,yieldIn=null;const yieldQueue=[];
@@ -92,7 +96,14 @@ function floatsFromBase64(b64) {
 }
 
 export class BridgeTransport {
-  constructor(bridge) { this.b = bridge; }
+  constructor(bridge) { this.b = bridge; this._cachingByHash = new Map(); this._knownCachedHashes = new Set(); }
+  isDiskCached(hash) { return !!(hash && this._knownCachedHashes.has(String(hash).toLowerCase())); }
+  _markCached(hash) {
+    if (!hash) return;
+    const key = String(hash).toLowerCase();
+    this._knownCachedHashes.add(key);
+    while (this._knownCachedHashes.size > 4096) this._knownCachedHashes.delete(this._knownCachedHashes.values().next().value);
+  }
   start(opts) {
     const info=JSON.parse(this.b.engineStart(JSON.stringify(opts||{}))||'{}');
     const required={dfd55:['diskSampleBegin','diskSampleAppend','diskSampleCommit','diskSampleAbort','engineLoadCachedSample'],
@@ -130,24 +141,35 @@ export class BridgeTransport {
   close() { this.b.engineStop(); }
   loadCachedSample(bufId,hash,offset,loop,levels) {
     if(typeof this.b.engineLoadCachedSample!=='function')return null;
-    return JSON.parse(this.b.engineLoadCachedSample(bufId,hash,offset,loop?.start??0,loop?.end??0,loop?.fade??0,!!loop?.linear,!!levels)||'null');
+    const info=JSON.parse(this.b.engineLoadCachedSample(bufId,hash,offset,loop?.start??0,loop?.end??0,loop?.fade??0,!!loop?.linear,!!levels)||'null');
+    if(info?.ok)this._markCached(hash);
+    return info;
   }
-  async cacheDiskSample(hash,readBlob,active) {
-    if(typeof this.b.diskSampleBegin!=='function')return false;
-    const blob=await readBlob();
-    if(!blob||!active())return false;
-    const token=this.b.diskSampleBegin(hash,blob.size);
-    if(token==='ready')return true;
-    if(!token)return false;
-    try {
-      const chunk=192*1024;
-      for(let i=0;i<blob.size;i+=chunk){
-        const bytes=new Uint8Array(await blob.slice(i,i+chunk).arrayBuffer());
-        if(!active()||!this.b.diskSampleAppend(token,toBase64(bytes)))return false;
-        await yieldToUi();
-      }
-      return this.b.diskSampleCommit(token);
-    } finally { this.b.diskSampleAbort(token); }
+  cacheDiskSample(hash,readBlob,active) {
+    if(typeof this.b.diskSampleBegin!=='function')return Promise.resolve(false);
+    const key=String(hash||'').toLowerCase();
+    if(key&&this._cachingByHash.has(key))return this._cachingByHash.get(key);
+    const p=(async()=>{
+      const blob=await readBlob();
+      if(!blob||!active())return false;
+      const token=this.b.diskSampleBegin(hash,blob.size);
+      if(token==='ready'){this._markCached(key);return true;}
+      if(!token)return false;
+      try {
+        const chunk=192*1024;
+        let sliceStart=performance.now();
+        for(let i=0;i<blob.size;i+=chunk){
+          const bytes=new Uint8Array(await blob.slice(i,i+chunk).arrayBuffer());
+          if(!active()||!this.b.diskSampleAppend(token,toBase64(bytes)))return false;
+          if(performance.now()-sliceStart>=6){await yieldToUi();sliceStart=performance.now();}
+        }
+        const ok=this.b.diskSampleCommit(token);
+        if(ok)this._markCached(key);
+        return ok;
+      } finally { this.b.diskSampleAbort(token); }
+    })().finally(()=>{if(key&&this._cachingByHash.get(key)===p)this._cachingByHash.delete(key);});
+    if(key)this._cachingByHash.set(key,p);
+    return p;
   }
   loadWavBytes(bufId, u8) {
     if (typeof this.b.engineLoadWavBytes !== 'function') return null;
@@ -380,7 +402,7 @@ class NBufferSource extends NativeScheduled {
   }
   get buffer() { return this._buf; }
   set buffer(b) {
-    if (b !== null && !this._ctx.isBufferReady(b) && !(b instanceof AudioBuffer)) throw new TypeError('AudioBuffer attendu');
+    if (b !== null && !this._ctx.isBufferReady(b) && !isAudioBuffer(b)) throw new TypeError('AudioBuffer attendu');
     if (this._buf && b !== null) throw domError('InvalidStateError', 'Tampon déjà fixé');
     this._buf = b;
     const id = b ? this._ctx._upload(b) : 0;
@@ -425,7 +447,7 @@ class NVoiceSource extends EventTarget {
   get context() { return this._v._ctx; }
   get buffer() { return this._buf; }
   set buffer(b) {
-    if (b !== null && !this._v._ctx.isBufferReady(b) && !(b instanceof AudioBuffer)) throw new TypeError('AudioBuffer attendu');
+    if (b !== null && !this._v._ctx.isBufferReady(b) && !isAudioBuffer(b)) throw new TypeError('AudioBuffer attendu');
     if (this._buf && b !== null) throw domError('InvalidStateError', 'Tampon déjà fixé');
     this._buf = b;
     const ctx = this._v._ctx, id = b ? ctx._upload(b) : 0;
@@ -621,7 +643,7 @@ class NConvolver extends NativeAudioNode {
   set normalize(v) { this._norm = !!v; this._attr(7, this._norm ? 1 : 0); }
   get buffer() { return this._buf; }
   set buffer(b) {
-    if (b !== null && (typeof AudioBuffer !== 'undefined' ? !(b instanceof AudioBuffer) : typeof b.getChannelData !== 'function')) throw new TypeError('AudioBuffer attendu');
+    if (b !== null && !isAudioBuffer(b)) throw new TypeError('AudioBuffer attendu');
     if (b && ![1, 2, 4].includes(b.numberOfChannels)) throw domError('NotSupportedError', 'Réponse à 1, 2 ou 4 canaux');
     if (b && b.sampleRate !== this._ctx.sampleRate) throw domError('NotSupportedError', 'Fréquence de la réponse différente du contexte');
     this._buf = b;
@@ -802,6 +824,7 @@ export class NativeAudioContext extends EventTarget {
   // Move sample copies out of the first scheduled note. Each chunk is complete
   // before yielding; no native source can see an unfinished buffer.
   // 3.29.5 : true si ce tampon est déjà dans le moteur (le jouer ne coûte alors aucun transfert)
+  isDiskCached(hash) { return !!(hash && this._t?.isDiskCached?.(String(hash).toLowerCase())); }
   async openDiskSample(region,loop,readBlob,label,levels=false) {
     const active=()=>this._state!=='closed'&&!this._failed;
     if(!active()||!this.supports('dfd55')||!this._t.loadCachedSample)return null;
@@ -859,7 +882,7 @@ export class NativeAudioContext extends EventTarget {
   // reste fluide, et le transfert finit plusieurs fois plus vite. urgent : note en attente (10 à 18 ms tolérés).
   prepareBuffer(b,{urgent=false}={}) {
     if(urgent){const j=this._preparingBuffers.get(b);if(j)j.urgent=true;}
-    if(!(b instanceof AudioBuffer))return Promise.reject(new TypeError('AudioBuffer attendu'));
+    if(!isAudioBuffer(b))return Promise.reject(new TypeError('AudioBuffer attendu'));
     if(this._state==='closed'||this._failed)return Promise.reject(domError('AbortError','Préparation audio interrompue'));
     const ready=this._buffers.get(b);if(ready)return Promise.resolve(ready);
     let job=this._preparingBuffers.get(b);
@@ -1041,7 +1064,7 @@ export class NativeAudioContext extends EventTarget {
     if(!this.supports('studio45'))throw Error('Moteur 4.5 requis');
     const type={pro:19,dynamic:20,room:21,svf:22}[kind];
     const node=new NativeAudioNode(this,type,[],type<21?2:1,1,2,'clamped-max');
-    const params=type===21?{decay:[1,.2,10],high:[.55,.1,1],motion:[.5,0,1]}:
+    const params=type===21?{decay:[1,.2,12],high:[.55,.1,1],motion:[.5,0,1],predelayMs:[0,0,120],lowDecay:[.8,.3,1.3],early:[.35,0,1],width:[1,0,1.4],lowcutHz:[120,20,600]}:
       type===22?{frequency:[6000,30,22000],q:[.7,.3,12],drive:[0,0,1]}:
       {threshold:[-16,-72,0],ratio:[2,1,20],attackMs:[25,.2,200],releaseMs:[110,10,2000],hpf:[110,20,250],opto:[0,0,1],frequency:[2200,30,18000],q:[1,.2,8],depth:[2.5,0,18],shelf:[0,0,1],external:[0,0,1]};
     Object.entries(params).forEach(([name,range],i)=>{node[name]=node._param(i,...range);});
@@ -1074,8 +1097,15 @@ export class NativeAudioContext extends EventTarget {
   }
   createBuffer(ch, len, sr) {
     if (typeof AudioBuffer !== 'undefined') return new AudioBuffer({ numberOfChannels: ch, length: len, sampleRate: sr });
-    const chans = Array.from({ length: ch }, () => new Float32Array(len));
-    return { numberOfChannels: ch, length: len, sampleRate: sr, duration: len / sr, getChannelData: i => chans[i], copyToChannel: (src, i, off = 0) => chans[i].set(src, off) };
+    const data = Array.from({ length: ch }, () => new Float32Array(len));
+    return {
+      numberOfChannels: ch,
+      length: len,
+      sampleRate: sr,
+      duration: sr > 0 ? len / sr : 0,
+      getChannelData: c => data[c],
+      copyToChannel: (src, c, off = 0) => data[c].set(src, off),
+    };
   }
   decodeAudioData(data, ok, err) {
     if (!this._decoder) this._decoder = new OfflineAudioContext(1, 1, this._sr);

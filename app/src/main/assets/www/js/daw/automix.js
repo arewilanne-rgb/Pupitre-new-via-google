@@ -238,13 +238,13 @@ export function findMasking(song, roles, meas, gainsDb = {}) {
   for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
     const A = meas.tracks[ids[i]], B = meas.tracks[ids[j]], ga = gainsDb[ids[i]] || 0, gb = gainsDb[ids[j]] || 0;
     const both = []; for (let w = 0; w < meas.W; w++) if (A.active[w] && B.active[w]) both.push(w);
-    if (both.length < 2) continue;
+    if (!both.length || both.length < Math.min(2, meas.W)) continue;
     const hits = new Array(BANDS.length).fill(0);
     for (const w of both) {
       const a = A.win[w].bands.map(x => 10 * Math.log10(x + 1e-14) + ga), b = B.win[w].bands.map(x => 10 * Math.log10(x + 1e-14) + gb), ma = Math.max(...a), mb = Math.max(...b);
-      for (let k = 0; k < BANDS.length; k++) if (a[k] > ma - 6 && b[k] > mb - 6 && Math.abs(a[k] - b[k]) < 4 && a[k] > -70) hits[k]++;
+      for (let k = 0; k < BANDS.length; k++) if (a[k] > ma - 6 && b[k] > mb - 6 && Math.abs(a[k] - b[k]) <= 4 && a[k] > -70) hits[k]++;
     }
-    const bands = hits.map((h, k) => ({ k, share: h / both.length })).filter(x => x.share >= 0.4).sort((x, y) => y.share - x.share).slice(0, 2);
+    const bands = hits.map((h, k) => ({ k, share: h / both.length })).filter(x => x.share >= 0.4).sort((x, y) => y.share - x.share || KW[y.k] - KW[x.k]).slice(0, 2);
     if (!bands.length) continue;
     const ra = roles[ids[i]], rb = roles[ids[j]], keepA = (PRIORITY[ra] ?? 0) >= (PRIORITY[rb] ?? 0);
     const victim = keepA ? ids[j] : ids[i], keeper = keepA ? ids[i] : ids[j];
@@ -256,7 +256,7 @@ export function findMasking(song, roles, meas, gainsDb = {}) {
 // ---------- suivi par passage (point 5) ----------
 // Mesure par mesure : là où la mélodie joue, les pistes qui couvrent ses bandes principales reculent juste ce qu'il faut
 // (jusqu'à 6 dB) pour qu'elle garde l'avance voulue ; ailleurs rien ne bouge (tes nuances restent entières).
-function rides(song, roles, meas, gainsDb, { lead = 1.5, maxCut = 3 } = {}) {
+function rides(song, roles, meas, gainsDb, { lead = 1.5, maxCut = 2.5 } = {}) {
   const leads = Object.keys(meas.tracks).filter(id => roles[id] === 'lead'), others = Object.keys(meas.tracks).filter(id => roles[id] && roles[id] !== 'lead');
   const cut = Object.fromEntries(others.map(id => [id, new Array(meas.W).fill(0)]));
   if (!leads.length) return cut;
@@ -283,6 +283,14 @@ function ridePoints(cuts, winBeats) {
   const pts = [{ b: 0, v: 10 ** (-cuts[0] / 20) }];
   for (let w = 1; w < cuts.length; w++) if (cuts[w] !== cuts[w - 1]) { const b = w * winBeats; pts.push({ b: Math.max(0, b - 0.75), v: +(10 ** (-cuts[w - 1] / 20)).toFixed(4) }, { b: b + 0.25, v: +(10 ** (-cuts[w] / 20)).toFixed(4) }); }
   return pts.filter((p, i) => !i || p.b > pts[i - 1].b - 1e-9);
+}
+
+function musicalLowcut(r, I, st, kick, manualEq) {
+  if (manualEq || r === 'bass' || kick) return 0;
+  const fam = I?.fam;
+  if (['claviers', 'cuivres', 'epique'].includes(fam) || (['cordes', 'voix'].includes(fam) && (st?.pitch ?? 60) < 56)) return 40;
+  if (['cordes', 'voix', 'pincees', 'monde'].includes(fam)) return 65;
+  return 90;
 }
 
 // ---------- proposition ----------
@@ -312,25 +320,25 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
     const requested=(imported&&lufsShortfall>4)
       ?Math.min(lufsShortfall,target+3-loudest)
       :Math.min(lufsShortfall,target+3-loudest,peakCap);
-    const lift=localLift?(imported?16:10):0;
+    const lift=localLift?(imported?16:m.lufs<-40?4:10):0;
     const gain=Math.min(requested,lift);
     const makeup=gain>0&&(t.fx||[]).filter(f=>!isAutoMixFx(f)).length<32?Math.floor(gain*10)/10:0;
     const vol=Math.max(.001,Math.min(1,10**((gain-makeup)/20)));
     gains[t.id]=20*Math.log10(vol)+makeup;
     let pan = t.pan || 0;
     if (pans) {
-      pan = r === 'lead' ? clamp(seatPan(t, I, seating, st) * 0.3, -0.2, 0.2) : r === 'bass' ? clamp(seatPan(t, I, seating, st) * 0.5, -0.3, 0.3) : seatPan(t, I, seating, st);
+      pan = r === 'lead' ? clamp(seatPan(t, I, seating, st) * 0.25, -0.16, 0.16) : r === 'bass' ? clamp(seatPan(t, I, seating, st) * 0.5, -0.3, 0.3) : seatPan(t, I, seating, st);
       byInst[t.inst] = (byInst[t.inst] || 0) + 1;
       if (byInst[t.inst] > 1 && r !== 'bass') pan = clamp(pan + (byInst[t.inst] % 2 ? 0.2 : -0.2) * Math.ceil((byInst[t.inst] - 1) / 2), -0.9, 0.9);
     }
-    const baseRev = [.10,.19,.30][zone];
+    const baseRev = r === 'lead' ? 0.09 : r === 'bass' ? 0.06 : [0.09, 0.19, 0.33][zone];
     const rev = space ? (authorAmb ? Math.min(baseRev, 0.05) : baseRev) : (t.tone?.rev || 0);
     const stageD = depth && t.type !== 'audio' ? (authorAmb ? Math.min(STAGE_ZONE_DEPTHS[zone], 0.25) : STAGE_ZONE_DEPTHS[zone]) : undefined;
     const kick = r === 'rhythm' && (/kick|grosse.caisse/i.test(t.name+' '+t.inst) ||
       Object.keys(I?.drumNames||{}).length && t.clips.some(c=>c.notes?.some(n=>n.m===35||n.m===36)));
     const manualEq=(t.fx||[]).some(f=>f.on!==false&&!isAutoMixFx(f)&&['peq','eq','meq'].includes(f.type));
     per[t.id] = { vol, pan: Math.round(pan * 100) / 100, rev, target, lufs: m.lufs, capped: requested>gains[t.id]+.5, bank:null, makeup,
-      depth: stageD, kick, lowcut: !manualEq&&r!=='bass'&&!kick?90:0, ride: null, rideMax: 0, rideBars: 0, eq: [] };
+      depth: stageD, kick, lowcut: musicalLowcut(r, I, st, kick, manualEq), ride: null, rideMax: 0, rideBars: 0, eq: [] };
   });
   // Windowed energy estimate. Preserve the relative balance with one common trim.
   let highest=0;
@@ -381,7 +389,7 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
   meas={...meas,tracks:Object.fromEntries(ids.map(id=>[id,meas.tracks[id]]))};
   if (follow) { const cut = rides(song, roles, meas, gains); for (const [id, c] of Object.entries(cut)) if (per[id]) { per[id].ride = ridePoints(c, meas.winBeats); per[id].rideMax = Math.max(0, ...c); per[id].rideBars = c.filter(v => v > 0).length; } }
   const masks = masking ? findMasking(song, roles, meas, gains) : [];
-  for (const mk of masks.slice(0, 12)) { const p = per[mk.victim]; if (!p || p.eq.length >= 3) continue; for (const k of mk.bands) if (p.eq.length < 3 && !p.eq.some(e => e.k === k)) p.eq.push({ k, f: BANDS[k], g: -(mk.share > 0.7 ? 4 : 3), q: 1.1, keeper: mk.keeper }); }
+  for (const mk of masks.slice(0, 12)) { const p = per[mk.victim]; if (!p || p.eq.length >= 3) continue; for (const k of mk.bands) if (p.eq.length < 3 && !p.eq.some(e => e.k === k)) p.eq.push({ k, f: BANDS[k], g: -(mk.share > 0.75 ? 3 : 2.5), q: 1.1, keeper: mk.keeper }); }
   // conseils
   const lead = song.tracks.find(t => per[t.id] && roles[t.id] === 'lead');
   if (masking && lead) {

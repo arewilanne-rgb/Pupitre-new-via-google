@@ -15,6 +15,7 @@ import { pickInstrument, previewInstrument } from '../sons.js';
 export function openComposer({clipId=null,trackId=null,onApplied=()=>{}}={}) {
   stopSong();setFocus(null);
   const base=JSON.parse(JSON.stringify(state.project.song)),baseKey=state.project.keyId,baseBpm=state.project.bpm;
+  syncMeter(base);
   const source=sourcePhrase(base,clipId,trackId),report=analyzeSong(base,baseKey,clipId,trackId);
   let startMeter=base.meter||'4/4';
   let alive=true,plan=null,section='home',audition=0,playingSide=null;
@@ -53,6 +54,7 @@ export function openComposer({clipId=null,trackId=null,onApplied=()=>{}}={}) {
         if(plan.keyId&&plan.keyId!==p.keyId){const from=getKey(p.keyId),to=getKey(plan.keyId);forEachPart(p,d=>{d.prog=mapProgression(d.prog||[],from,to);d.voicings=null;});p.keyId=plan.keyId;}
         p.song=plan.song;if(plan.bpm)p.bpm=plan.bpm;if(plan.replaces)p.name=plan.title;
       });
+      syncMeter(plan.song);
       const target=plan.sourceId||clipId||source?.clip.id;
       close();onApplied(target);toast('Proposition gardée. Annuler permet de revenir.', 'gold');
     }

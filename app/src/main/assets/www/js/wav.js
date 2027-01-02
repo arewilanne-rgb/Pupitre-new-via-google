@@ -18,4 +18,143 @@ export function encodeWavBlob(b,{normalize=false,bitDepth=24,float=false,dither=
  const blob=new Blob(parts,{type:'audio/wav'});blob.wavBytes=total;return blob;
 }
 
+export function encodeWav24TPDF(b, opts = {}) {
+  return encodeWav(b, { ...opts, bitDepth: 24, dither: true });
+}
 
+export async function exportStems(song, renderTrack, opts = {}) {
+  const stems = [];
+  const masterBuf = await renderTrack(null, song);
+  stems.push({ name: '00-Master.wav', bytes: encodeWav24TPDF(masterBuf, opts) });
+  const tracks = (song?.tracks || []).filter(t => !t.mute);
+  for (let i = 0; i < tracks.length; i++) {
+    const t = tracks[i];
+    const idx = i + 1;
+    const buf = await renderTrack(t, song);
+    const raw = String(t.name || t.id || `Track-${idx}`).normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+    const safeName = raw.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || `Track-${idx}`;
+    stems.push({ name: `${String(idx).padStart(2, '0')}-${safeName}.wav`, bytes: encodeWav24TPDF(buf, opts) });
+  }
+  return stems;
+}
+
+function biquadFilter(x, [b0, b1, b2, a1, a2]) {
+  const y = new Float64Array(x.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const v = x[i];
+    const o = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1; x1 = v; y2 = y1; y1 = o;
+    y[i] = o;
+  }
+  return y;
+}
+
+function kWeightCoeffs(sr) {
+  const Vh = Math.pow(10, 3.99984385397 / 20);
+  const Vb = Math.pow(Vh, 0.4996667741545416);
+  const f1 = 1681.974450955533, Q1 = 0.7071752369554196;
+  const K1 = Math.tan(Math.PI * f1 / sr), a01 = 1 + K1 / Q1 + K1 * K1;
+  const s1 = [
+    (Vh + Vb * K1 / Q1 + K1 * K1) / a01,
+    2 * (K1 * K1 - Vh) / a01,
+    (Vh - Vb * K1 / Q1 + K1 * K1) / a01,
+    2 * (K1 * K1 - 1) / a01,
+    (1 - K1 / Q1 + K1 * K1) / a01,
+  ];
+  const f2 = 38.13547087602444, Q2 = 0.5003270373238773;
+  const K2 = Math.tan(Math.PI * f2 / sr), a02 = 1 + K2 / Q2 + K2 * K2;
+  const s2 = [1, -2, 1, 2 * (K2 * K2 - 1) / a02, (1 - K2 / Q2 + K2 * K2) / a02];
+  return [s1, s2];
+}
+
+// ITU-R BS.1770-4 integrated loudness with K-weighting and 400 ms / 75% overlap gating
+export function measureLufs(buf) {
+  const sr = buf.sampleRate;
+  const ch = buf.numberOfChannels;
+  const n = buf.length;
+  let peak = 0;
+  const weighted = [];
+  const [s1, s2] = kWeightCoeffs(sr);
+  for (let c = 0; c < ch; c++) {
+    const raw = buf.getChannelData(c);
+    for (let i = 0; i < n; i++) {
+      const a = Math.abs(raw[i]);
+      if (a > peak) peak = a;
+    }
+    weighted.push(biquadFilter(biquadFilter(raw, s1), s2));
+  }
+  const peakDb = peak > 0 ? 20 * Math.log10(peak) : -Infinity;
+  const hop = Math.max(1, Math.round(0.1 * sr));
+  const hops = Math.floor(n / hop);
+  const chanWeight = c => (ch >= 5 ? (c === 3 ? 0 : c === 4 || c === 5 ? 1.41 : 1) : 1);
+  const L = e => -0.691 + 10 * Math.log10(e);
+  if (hops < 4) {
+    let e = 0;
+    if (n > 0) {
+      for (let c = 0; c < ch; c++) {
+        const w = chanWeight(c), d = weighted[c];
+        if (!w) continue;
+        let a = 0;
+        for (let i = 0; i < n; i++) a += d[i] * d[i];
+        e += w * (a / n);
+      }
+    }
+    const lufs = e > 0 ? L(e) : -Infinity;
+    return { lufs: lufs > -70 ? lufs : -Infinity, peakDb, peak };
+  }
+  const he = new Float64Array(hops);
+  for (let c = 0; c < ch; c++) {
+    const w = chanWeight(c), d = weighted[c];
+    if (!w) continue;
+    for (let h = 0; h < hops; h++) {
+      let a = 0;
+      for (let i = h * hop, end = i + hop; i < end; i++) a += d[i] * d[i];
+      he[h] += w * a;
+    }
+  }
+  const blocks = [];
+  for (let h = 0; h + 4 <= hops; h++) {
+    blocks.push((he[h] + he[h + 1] + he[h + 2] + he[h + 3]) / (4 * hop));
+  }
+  const abs = blocks.filter(e => e > 0 && L(e) > -70);
+  if (!abs.length) return { lufs: -Infinity, peakDb, peak };
+  const rel = L(abs.reduce((a, b) => a + b, 0) / abs.length) - 10;
+  const kept = abs.filter(e => L(e) > rel);
+  const lufs = kept.length ? L(kept.reduce((a, b) => a + b, 0) / kept.length) : -Infinity;
+  return { lufs, peakDb, peak };
+}
+
+export function normalizeBufferLufs(buf, { targetLufs = -14, ceilingDb = -1.0 } = {}) {
+  const { lufs: inputLufs, peak, peakDb: inPeakDb } = measureLufs(buf);
+  const ch = buf.numberOfChannels;
+  const n = buf.length;
+  const sr = buf.sampleRate;
+  const outChans = Array.from({ length: ch }, (_, c) => new Float32Array(buf.getChannelData(c)));
+  const buffer = {
+    numberOfChannels: ch,
+    length: n,
+    sampleRate: sr,
+    duration: sr > 0 ? n / sr : 0,
+    getChannelData: c => outChans[c],
+    copyToChannel: (src, c, off = 0) => outChans[c].set(src, off),
+  };
+  if (!Number.isFinite(inputLufs) || peak <= 0) {
+    return { buffer, inputLufs, outputLufs: inputLufs, gainDb: 0, peakDb: inPeakDb };
+  }
+  const ceilingLin = Math.pow(10, ceilingDb / 20);
+  let gainLin = Math.pow(10, (targetLufs - inputLufs) / 20);
+  if (peak * gainLin > ceilingLin) gainLin = ceilingLin / peak;
+  for (let c = 0; c < ch; c++) {
+    const d = outChans[c];
+    for (let i = 0; i < n; i++) d[i] *= gainLin;
+  }
+  const after = measureLufs(buffer);
+  return {
+    buffer,
+    inputLufs,
+    outputLufs: after.lufs,
+    gainDb: 20 * Math.log10(gainLin),
+    peakDb: after.peakDb,
+  };
+}

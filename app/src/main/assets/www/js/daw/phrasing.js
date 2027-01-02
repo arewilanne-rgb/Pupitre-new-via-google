@@ -25,6 +25,11 @@ export const PHRASE_STYLES = Object.freeze([
     name: 'Chambre · Organique',
     help: 'Nuances fines selon la métrique et respirations naturelles entre incises, sans excès.',
   },
+  {
+    id: 'cinema',
+    name: 'Cinéma · Messa di voce',
+    help: 'Swells CC11 expressifs sur les notes tenues, arches CC1 vers les sommets et respirations naturelles.',
+  },
 ]);
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -135,6 +140,21 @@ export function expressivePhrase(inputNotes, {
     for (const n of phrase) if (n.m > apex.m || (n.m === apex.m && n.rawD > apex.rawD)) apex = n;
     const apexPos = clamp((apex.rawT - pStart) / pSpan, 0.25, 0.85);
 
+    // Arche CC1 (modulation / vibrato) à l'échelle de la phrase vers le sommet mélodique pour le style cinéma
+    if (style === 'cinema' && withCurves && isBowedOrWind && !isPerc && pSpan >= 1.25) {
+      const pb0 = clipStart + pStart;
+      const pbApex = clipStart + clamp(apex.rawT + Math.min(0.45, apex.rawD * 0.45), pStart + 0.08, Math.min(clipLen, pEnd));
+      const pbEnd = clipStart + Math.min(clipLen, pEnd);
+      const startM = clamp(0.28 + 0.08 * amt, 0.18, 0.55);
+      const apexM = clamp(0.56 + 0.32 * amt, 0.42, 0.96);
+      const endM = clamp(0.30 + 0.06 * amt, 0.18, 0.58);
+      modPoints.push(
+        { b: r6(pb0), v: +startM.toFixed(3) },
+        { b: r6(pbApex), v: +apexM.toFixed(3) },
+        { b: r6(pbEnd), v: +endM.toFixed(3) },
+      );
+    }
+
     for (let i = 0; i < phrase.length; i++) {
       const n = phrase[i];
       const prev = i > 0 ? phrase[i - 1] : null;
@@ -168,6 +188,24 @@ export function expressivePhrase(inputNotes, {
             breaths++;
           }
         }
+      } else if (style === 'cinema') {
+        vShift = (arch - 0.44) * 0.26 * amt + metricBoost * 0.45 * amt;
+        // Souple et retenu sur le sommet mélodique, léger élan avant l'apex
+        tShift = (n === apex ? 0.022 : pos < apexPos ? (pos - 0.35) * 0.010 : (pos - apexPos) * 0.016) * amt;
+        // Respiration expressive avant un grand saut ascendant (>= 4 demi-tons)
+        if (prev && Math.abs(n.rawT - prev.rawT) > 0.03 && n.m - prev.m >= 4) {
+          tShift += 0.014 * amt;
+          vShift += 0.045 * amt;
+          if (prev.rawD > 0.35 && prev.rawT + prev.rawD >= n.rawT - 0.03) {
+            prev._breathTrim = Math.max(prev._breathTrim || 0, Math.min(0.09, prev.rawD * 0.14) * amt);
+            breaths++;
+          }
+        }
+        // Respiration naturelle en fin de phrase tenue
+        if (!isPerc && !next && i === phrase.length - 1 && n.rawD >= 0.75) {
+          n._breathTrim = Math.max(n._breathTrim || 0, Math.min(0.08, n.rawD * 0.08) * amt);
+          breaths++;
+        }
       } else if (style === 'rubato') {
         vShift = (arch - 0.42) * 0.24 * amt + metricBoost * 0.6 * amt;
         // Légère accélération vers le sommet puis retenue sur la résolution
@@ -185,12 +223,12 @@ export function expressivePhrase(inputNotes, {
       }
 
       // Micro-humanisation organique déterministe
-      vShift += microDet(n.rawT, n.m, 1) * 0.028 * amt;
-      if (!isPerc && n.rawT > 0.04) tShift += microDet(n.rawT, n.m, 2) * 0.007 * amt;
+      vShift += microDet(n.rawT, n.m, 1) * (style === 'cinema' ? 0.022 : 0.028) * amt;
+      if (!isPerc && n.rawT > 0.04) tShift += microDet(n.rawT, n.m, 2) * (style === 'cinema' ? 0.006 : 0.007) * amt;
 
       // Respiration subtile en fin de phrase (avant silence ou phrase suivante)
       if (!isPerc && !next && i === phrase.length - 1 && n.rawD >= 0.4) {
-        vShift -= 0.04 * amt;
+        vShift -= (style === 'cinema' ? 0.055 : 0.04) * amt;
       }
 
       n._vDelta = (n._vDelta || 0) + vShift;
@@ -198,7 +236,36 @@ export function expressivePhrase(inputNotes, {
       n._dScale = dScale;
 
       // Gonflement CC11/CC1 sur les notes tenues des instruments à archet/vent
-      if (withCurves && isBowedOrWind && n.rawD >= 1.0) {
+      if (style === 'cinema') {
+        if (withCurves && isBowedOrWind && n.rawD >= 1.25) {
+          const b0 = clipStart + n.rawT;
+          const bRise = clipStart + n.rawT + n.rawD * 0.22;
+          const bMid = clipStart + n.rawT + n.rawD * (n === apex ? 0.52 : 0.58);
+          const bFall = clipStart + n.rawT + n.rawD * 0.84;
+          const bEnd = clipStart + Math.min(clipLen, n.rawT + n.rawD);
+          const isLast = i === phrase.length - 1;
+          const baseE = clamp(0.46 + (arch - 0.35) * 0.16 * amt, 0.28, 0.72);
+          const riseE = clamp(baseE + 0.15 * amt, 0.36, 0.88);
+          const peakE = clamp(baseE + (n === apex ? 0.36 : 0.30) * amt, 0.52, 0.98);
+          const fallE = clamp(baseE + (isLast ? 0.04 : 0.11) * amt, 0.32, 0.86);
+          const tailE = clamp(baseE - (isLast ? 0.14 : 0.05) * amt, 0.24, 0.78);
+          exprPoints.push(
+            { b: r6(b0), v: +baseE.toFixed(3) },
+            { b: r6(bRise), v: +riseE.toFixed(3) },
+            { b: r6(bMid), v: +peakE.toFixed(3) },
+            { b: r6(bFall), v: +fallE.toFixed(3) },
+            { b: r6(bEnd), v: +tailE.toFixed(3) },
+          );
+          const baseM = clamp(0.30 + arch * 0.24 * amt, 0.18, 0.72);
+          const peakM = clamp(baseM + (n === apex ? 0.30 : 0.22) * amt, 0.34, 0.96);
+          modPoints.push(
+            { b: r6(b0), v: +baseM.toFixed(3) },
+            { b: r6(bMid), v: +peakM.toFixed(3) },
+            { b: r6(bEnd), v: +(baseM * (isLast ? 0.84 : 0.92)).toFixed(3) },
+          );
+          swells++;
+        }
+      } else if (withCurves && isBowedOrWind && n.rawD >= 1.0) {
         const b0 = clipStart + n.rawT;
         const bMid = clipStart + n.rawT + n.rawD * (style === 'epique' ? 0.65 : 0.52);
         const bEnd = clipStart + Math.min(clipLen, n.rawT + n.rawD);
@@ -254,3 +321,73 @@ export function restoreOriginalPhrase(inputNotes) {
     d: Number.isFinite(n.rawD) ? r6(n.rawD) : n.d,
   }));
 }
+
+const MAX_AUTO_POINTS = 50000;
+
+function mergeAutoCurve(existing, generated, ranges) {
+  const inRanges = b => ranges.some(([a, z]) => b >= a && b <= z);
+  const kept = (existing || []).filter(p => Number.isFinite(p?.b) && !inRanges(p.b));
+  const merged = kept.concat(generated).sort((a, b) => a.b - b.b);
+  const out = [];
+  for (const p of merged) {
+    if (out.length && Math.abs(out[out.length - 1].b - p.b) < 0.025) out[out.length - 1] = p;
+    else out.push(p);
+  }
+  if (out.length <= MAX_AUTO_POINTS) return out;
+  const step = out.length / MAX_AUTO_POINTS;
+  const bounded = [];
+  for (let i = 0; i < MAX_AUTO_POINTS; i++) bounded.push(out[Math.floor(i * step)]);
+  return bounded;
+}
+
+/**
+ * Applique expressivePhrase de façon non destructive à tous les clips MIDI d'une piste
+ * et fusionne proprement les courbes CC11/CC1 dans track.auto.expr / track.auto.mod.
+ */
+export function applyExpressivePhraseToTrack(song, trackId, styleId = 'cinema', { amount = 0.78, withCurves = true } = {}) {
+  const track = song?.tracks?.find(t => t.id === trackId);
+  if (!track) return { clips: 0, phrases: 0, swells: 0, breaths: 0 };
+  const meterNum = parseInt(String(song?.meter || '').split('/')[0], 10);
+  const beatsPerBar = Number.isFinite(meterNum) && meterNum > 0 ? meterNum : (BEATS_PER_BAR || 4);
+  const style = PHRASE_STYLES.some(s => s.id === styleId) ? styleId : 'cinema';
+
+  let clips = 0, phrases = 0, swells = 0, breaths = 0;
+  const allExpr = [], allMod = [];
+  const exprRanges = [], modRanges = [];
+
+  for (const c of (track.clips || [])) {
+    if (c.audio || !c.notes?.length) continue;
+    const res = expressivePhrase(c.notes, {
+      style,
+      clipStart: c.start,
+      clipLen: c.len,
+      instId: track.inst,
+      beatsPerBar,
+      amount,
+      withCurves,
+    });
+    c.notes = res.notes;
+    clips++;
+    phrases += res.stats.phrases;
+    swells += res.stats.swells;
+    breaths += res.stats.breaths;
+    const range = [c.start - 1e-4, c.start + c.len + 1e-4];
+    if (withCurves && res.exprPoints.length) {
+      exprRanges.push(range);
+      allExpr.push(...res.exprPoints);
+    }
+    if (withCurves && res.modPoints.length) {
+      modRanges.push(range);
+      allMod.push(...res.modPoints);
+    }
+  }
+
+  if (withCurves && (allExpr.length || allMod.length)) {
+    track.auto = track.auto || {};
+    if (allExpr.length) track.auto.expr = mergeAutoCurve(track.auto.expr, allExpr, exprRanges);
+    if (allMod.length) track.auto.mod = mergeAutoCurve(track.auto.mod, allMod, modRanges);
+  }
+
+  return { clips, phrases, swells, breaths };
+}
+

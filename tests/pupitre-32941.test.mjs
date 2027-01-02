@@ -216,9 +216,9 @@ function makeWav16(samples, sr = 44100, { smplUnity = null, smplPitchFrac = 0, l
   return buf;
 }
 
-test('Version bumped to 5.9.2 / 230', () => {
-  assert.equal(APP_VERSION, '5.9.2');
-  assert.equal(APP_VERSION_CODE, 230);
+test('Version bumped to 5.10.0 / 231', () => {
+  assert.equal(APP_VERSION, '5.10.0');
+  assert.equal(APP_VERSION_CODE, 231);
 });
 
 test('Lot 1: Auto-makeup RMS calibration (-16 dBFS target, [0..+14 dB] clamp, anti-clipping, manual override)', () => {
@@ -339,7 +339,11 @@ test('Lot 6: Strict non-repeating Round-Robin & synthetic Micro-Round-Robin', ()
   const mrrHigh = microRoundRobin({ seqLength: 1, isPercussion: false, velocity: 110 / 127 });
   assert.equal(mrrHigh.startOffsetMs, 0);
   const mrrPerc = microRoundRobin({ seqLength: 1, isPercussion: true, velocity: 50 / 127 });
-  assert.equal(mrrPerc.active, false);
+  assert.equal(mrrPerc.active, true);
+  assert.ok(mrrPerc.detuneCents >= -5.5 && mrrPerc.detuneCents <= 5.5);
+  assert.ok(mrrPerc.cutoffJitter >= 0.94 && mrrPerc.cutoffJitter <= 1.06);
+  assert.equal(mrrPerc.startOffsetMs, 0);
+  assert.equal(microRoundRobin({ seqLength: 2, isPercussion: false, velocity: 50 / 127 }).active, false);
 });
 
 test('Lot 7: Release trigger natural decay attenuation (4.5 dB/s capped at 18 dB)', () => {
