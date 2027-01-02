@@ -279,11 +279,17 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
   const P=sceneProfile(config.scene);
   const gap=last?at-last.at:10;
   const leap=last&&midi-last.midi>=5&&velocity>.66?.58:0;
-  const crest=config.frisson&&last&&gap>.035&&gap<1.8?Math.min(1,Math.max(velocity>.74?Math.max(0,velocity-last.vel)*3.8:0,leap)):0;
-  // Re-evaluate articulation in seconds after the tempo map has been applied.
-  chord=!!(chord||n?.chord||gap<.045);
-  n=nuance(last,midi,at,dur,velocity,n?.amount??config.amount,config.scene,chord,n?.ending||false,n?.climax??crest,!!config.detached);
-  if(at<lastPulse+.028){
+  const crest=config.frisson&&last&&gap>.018&&gap<1.8?Math.min(1,Math.max(velocity>.74?Math.max(0,velocity-last.vel)*3.8:0,leap)):0;
+  const simultaneous=gap<.018;
+  // Preserve full score context when n already comes from scoreEmotion() instead of clobbering it.
+  if(n&&n.fromScore){
+   chord=!!(chord||n.chord||simultaneous);
+   if(chord&&!n.chord)n={...n,chord:true,vibPeak:Math.min(n.vibPeak??.04,.04)};
+  }else{
+   chord=!!(chord||n?.chord||simultaneous);
+   n=nuance(last,midi,at,dur,velocity,n?.amount??config.amount,config.scene,chord,n?.ending||false,n?.climax??crest,!!config.detached,config.family);
+  }
+  if(at<lastPulse+.014){
    if(last)last.chord=true;
    // Smoothly quiet bus vibrato when a simultaneous chord note arrives so chords stay pure
    try{motion.gain.cancelScheduledValues(at);target(motion.gain,.04,at,.05);}catch(_){}
@@ -292,7 +298,7 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
   const prevCadence=last?.cadence??Math.min(1.2,dur<60?dur:.6);
   const cadence=gap<2.5?prevCadence*.52+Math.min(1.5,gap)*.48:Math.min(1.2,dur<60?dur:.6);
   last={at,midi,end:at+dur,vel:velocity,chord,cadence};lastPulse=at;
-  const kick=config.frisson?n.climax*n.amount:0;
+  const kick=config.frisson?(n.climax||0)*(n.amount||0):0;
   const agility=n.agility||0,lyric=1-agility,cantabile=n.cantabile||0;
   pressure=overload?.55:1;
 
@@ -300,16 +306,14 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
   for(const p of dynamic){if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(at);else p.cancelScheduledValues(at);}
 
   // 1. Sympathetic wood-body bloom: smooth phrase-scale chest depth on climaxes & sustained cantabile notes
-  const bodyBloom=Math.min(3.2,(1.35+P.duckDb*.6)*kick+.72*n.amount*cantabile);
+  const bodyBloom=Math.min(3.2,(1.35+P.duckDb*.6)*kick+.72*(n.amount||0)*cantabile);
   target(resonance.gain,bodyBloom,at,.18);
   if(bodyBloom>.05&&dur<60&&dur>=.45)target(resonance.gain,0,at+Math.min(.95,dur*.85),.38);
 
-  // 2. Organic human vibrato: smooth handoff on held-to-fast transitions (never a sudden 40 ms cliff!),
-  //    suppressed on chords and rapid passages, singing in warmly after vibDelay on lyrical sustains.
+  // 2. Organic human vibrato: smooth handoff on held-to-fast transitions, suppressed on chords & rapid passages.
   const vibDelay=Number.isFinite(n.vibDelay)?n.vibDelay:P.vibDelay;
   const vibPeak=chord?.04:(Number.isFinite(n.vibPeak)?n.vibPeak:P.vibPeak);
   if(chord||agility>.55){
-   // Gently glide vibrato down over 110 ms so an outgoing held note finishes naturally without a cut
    target(motion.gain,chord?.04:Math.min(.14,vibPeak),at,.11);
   } else {
    const rest=n.connected?.48:.06;
@@ -317,33 +321,37 @@ export function makeEmotionBus(ctx,id,config,economy=false,hallTarget=null){
    target(motion.gain,vibPeak,at+Math.min(dur*.52,vibDelay),.26);
   }
 
-  // 3. Phrase-scale Acoustic Air Tilt & Messa di Voce (slow 180-420 ms breathing — ZERO synth VCF pumping):
-  const targetVeil=clamp(activeColors.veilHz+(n.filterLift||0)+kick*2000+agility*1400,2600,18500);
+  // 3. Phrase-scale Acoustic Air Tilt & Messa di Voce (+1.8..+2.8 dB swell, dynamic veil opening +20..35%):
+  const dynamicVeilOpen=1+(n.amount||0)*(.22*Math.max(0,n.dir||0)*lyric+.30*(n.climax||0));
+  const targetVeil=clamp(activeColors.veilHz*dynamicVeilOpen+(n.filterLift||0)+kick*1800+agility*1200,2600,18500);
   target(veil.frequency,targetVeil,at,.20);
 
-  const baseArc=n.shine*.55*lyric+agility*.25*n.amount;
+  const baseArc=Math.min(2.8,(n.shine||0)*.58*lyric+agility*.25*(n.amount||0));
   target(arc.gain,baseArc,at,.14);
-  if(cantabile>.25&&dur>=.38){
-   // True messa di voce: gentle breath onset & real dynamic bloom into the heart of a sustained note
-   const peakAt=at+Math.min(dur*.45,.52);
-   target(surge.gain,1-.06*n.amount*cantabile,at,.05);
-   target(arc.gain,Math.min(3.5,baseArc+n.swell*1.4+kick*.85),peakAt,.32);
-   target(surge.gain,1+.16*n.amount*cantabile+.12*kick,peakAt,Math.min(.42,Math.max(.22,dur*.38)));
+  const endingDip=n.ending&&lyric>.35?Math.pow(10,-(0.9+0.3*(n.amount||0))/20):1;
+  if(cantabile>.22&&dur>=.35){
+   // Audible messa di voce: gentle breath onset & expressive dynamic bloom (+1.8 to +2.8 dB on sustained climaxes)
+   const peakAt=at+Math.min(dur*.45,.50);
+   const swellBoost=Math.min(.34,(n.swell||0)*(.14+.16*(n.climax||0))+.22*kick);
+   const surgeTarget=1+Math.max(swellBoost,.12*(n.amount||0)*cantabile+.22*kick);
+   target(surge.gain,1-.05*(n.amount||0)*cantabile,at,.05);
+   target(arc.gain,Math.min(2.8,baseArc+(n.swell||0)*1.35+kick*.95+Math.max(0,n.dir||0)*.45*(n.amount||0)),peakAt,.30);
+   target(surge.gain,surgeTarget,peakAt,Math.min(.40,Math.max(.20,dur*.36)));
   } else {
-   // Direct signal stays 100% continuous (no onset ducking!) during agile/rapid passages
-   target(surge.gain,1,at,.09);
+   // Continuous direct signal during agile passages; subtle -0.9..-1.2 dB exhale on short phrase endings
+   target(surge.gain,n.ending?endingDip:1,at,.09);
   }
 
   // 4. Acoustic Hall Radiance: continuous early reflections (ZERO 6 ms desk dip!) & smooth climax bloom
-  target(bloom.gain,1+.72*kick+(n.ending&&lyric>.35?.45*n.amount:0),.001+at,.22);
+  target(bloom.gain,1+.72*kick+(n.ending&&lyric>.35?.45*(n.amount||0):0),.001+at,.22);
   target(open.gain,pressure*(1+.22*kick),at,.16);
 
   // 5. Phrase-ending natural exhale ONLY on genuine phrase endings or long sustained notes (NEVER between fast notes!)
   if(dur<60&&(n.ending||dur>=.55)&&agility<.45){
    const exhaleAt=at+Math.max(.32,dur*.88);
-   target(arc.gain,-.32*n.amount*lyric,exhaleAt,.36);
-   target(veil.frequency,activeColors.veilHz,exhaleAt,.40);
-   target(surge.gain,1,exhaleAt,.32);
+   target(arc.gain,-.38*(n.amount||0)*lyric,exhaleAt,.34);
+   target(veil.frequency,n.ending?clamp(activeColors.veilHz*.92,2400,18500):activeColors.veilHz,exhaleAt,.38);
+   target(surge.gain,n.ending?endingDip:1,exhaleAt,.30);
    target(motion.gain,.10,at+dur,.28);
    target(bloom.gain,1,at+dur+.26,.44);
   }

@@ -172,15 +172,17 @@ test('5.5 Lot 0.2: usableOverlap & retireTake coordinate overlap without energy 
   assert.ok(Math.abs(holeDb) < 0.01, `Expected ~0 dB at handoff, got ${holeDb.toFixed(2)} dB`);
 });
 
-test('5.5 Lot 0.3: slidePlan has continuous smooth taper across 4 -> 5 semitones (no 400 -> 35 cliff)', () => {
+test('5.5 Lot 0.3: slidePlan keeps shared glide <=4st and incoming-only approach >4st (no opposing dissonance)', () => {
   const p4 = slidePlan('port', 4, 0.6, 0.8, { vel: 0.7 });
   const p5 = slidePlan('port', 5, 0.6, 0.8, { vel: 0.7 });
   const p7 = slidePlan('port', 7, 0.6, 0.8, { vel: 0.7 });
   const p12 = slidePlan('port', 12, 0.6, 0.8, { vel: 0.7 });
   assert.equal(p4.cents, 400);
-  assert.ok(p5.cents >= 260 && p5.cents < 400, `Expected smooth 5-semitone slide, got ${p5.cents}`);
-  assert.ok(p5.oldCents >= 250 && p5.oldCents < 400);
-  assert.ok(p7.cents < p5.cents && p12.cents < p7.cents);
+  assert.equal(p4.shared, true);
+  assert.equal(p5.oldCents, 0);
+  assert.equal(p5.shared, false);
+  assert.ok(p5.cents > 0 && p5.cents <= 100, `Expected subtle incoming 5-semitone approach, got ${p5.cents}`);
+  assert.ok(p7.cents <= p5.cents && p12.cents <= p7.cents);
   // Recorded legato or explicit authored glide must not double-slide
   assert.equal(slidePlan('port', 3, 0.6, 0.8, { recordedInterval: true }), null);
   assert.equal(slidePlan('port', 3, 0.6, 0.8, { authoredGlide: true }), null);
@@ -760,9 +762,9 @@ test('5.5.2 Anti-saturation: polyDensityGain, first-miss disk repair, high-RAM r
   // Solo and legato transitions stay at full unity; dense polyphonic stacks on imported banks scale smoothly
   assert.equal(polyDensityGain(1, true), 1);
   assert.equal(polyDensityGain(2, true), 1);
-  assert.ok(polyDensityGain(8, true) < 0.65 && polyDensityGain(8, true) > 0.5);
-  assert.equal(polyDensityGain(19, true), 0.45);
-  assert.ok(polyDensityGain(8, false) > polyDensityGain(8, true));
+  assert.ok(polyDensityGain(8, true) < 0.75 && polyDensityGain(8, true) > 0.65);
+  assert.equal(polyDensityGain(19, true), 0.58);
+  assert.ok(polyDensityGain(8, false) >= polyDensityGain(8, true));
 
   // High-RAM tablet context keeps 10 MB Slinky Violin stereo regions resident without disk gaps
   const highCtx = { state: 'running', residentBudgetBytes: 180 * 1048576, supports: () => true };
@@ -801,7 +803,7 @@ test('5.5.2 Live Play Emotion Pad: 1-tap return from Settings/Stage/Tabs and pea
   const { colors, SCENES } = await import(root + 'emotion.js');
   for (const scene of Object.keys(SCENES)) {
     const c = colors({ family: 'cordes', scene }, 1);
-    assert.ok(c.dry < 0.88, `Scene ${scene} must compensate dry headroom`);
+    assert.ok(c.dry >= 0.955 && c.dry <= 1, `Scene ${scene} must preserve loudness without dry drop`);
     assert.ok(c.harmonics <= 0.18, `Scene ${scene} harmonics stay silky`);
   }
   class StubEl extends EventTarget {
@@ -873,7 +875,9 @@ test('5.5.3 Emotion scenes acoustic DNA: distinct signatures, natural instrument
   assert.ok(vlnRichter.bodyHz > vclRichter.bodyHz + 50, 'Violin body center must sit higher than Cello');
   assert.ok(vlnRichter.focusHz > vclRichter.focusHz + 700, 'Violin focus must sit higher than Cello');
   assert.ok(vlnRichter.vibRate > vclRichter.vibRate, 'Violin vibrato breathes faster than Cello');
-  assert.ok(vlnRichter.air < 0 && vlnRichter.veilHz < 6500, 'Richter must apply genuine felt damping');
+  assert.ok(vlnRichter.air >= 0 && vlnRichter.veilHz >= 10000, 'Richter default must keep natural upper harmonics open');
+  const vlnNord = colors({ inst: 'pk_user_50cb', name: 'Slinky Violin', family: 'cordes', scene: 'nord' }, 1);
+  assert.ok(vlnNord.air < 0 && vlnNord.veilHz < 6500, 'Nord scene provides genuine felt damping');
 
   // Every pair of scenes has a clearly distinct acoustic signature
   const signatures = new Set();
@@ -1113,7 +1117,7 @@ test('5.5.6 Imported loudness/presence & organic acoustic Emotion engine: limite
   // 4. Organic Emotion Engine: proud direct dry core, zero synthetic chorus wash, zero harsh waveshaper IMD, human-scale vibrato, and chord vibrato suppression
   for (const scene of Object.keys(SCENES)) {
     const c = colors({ inst: 'pk_user_50cb', name: 'Slinky Violin', family: 'cordes', scene }, 1);
-    assert.ok(c.dry >= 0.78 && c.dry < 0.88, `Scene ${scene} must keep proud dry signal (0.78..0.88), got ${c.dry}`);
+    assert.ok(c.dry >= 0.955 && c.dry <= 1, `Scene ${scene} must preserve proud dry signal (>=0.955), got ${c.dry}`);
     assert.ok(c.width <= 0.36, `Scene ${scene} early-reflection width must stay acoustic (<=0.36, never chorus wash), got ${c.width}`);
     assert.ok(c.harmonics <= 0.036, `Scene ${scene} wood warmth must stay subtle (<=0.036, zero IMD buzz), got ${c.harmonics}`);
     assert.ok(c.vibrato <= 6.0, `Scene ${scene} vibrato must stay human-scale (<=6 cents), got ${c.vibrato}`);

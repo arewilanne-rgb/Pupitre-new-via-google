@@ -1,5 +1,16 @@
 // Measure once per decoded buffer. Never normalize individual notes or change PCM.
-const maxima=new Map(), measured=new WeakMap(), history=new Map();
+const maxima=new Map(), regionPeaks=new Map(), measured=new WeakMap(), history=new Map();
+const MAX_REGION_PEAKS=64;
+function representativePeak(name){
+ const max=maxima.get(name);
+ if(!max)return null;
+ const map=regionPeaks.get(name);
+ if(!map||map.size<4)return max;
+ const vals=[...map.values()].sort((a,b)=>a-b);
+ const p90=vals[Math.min(vals.length-1,Math.floor((vals.length-1)*0.9))];
+ // Allow +3 dB above 90th-percentile region peak so one isolated ff sample does not cap the entire bank.
+ return Math.min(max,p90*Math.pow(10,3/20));
+}
 export function observePeak(name,region,buffer,disk){
  if(!buffer||!region||region.art==='__ir')return;
  let peak=measured.get(buffer);
@@ -20,29 +31,43 @@ export function observePeak(name,region,buffer,disk){
   measured.set(buffer,peak);
  }
  const weighted=peak*10**((region.volume||0)/20);
- if(Number.isFinite(weighted)&&weighted>0)maxima.set(name,Math.max(maxima.get(name)||0,weighted));
+ if(Number.isFinite(weighted)&&weighted>0){
+  maxima.set(name,Math.max(maxima.get(name)||0,weighted));
+  let map=regionPeaks.get(name);
+  if(!map){map=new Map();regionPeaks.set(name,map);}
+  const rKey=region.id!=null?String(region.id):'r'+map.size;
+  const prevReg=map.get(rKey);
+  if(prevReg===undefined||weighted>prevReg){
+   if(prevReg===undefined&&map.size>=MAX_REGION_PEAKS)map.delete(map.keys().next().value);
+   map.set(rKey,weighted);
+  }
+ }
 }
-export function clearProtection(name){maxima.delete(name);for(const [k,v] of history)if(v.name===name)history.delete(k);}
+export function clearProtection(name){
+ if(name){maxima.delete(name);regionPeaks.delete(name);for(const [k,v] of history)if(v.name===name)history.delete(k);return;}
+ maxima.clear();regionPeaks.clear();history.clear();
+}
 export function protectedBankDb(name,requested,options={}){
- const max=maxima.get(name);
- const external=!!(max||options.external||String(name).startsWith('pk_ext_'));
+ const rep=representativePeak(name);
+ const external=!!(rep||options.external||String(name).startsWith('pk_ext_'));
  if(!external)return requested;
  const {mode='auto',boost=false,track='',insertDb=0,masterDb=0,hasLimiter=false}=options;
- const sourcePeakDb=max?20*Math.log10(max):null;
+ const sourcePeakDb=rep?20*Math.log10(rep):null;
+ const effPeakDb=sourcePeakDb??-6;
  // A shared ceiling keeps the dynamic range between velocity layers intact.
- // Reserve only positive boosts downstream. Negative faders never invite extra gain.
- // When a dedicated per-track True-Peak Limiter (and optional soft boost comp) protects the bus,
- // allow controlled transient crest headroom so quiet high-crest banks reach orchestra loudness cleanly.
+ // When a dedicated per-track True-Peak Limiter (and optional boost comp+limiter) protects the bus,
+ // do not double-subtract masterDb and allow generous transient crest headroom (coherent with DB_RANGE=36).
  const reserve=hasLimiter
-  ?Math.max(0,insertDb)+Math.max(0,masterDb)*0.5
-  :Math.max(0,insertDb)+Math.max(0,masterDb)+(boost?2:0);
- const crestAllowance=hasLimiter?(boost?10:4.0):0;
- const peakLimit=-3-(sourcePeakDb??0)+crestAllowance;
- const capDb=hasLimiter
-  ?(boost?28:mode==='manual'?18:14)
-  :(mode==='manual'?14:12);
- const limit=Math.min(peakLimit,capDb)-reserve;
- const applied=Math.min(Number.isFinite(requested)?requested:0,limit);
+  ?Math.max(0,insertDb)*0.5
+  :Math.max(0,insertDb)+Math.max(0,masterDb);
+ const crestAllowance=hasLimiter?(boost?21:6):0;
+ const peakLimit=-3-effPeakDb+crestAllowance;
+ const capDb=boost?30:(mode==='manual'?18:14);
+ let limit=Math.min(peakLimit,capDb)-reserve;
+ const req=Number.isFinite(requested)?requested:0;
+ // Never return a negative ceiling that attenuates a positive gain request when peaks are <= -1 dBFS.
+ if(req>0&&effPeakDb<=-0.99)limit=Math.max(0,limit);
+ const applied=Math.min(req,limit);
  const key=JSON.stringify([track,name]);
  const previous=history.get(key);
  if(previous?.applied!==applied||previous?.requested!==requested||previous?.sourcePeakDb!==sourcePeakDb||previous?.reserve!==reserve||previous?.mode!==mode)
@@ -72,7 +97,7 @@ export function layerTrim(weights,options={}){
 export function polyDensityGain(concurrentVoices,imported=false){
  const n=Number.isFinite(concurrentVoices)?Math.max(1,concurrentVoices):1;
  if(n<=2)return 1;
- const exp=imported?.38:.25,floor=imported?.45:.62;
+ const exp=imported?.26:.25,floor=imported?.58:.62;
  return Math.max(floor,Math.pow(2/n,exp));
 }
 export function pruneNoteLayers(entries,{maxLayers=Infinity,keepSilent=false}={}){

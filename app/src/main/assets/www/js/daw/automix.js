@@ -332,8 +332,8 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
       if (byInst[t.inst] > 1 && r !== 'bass') pan = clamp(pan + (byInst[t.inst] % 2 ? 0.2 : -0.2) * Math.ceil((byInst[t.inst] - 1) / 2), -0.9, 0.9);
     }
     const baseRev = r === 'lead' ? 0.09 : r === 'bass' ? 0.06 : [0.09, 0.19, 0.33][zone];
-    const rev = space ? (authorAmb ? Math.min(baseRev, 0.05) : baseRev) : (t.tone?.rev || 0);
-    const stageD = depth && t.type !== 'audio' ? (authorAmb ? Math.min(STAGE_ZONE_DEPTHS[zone], 0.25) : STAGE_ZONE_DEPTHS[zone]) : undefined;
+    const rev = space ? (authorAmb ? Math.min(baseRev, 0.03) : baseRev) : (t.tone?.rev || 0);
+    const stageD = depth && t.type !== 'audio' ? (authorAmb ? Math.min(STAGE_ZONE_DEPTHS[zone], 0.18) : STAGE_ZONE_DEPTHS[zone]) : undefined;
     const kick = r === 'rhythm' && (/kick|grosse.caisse/i.test(t.name+' '+t.inst) ||
       Object.keys(I?.drumNames||{}).length && t.clips.some(c=>c.notes?.some(n=>n.m===35||n.m===36)));
     const manualEq=(t.fx||[]).some(f=>f.on!==false&&!isAutoMixFx(f)&&['peq','eq','meq'].includes(f.type));
@@ -363,7 +363,7 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
     const gap=gaps[Math.floor((gaps.length-1)*.5)];
     const margin={counter:2,harmony:4,bass:2,rhythm:2,fx:5}[roles[id]]??2;
     const trk=song.tracks.find(t=>t.id===id);
-    const maxRed=isImportedTrack(trk,inst(trk?.inst))?5:9;
+    const maxRed=isImportedTrack(trk,inst(trk?.inst))?4.5:9;
     const reduction=clamp(gap+margin,0,maxRed);
     gains[id]-=reduction;
     per[id].leadReduction=reduction;
@@ -435,6 +435,7 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
     const p = per[am.victim];
     if (!p || p.dynamicKey) continue;
     p.dynamicKey = { sourceId: am.keeper, frequency: am.frequency, depth: am.depthDb };
+    p.eq = (p.eq || []).slice(0, 2).map(e => ({ ...e, g: Math.max(-2.5, e.g) }));
   }
   return { per, masks, attackMasks, tips, bandNames: BAND_NAMES };
 }

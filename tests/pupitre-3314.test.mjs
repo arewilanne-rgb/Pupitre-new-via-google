@@ -15,14 +15,14 @@ test('Bowed Effigy conserve le départ de 120000 trames après le début de bouc
 test('Le gain du fondu reste continu au passage par zéro de la corrélation', () => {
   const a = sourceCrossfade(-.0001, 65), b = sourceCrossfade(0, 65);
   assert.ok(Math.abs(a.incoming[32] - b.incoming[32]) < .0001);
-  assert.equal(sourceCrossfade(-1, 65).incoming[32], .5);
-  assert.equal(sourceCrossfade(null, 65).outgoing[32], .5);
+  assert.ok(Math.abs(sourceCrossfade(-1, 65).incoming[32] - Math.SQRT1_2) < 1e-4);
+  assert.ok(Math.abs(sourceCrossfade(null, 65).outgoing[32] - Math.SQRT1_2) < 1e-4);
   assert.equal(sourceCrossfade(1, 65).incoming[64], 1);
 });
 
-test('Le fondu automatique préserve micros, couches étroites et courbes écrites', () => {
+test('Le fondu automatique préserve micros distincts, couches étroites et courbes écrites', () => {
   for (const pair of [
-    [{lovel:0,hivel:63,micBus:0},{lovel:64,hivel:127,micBus:0}],
+    [{lovel:0,hivel:63,micBus:0},{lovel:64,hivel:127,micBus:1}],
     [{lovel:0,hivel:110},{lovel:111,hivel:127}],
     [{lovel:0,hivel:63,behavior:{version:1,ops:[{op:'velocityFade',lo:58,hi:63}]}},{lovel:64,hivel:127}],
     [{lovel:0,hivel:63,behavior:{version:1,ops:Array.from({length:32},()=>({op:'gain'}))}},{lovel:64,hivel:127}],
@@ -31,6 +31,9 @@ test('Le fondu automatique préserve micros, couches étroites et courbes écrit
     autoVelocityCrossfade(pair);
     assert.deepEqual(pair,expected);
   }
+  const sameMic = [{lovel:0,hivel:63,micBus:0},{lovel:64,hivel:127,micBus:0}];
+  autoVelocityCrossfade(sameMic);
+  assert.ok(sameMic[0].behavior && sameMic[1].behavior, 'Deux couches du même micBus reçoivent un fondu de vélocité');
 });
 
 test('Une attaque faible à −63 dBFS est conservée, le silence réel est détecté', () => {

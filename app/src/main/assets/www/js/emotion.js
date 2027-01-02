@@ -5,10 +5,11 @@
 const unit=x=>Number.isFinite(x)?Math.max(0,Math.min(1,x)):0;
 const lin=db=>10**(db/20);
 const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
+const smoothstep=(e0,e1,x)=>{const t=clamp((x-e0)/(e1-e0||1e-6),0,1);return t*t*(3-2*t);};
 
 // [name, desc, vib, wide, space, air, bow, bass] — preserved tuple shape for UI and tests.
 export const SCENES=Object.freeze({
- richter:['Richter','Chambre de bois, micro ruban proche, archet feutré et vibrato tardif',.72,.34,.36,-.18,.82,.26],
+ richter:['Richter','Chambre de bois, micro ruban proche, archet chaleureux et vibrato tardif',.72,.38,.36,.10,.86,.26],
  nord:['Épopée nordique','Grande salle nordique, assise grave profonde et réverbération veloutée',.44,.82,.78,-.45,.56,.94],
  wonder:['Émerveillement','Salle lumineuse, soie aérienne, halo cristallin et phrasé suspendu',.58,.78,.86,.95,.54,.18],
  drama:['Tragédie','Soliste au premier plan, présence d’archet tendue et vibrato passionné',.92,.56,.68,.30,.96,.48],
@@ -23,20 +24,20 @@ export const SCENES=Object.freeze({
 // human-scale vibrato phrasing, crossfaded acoustic room geometry, FDN/IR hall tail, and phrase contour.
 export const SCENE_PROFILES=Object.freeze({
  richter:Object.freeze({
-  bodyMul:.96,bodyDb:2.2,bodyQ:.72,
-  focusMul:.94,focusDb:-.8,focusQ:.85,
-  airDb:-1.8,veilHz:5800,veilLift:3600,
-  vibRate:4.35,vibDelay:.40,vibPeak:.85,
-  tapL:.015,tapR:.024,tapLp:3800,roomScale:.62,
-  fdnDecay:1.60,fdnHigh:.40,fdnMotion:.24,irSize:1.15,irTone:.34,
-  driftHz:.14,driftMul:.42,roomGain:.22,harmonics:0,
-  attackMul:1.26,releaseMul:1.30,duckDb:.18,glideMin:.22,
-  colorShift:-.10
+  bodyMul:.96,bodyDb:1.8,bodyQ:.72,
+  focusMul:.98,focusDb:.6,focusQ:.85,
+  airDb:.4,veilHz:11200,veilLift:3200,
+  vibRate:4.35,vibDelay:.40,vibPeak:.92,
+  tapL:.015,tapR:.024,tapLp:5600,roomScale:.64,
+  fdnDecay:1.60,fdnHigh:.48,fdnMotion:.24,irSize:1.15,irTone:.44,
+  driftHz:.14,driftMul:.48,roomGain:.22,harmonics:0,
+  attackMul:1.22,releaseMul:1.30,duckDb:.16,glideMin:.22,
+  colorShift:.08
  }),
  nord:Object.freeze({
   bodyMul:.80,bodyDb:3.0,bodyQ:.68,
   focusMul:.90,focusDb:-.7,focusQ:.80,
-  airDb:-1.6,veilHz:6400,veilLift:3600,
+  airDb:-1.6,veilHz:4600,veilLift:3600,
   vibRate:4.05,vibDelay:.30,vibPeak:.78,
   tapL:.034,tapR:.054,tapLp:3400,roomScale:1.24,
   fdnDecay:3.25,fdnHigh:.34,fdnMotion:.30,irSize:2.34,irTone:.28,
@@ -57,14 +58,14 @@ export const SCENE_PROFILES=Object.freeze({
  }),
  drama:Object.freeze({
   bodyMul:.96,bodyDb:1.8,bodyQ:.80,
-  focusMul:1.00,focusDb:2.4,focusQ:1.00,
-  airDb:1.0,veilHz:11200,veilLift:3800,
-  vibRate:5.45,vibDelay:.09,vibPeak:1.10,
+  focusMul:1.00,focusDb:2.6,focusQ:1.00,
+  airDb:1.2,veilHz:12000,veilLift:3800,
+  vibRate:5.45,vibDelay:.09,vibPeak:1.12,
   tapL:.025,tapR:.041,tapLp:5400,roomScale:.96,
   fdnDecay:2.40,fdnHigh:.52,fdnMotion:.30,irSize:1.73,irTone:.50,
   driftHz:.18,driftMul:.64,roomGain:.27,harmonics:0,
   attackMul:.94,releaseMul:1.20,duckDb:.20,glideMin:.16,
-  colorShift:.14
+  colorShift:.16
  }),
  cathedral:Object.freeze({
   bodyMul:.92,bodyDb:1.6,bodyQ:.70,
@@ -79,8 +80,8 @@ export const SCENE_PROFILES=Object.freeze({
  }),
  hero:Object.freeze({
   bodyMul:1.06,bodyDb:2.2,bodyQ:.78,
-  focusMul:1.02,focusDb:2.3,focusQ:.88,
-  airDb:2.1,veilHz:16000,veilLift:2000,
+  focusMul:1.02,focusDb:2.4,focusQ:.88,
+  airDb:2.2,veilHz:16000,veilLift:2000,
   vibRate:5.05,vibDelay:.15,vibPeak:.90,
   tapL:.021,tapR:.035,tapLp:7200,roomScale:.94,
   fdnDecay:1.95,fdnHigh:.64,fdnMotion:.26,irSize:1.40,irTone:.62,
@@ -111,10 +112,10 @@ export const SCENE_PROFILES=Object.freeze({
   colorShift:.04
  }),
  peak:Object.freeze({
-  bodyMul:.90,bodyDb:2.5,bodyQ:.72,
-  focusMul:1.04,focusDb:2.0,focusQ:.84,
-  airDb:2.6,veilHz:17000,veilLift:1400,
-  vibRate:5.35,vibDelay:.12,vibPeak:1.02,
+  bodyMul:.90,bodyDb:2.0,bodyQ:.72,
+  focusMul:1.04,focusDb:1.8,focusQ:.84,
+  airDb:2.8,veilHz:17000,veilLift:1400,
+  vibRate:5.35,vibDelay:.12,vibPeak:1.06,
   tapL:.032,tapR:.052,tapLp:7800,roomScale:1.34,
   fdnDecay:3.55,fdnHigh:.72,fdnMotion:.34,irSize:2.56,irTone:.68,
   driftHz:.19,driftMul:.92,roomGain:.35,harmonics:0,
@@ -123,7 +124,7 @@ export const SCENE_PROFILES=Object.freeze({
  })
 });
 
-// Fine-grained acoustic archetype per instrument so Slinky Violin, Cello, Horn, Piano, Choir, etc.
+// Fine-grained acoustic archetype per instrument so solo strings, cello, horn, piano, choir, etc.
 // receive natural, idiomatic EQ centers, human-scale vibrato depth, veil ceilings, and room proportions.
 const ARCHETYPES=Object.freeze({
  violin:  {bodyHz:210,focusHz:2750,airHz:9800,veilBase:6400,vibDepth:5.2,vibRateMul:1.08,warmMul:.95,presMul:1.00,airMul:1.00,roomMul:1.00,widthMul:1.00},
@@ -156,7 +157,7 @@ export function instrumentArchetype(config={}){
  if(fam==='percu')return 'drum';
  if(fam==='voix')return 'voice';
  if(fam==='synthe')return 'synth';
- // Name/ID matching handles imported SFZ/Decent banks (e.g., Slinky Violin, DK Solo Cello Spurs)
+ // Name/ID matching handles imported SFZ/Decent banks
  if(/contra|double.?bass|upright|\bcb\b/.test(hint))return 'bass';
  if(/cello|violoncelle|\bvc\b/.test(hint))return 'cello';
  if(/viola|\bvla\b|\balto\b(?!.*(fl|sax))/.test(hint))return 'viola';
@@ -203,15 +204,18 @@ export function emotionConfig(t,family,extra={}){
  };
 }
 
-export function nuance(prev,midi,at,duration,velocity,amount,scene,chord=false,ending=false,climax=0,detached=false){
+const NO_GLIDE_FAMILIES=new Set(['claviers','piano','keys','organ','pincees','harp','plucked','percu','drum']);
+
+export function nuance(prev,midi,at,duration,velocity,amount,scene,chord=false,ending=false,climax=0,detached=false,family=''){
  const e=unit(amount),gap=prev?at-prev.at:Infinity;
  const silence=prev&&Number.isFinite(prev.end)?at-prev.end:gap;
- // Real overlap continuity: a held note of ANY duration (2 s, 5 s...) transitioning seamlessly to a
- // new note while still sounding remains connected (fixes the old 1.38 s continuity cutoff).
- const overlapped=!!prev&&silence<=.085&&gap>.035;
- const nearInTime=gap>.035&&gap<1.38;
+ // Real overlap continuity: smoothstep window aligned up to 90 ms (eliminates 0.065 vs 0.085 cliff).
+ const overlapped=!!prev&&silence<=.09&&gap>.018;
+ const nearInTime=gap>.018&&gap<1.38;
  const delta=(overlapped||nearInTime)&&!chord&&!prev?.chord?midi-prev.midi:0;
- const connected=!detached&&!!delta&&Math.abs(delta)<=12&&silence<=.065&&gap>=.05;
+ const canLink=!detached&&!!delta&&Math.abs(delta)<=12&&gap>=.018;
+ const connectedAmount=canLink?round3(1-smoothstep(.025,.09,Math.max(0,silence))):0;
+ const connected=connectedAmount>.15;
  const knownDur=duration<60;
  const prevHeldLen=prev?Math.max(0,Math.min(gap,Number.isFinite(prev.end)?prev.end-prev.at:gap)):0;
  // Continuous speed/agility index (0 = lyrical/cantabile ... 1 = fast/virtuosic)
@@ -231,7 +235,7 @@ export function nuance(prev,midi,at,duration,velocity,amount,scene,chord=false,e
  // tender cantabile bow/breath entry only on sustained slow notes or true phrase openings.
  const slowPhraseOpen=(!connected&&silence>.18);
  const lyricalAttack=connected
-  ?.18*bow*lyric
+  ?.18*bow*lyric*connectedAmount
   :(slowPhraseOpen?(P.attackMul-1)*.72+.10-.18*bass:(P.attackMul-1)*.45-.14*velocity);
  const agileAttack=-.16*agility;
  const attack=Math.max(.68,1+e*(lyricalAttack*lyric+agileAttack));
@@ -239,17 +243,28 @@ export function nuance(prev,midi,at,duration,velocity,amount,scene,chord=false,e
  // Release: tidy in fast runs so consecutive notes stay articulate; blooming on lyrical endings.
  const release=1+e*(ending&&lyric>.4?.46*space+(P.releaseMul-1)*.5:connected?.12*lyric+.04:.06*lyric);
 
- return {amount:e,chord,delta,connected,ending,climax,slow,dir,agility,cantabile,heldToFast,
-  // Never force portamento onto a fast incoming note (prevents pitch bend & dip after held notes)
-  glide:connected&&Math.abs(delta)<=4&&slow>.3&&bow*e>.29&&agility<=.25&&(!knownDur||duration>=.32),
+ // Strict family guard + continuous glideAmount [0..1] (smoothstep over interval, gap, duration, agility).
+ const famKey=String(typeof family==='object'&&family?family.family||family.archetype||'':family||'').toLowerCase();
+ const noGlide=NO_GLIDE_FAMILIES.has(famKey);
+ const absDelta=Math.abs(delta);
+ const distSmooth=absDelta>=1?(1-smoothstep(3.5,5.5,absDelta)):0;
+ const gapSmooth=smoothstep(.14,.32,gap);
+ const durSmooth=knownDur?smoothstep(.24,.38,duration):1;
+ const agilitySmooth=1-smoothstep(.15,.35,agility);
+ const bowSmooth=smoothstep(.22,.36,bow*e);
+ const glideAmount=noGlide?0:round3(connectedAmount*distSmooth*gapSmooth*durSmooth*agilitySmooth*bowSmooth);
+ const glide=!noGlide&&glideAmount>.25&&absDelta<=4;
+
+ return {amount:e,chord,delta,connected,connectedAmount,ending,climax,slow,dir,agility,cantabile,heldToFast,
+  glide,glideAmount,
   attack,
   release,
   // Keep direct note level proud and responsive; subtle phrase arc without onset ducking
-  level:lin(e*(.82*dir*lyric+.58*lift+.50*climax-P.duckDb*.28*lyric)),
-  shine:e*(.75*dir*lyric+lift*.85+air*.28+P.colorShift*.24),
-  swell:e*cantabile*(.52+.54*vib),
-  filterLift:e*P.veilLift*(.38*lift+.52*climax+.22*Math.max(0,dir)*lyric),
-  vibDelay:P.vibDelay*(connected?.52:1),
+  level:lin(e*(.86*dir*lyric+.62*lift+.55*climax-P.duckDb*.24*lyric)),
+  shine:e*(.80*dir*lyric+lift*.90+air*.30+P.colorShift*.24),
+  swell:e*cantabile*(.58+.58*vib),
+  filterLift:e*P.veilLift*(.42*lift+.58*climax+.28*Math.max(0,dir)*lyric),
+  vibDelay:P.vibDelay*(1-.48*connectedAmount),
   vibPeak:P.vibPeak*(chord?.04:Math.max(.08,1-agility*.90)),
   vibRate:P.vibRate,
   depth:unit(e*(.38+.46*space+.16*wide)),
@@ -315,11 +330,13 @@ export function scoreEmotion(events,song,resolve,valueAt,bpm=null,map=null){
    const v=unit(valueAt(t.auto?.emotion||[],beat,cfg.amount));
    const prevDt=notes[i-1]?Math.abs(atSec-toSec(notes[i-1].beat)):Infinity;
    const nextDt=notes[i+1]?Math.abs(toSec(notes[i+1].beat)-atSec):Infinity;
-   const chord=prevDt<.045||nextDt<.045;
+   // True simultaneous chord only (< 18 ms) so grace notes, trills and fast arpeggios keep phrasing.
+   const chord=prevDt<.018||nextDt<.018;
    const now=energy.get(bar)||0,prior=((energy.get(bar-1)||0)+(energy.get(bar-2)||0))*.5;
    const crest=cfg.frisson&&audible.has(id)&&bar>0?unit((now/top-.52)*2.1)*unit((now-prior)/top*2.7)*unit((e.vel-.48)*2.4):0;
    const last=!(notes[i+1]&&toSec(notes[i+1].beat)<=atSec+durSec+.25);
-   const n=nuance(prev,e.midi,atSec,durSec,e.vel,v,cfg.scene,chord,last,crest,cfg.detached);
+   const n=nuance(prev,e.midi,atSec,durSec,e.vel,v,cfg.scene,chord,last,crest,cfg.detached,cfg.family);
+   n.fromScore=true;
    e.opts.emotional=n;
    const gap=prev?atSec-prev.at:1;
    const cadence=prev?prev.cadence*.55+Math.min(1.5,gap)*.45:Math.min(1.5,durSec);
@@ -366,10 +383,10 @@ export function colors(config,amount){
  const spaceBlend=clamp((P.roomScale-.48)/1.08,0,1);
  const chamberMix=round3(Math.cos(spaceBlend*Math.PI*.5));
  const hallMix=round3(Math.sin(spaceBlend*Math.PI*.5));
- // Preserve a proud, present direct acoustic instrument (dry stays 0.79..0.87 at full emotion)
- const eqHeadroom=Math.max(0,warmth)*.18+Math.max(0,presence)*.16+Math.max(0,airDb)*.12;
- const wetHeadroom=1.18+.82*width+.30*bass+.62*room;
- const dryDb=Math.min(2.10,x*(wetHeadroom+eqHeadroom));
+ // Loudness compensation: cap direct dry attenuation to <= 0.38 dB so raising Emotion never makes a track recede.
+ const eqHeadroom=Math.max(0,warmth)*.04+Math.max(0,presence)*.04+Math.max(0,airDb)*.03;
+ const wetHeadroom=.10+.16*width+.08*bass+.18*room;
+ const dryDb=Math.min(0.38,x*(wetHeadroom+eqHeadroom));
  return {
   width,
   vibrato:noVib?0:round2(x*vib*A.vibDepth*vibScale),

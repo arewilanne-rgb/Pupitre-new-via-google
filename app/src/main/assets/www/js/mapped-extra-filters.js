@@ -11,7 +11,7 @@ export function velocityFilterCutoff(velNorm,opts={}){
  let lo=fMin,hi=fMax;
  if(Number.isFinite(explicitHz)&&explicitHz>0){
   hi=explicitHz;
-  lo=opts.fMin!==undefined?Math.min(explicitHz,Math.max(20,fMin)):Math.max(900,explicitHz*0.30);
+  lo=opts.fMin!==undefined?Math.min(explicitHz,Math.max(20,fMin)):Math.max(1000,explicitHz*0.32);
   if(hi<=lo)return hi;
  }
  const track=Math.max(0,Math.min(1,Number.isFinite(filVelTrack)?filVelTrack:1));

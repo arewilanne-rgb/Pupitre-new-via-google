@@ -20,12 +20,14 @@ test('Portamento montant et descendant : unisson sur toute la transition',()=>{
  assert.ok(p.seconds<=.13);
  }
 });
-test('Grands sauts : progression continue bornée sans rupture 4→5 demi-tons',()=>{
+test('Grands sauts : approche subtile sur la note entrante sans glissando croisé dissonant',()=>{
  const p4=slidePlan('port',4,.6,.7),p5=slidePlan('port',5,.6,.7),p7=slidePlan('port',7,.6,.7),p12=slidePlan('port',12,.6,.7),p19=slidePlan('port',-19,.6,.7);
- assert.ok(Math.abs(p4.cents)>Math.abs(p5.cents)&&Math.abs(p5.cents)>Math.abs(p7.cents)&&Math.abs(p7.cents)>Math.abs(p12.cents)&&Math.abs(p12.cents)>Math.abs(p19.cents));
- assert.ok(Math.abs(p5.cents)>=250,'Pas de chute brutale entre 4 et 5 demi-tons');
- assert.ok(Math.abs(p12.cents)<=100&&Math.abs(p19.cents)<=40,'Grands sauts bornés pour préserver le timbre');
+ assert.equal(p4.shared,true);
+ assert.ok(Math.abs(p4.cents)>Math.abs(p5.cents)&&Math.abs(p5.cents)>=Math.abs(p7.cents)&&Math.abs(p7.cents)>=Math.abs(p12.cents));
  for(const p of [p5,p7,p12,p19]){
+  assert.equal(p.oldCents,0,'La note sortante ne glisse plus en sens inverse sur les grands sauts');
+  assert.equal(p.shared,false);
+  assert.ok(Math.abs(p.cents)<=100,'Approche entrante bornée <= 1 demi-ton');
   const src={detune:param()};
   slideSource(src,p,1);assert.equal(src.detune.events.at(-1)[0],0);
  }

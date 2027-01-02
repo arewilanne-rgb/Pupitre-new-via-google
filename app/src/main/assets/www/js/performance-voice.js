@@ -18,6 +18,25 @@ let lightLive=false;
 export function setLightPerformance(on){lightLive=!!on;}
 function lane(ctx,key){let m=lines.get(ctx);if(!m){m=new Map();lines.set(ctx,m);}return [m,m.get(key)];}
 function ramp(param,value,time,tau=.012){param.setTargetAtTime(value,time,tau);}
+// Snap a legato bodyStart offset onto the nearest rising zero-crossing (ch 0) within ±windowSec.
+export function findZeroCrossing(buffer,targetSec,windowSec=0.003){
+ if(!buffer||typeof buffer.getChannelData!=='function'||!buffer.sampleRate||!buffer.length)return Math.max(0,Number(targetSec)||0);
+ const sr=buffer.sampleRate,len=buffer.length,dur=len/sr;
+ const target=Math.max(0,Math.min(dur,Number(targetSec)||0));
+ const d=buffer.getChannelData(0);
+ if(!d||d.length<2)return target;
+ const center=Math.max(1,Math.min(d.length-1,Math.round(target*sr)));
+ const radius=Math.max(1,Math.round(Math.max(0,windowSec)*sr));
+ const lo=Math.max(1,center-radius),hi=Math.min(d.length-1,center+radius);
+ let bestIdx=-1,bestDist=Infinity;
+ for(let i=lo;i<=hi;i++){
+  if(d[i-1]<=0&&d[i]>=0&&(d[i-1]<0||d[i]>0)){
+   const dist=Math.abs(i-center);
+   if(dist<bestDist){bestDist=dist;bestIdx=i;}
+  }
+ }
+ return bestIdx>=0?bestIdx/sr:target;
+}
 export function nativeVoice(ctx,v,choices,meta,name,midi,t,dur,vel,opts,finish){
   const reader=bankProgram(meta);
   const kind=reader.profile?.kind||'strings',art=choices[0].region.art;
@@ -60,12 +79,21 @@ export function nativeVoice(ctx,v,choices,meta,name,midi,t,dur,vel,opts,finish){
   const oneShot=kind==='drum';
   const off=oneShot?start+Math.max(...choices.map(c=>c.sample.buf.duration)):start+dur;
   if(oneShot)v.ignoreNoteOff=true;
-  envelope.setValueAtTime(peak,off);envelope.setTargetAtTime(0,off,rel/3);
+  const nonLinkedLevelAt=when=>{
+    if(when<=start)return 0;
+    if(when<start+attackTime)return peak*onsetLevel*((when-start)/Math.max(1e-6,attackTime));
+    if(swell&&when<start+attackTime+swellTime)return peak*(onsetLevel+(1-onsetLevel)*((when-start-attackTime)/Math.max(1e-6,swellTime)));
+    return peak;
+  };
+  const levelAtOff=nonLinkedLevelAt(off);
+  envelope.setValueAtTime(levelAtOff,off);envelope.setTargetAtTime(0,off,rel/3);
   let crossfade=null;
-  const rawLink=linked?joinDuration(start-previous.t,dur):.045;
+  const rawLink=linked?Math.max(0.012,joinDuration(start-previous.t,dur)):.045;
   const linkOv=linked?usableOverlap(previous.v,start,rawLink):null;
-  const linkSeconds=linked&&linkOv.seconds>.004?linkOv.seconds:rawLink;
-  const slide=linked?slidePlan(opts.legato,midi-previous.midi,start-previous.t,dur,{vel,midi}):null;
+  const baseLink=linked&&linkOv.seconds>.004?linkOv.seconds:rawLink;
+  const linkSeconds=Math.min(baseLink,Math.max(0.012,dur*0.65));
+  const famForSlide=piano?'piano':kind==='drum'?'drum':kind;
+  const slide=linked?slidePlan(opts.legato,midi-previous.midi,start-previous.t,dur,{vel,midi,family:famForSlide}):null;
   v.slideSources=[];
   const tailFactor = held ? 2.4 : 2;
   const last = off + rel * tailFactor;
@@ -74,7 +102,7 @@ export function nativeVoice(ctx,v,choices,meta,name,midi,t,dur,vel,opts,finish){
     envelope.setValueAtTime(level * Math.exp(-(fadeAt - releaseAt) / (rel / 3)), fadeAt);
     envelope.linearRampToValueAtTime(0, end);
   }
-  if(held&&!oneShot)fadeTail(off, peak, last);
+  if(held&&!oneShot)fadeTail(off, levelAtOff, last);
   // 3.26.5 : courbes calculées d'abord. Une couche de nuance dont le poids reste exactement nul pendant toute la note
   // ne s'entend pas (0 × son) : elle n'est pas créée. Le vibrato (mêmes réglages pour toutes les couches d'une note)
   // et les résonances (filtres linéaires : Σ filtre(couche) = filtre(Σ couches)) sont partagés par la note.
@@ -110,7 +138,8 @@ export function nativeVoice(ctx,v,choices,meta,name,midi,t,dur,vel,opts,finish){
     if(silent){skipped++;return;}
     const src=ctx.createBufferSource(),buf=sample.buf;
     let rate=reader.fixed?1:2**((midi-r.root)/12+(detune+(r.tune||0))/1200);
-    const skip=info?(linked?info.bodyStart:info.offset):0;
+    const rawSkip=info?(linked?info.bodyStart:info.offset):0;
+    const skip=linked&&rawSkip>0?findZeroCrossing(lp.buffer||buf,rawSkip,0.003):rawSkip;
     src.buffer=lp.buffer;src.playbackRate.value=rate;
     v.slideSources.push(src);
     slideSource(src,slide,start);
@@ -157,13 +186,28 @@ export function nativeVoice(ctx,v,choices,meta,name,midi,t,dur,vel,opts,finish){
     for(const src of previous.v.slideSources||[])slideSource(src,slide,start,true);
     performanceMetrics.portamento++;
    }
-   crossfade=sourceCrossfade(sourceCorrelation(previous.v.linkSources,v.linkSources,start,linkSeconds));const g=previous.v.out.gain,oldPeak=previous.v.envelopeAt?.(start)??previous.v.perfPeak??peak;
+   // Guarantee incoming curve always finishes strictly before off so setValueCurveAtTime & setValueAtTime never collide.
+   const availForCurve=Math.max(0,(off-start)-0.0012);
+   const effectiveLink=Math.min(linkSeconds,availForCurve>0.0015?availForCurve:linkSeconds);
+   crossfade=sourceCrossfade(sourceCorrelation(previous.v.linkSources,v.linkSources,start,effectiveLink));const g=previous.v.out.gain,oldPeak=previous.v.envelopeAt?.(start)??previous.v.perfPeak??peak;
     if(g.cancelAndHoldAtTime)g.cancelAndHoldAtTime(start);else g.cancelScheduledValues(start);g.setValueAtTime(oldPeak,start);
-    g.setValueCurveAtTime(Float32Array.from(crossfade.outgoing,x=>x*oldPeak),start+.0001,linkSeconds-.0001);
-    // Replace the initial attack only. Keep the scheduled note-off and release.
-    envelope.cancelScheduledValues(start);envelope.setValueAtTime(0,start);envelope.setValueCurveAtTime(Float32Array.from(crossfade.incoming,x=>x*peak),start+.0001,linkSeconds-.0001);envelope.setValueAtTime(peak,off);envelope.setTargetAtTime(0,off,rel/3);fadeTail(off, peak, last);
-    const prevStop=Math.min(Number.isFinite(previous.v.end)?previous.v.end:Infinity,start+linkSeconds+.01);
+    const outDur=Math.max(0.012,linkSeconds);
+    g.setValueCurveAtTime(Float32Array.from(crossfade.outgoing,x=>x*oldPeak),start+.0001,outDur-.0001);
+    // Replace the initial attack only; keep release synchronized with exact envelope value at off.
+    envelope.cancelScheduledValues(start);envelope.setValueAtTime(0,start);
+    let releaseLevel=peak;
+    if(availForCurve>=0.0015){
+     const curveDur=Math.min(linkSeconds-.0001,availForCurve);
+     envelope.setValueCurveAtTime(Float32Array.from(crossfade.incoming,x=>x*peak),start+.0001,curveDur);
+     releaseLevel=peak*crossfade.incoming[crossfade.incoming.length-1];
+    }else{
+     const rampEnd=Math.max(start+.0005,off-.0005);
+     envelope.linearRampToValueAtTime(peak,rampEnd);
+    }
+    envelope.setValueAtTime(releaseLevel,off);envelope.setTargetAtTime(0,off,rel/3);fadeTail(off, releaseLevel, last);
+    const prevStop=Math.min(Number.isFinite(previous.v.end)?previous.v.end:Infinity,start+outDur+.01);
     for(const n of previous.v.nodes||[])try{n.stop(prevStop);}catch(_){}previous.v.end=prevStop;previous.v.supersededByLegato=true;previous.v.endCause='legato_handoff';
+    previous.v.noteRelease?.cancel?.();
     performanceMetrics.sourceCrossfades=(performanceMetrics.sourceCrossfades||0)+1;performanceMetrics.lastCorrelation=crossfade.correlation;
 
    performanceMetrics.links++;

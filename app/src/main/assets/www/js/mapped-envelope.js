@@ -8,12 +8,13 @@ export const DECENT_CURVES = Object.freeze([-100, 100, 100]);
 export function curveShape(u,c,fastWhenPositive){u=Math.max(0,Math.min(1,u));if(!c)return u;const k=1+3*Math.min(1,Math.abs(c)/100),fast=fastWhenPositive?c>0:c<0;return fast?1-Math.pow(1-u,k):Math.pow(u,k);}
 // 3.29.41 (Lot 3 & Lot 11) : modulation d'attaque selon la vélocité (+27 ms max sous v=0.45, franche au-dessus de 0.80,
 // désactivée sur percussions) + garde anti-clic de 1,5 ms si le début de l'échantillon a été auto-rogné.
-export function velocityAttackSeconds(baseAttackSec,velNorm,{isPercussion=false,autoTrimmed=false,semitoneDelta=0}={}){
+export function velocityAttackSeconds(baseAttackSec,velNorm,{isPercussion=false,isPlucked=false,family='',autoTrimmed=false,semitoneDelta=0}={}){
  const v=Math.max(0,Math.min(1,Number.isFinite(velNorm)?velNorm:0.75));
  let att=Math.max(0.0001,Number.isFinite(baseAttackSec)?baseAttackSec:0.001);
- if(!isPercussion&&v<0.45)att+=Math.min(0.010,(0.45-v)*0.022);
- // Lot 9 (5.9.1 affiné) : compensation d'attaque lors d'une transposition vers le haut (> +2 demi-tons) plafonnée à +5 ms
- if(!isPercussion&&Number.isFinite(semitoneDelta)&&semitoneDelta>2)att+=Math.min(0.005,(semitoneDelta-2)*0.001);
+ const noSynthetic=isPercussion||isPlucked||['percu','claviers','pincees'].includes(family);
+ if(!noSynthetic&&v<0.45)att+=Math.min(0.010,(0.45-v)*0.022);
+ // Lot 2 (5.10.0) : compensation d'attaque lors d'une transposition vers le haut (> +2 demi-tons) plafonnée à +4 ms
+ if(!noSynthetic&&Number.isFinite(semitoneDelta)&&semitoneDelta>2)att+=Math.min(0.004,(semitoneDelta-2)*0.0008);
  if(autoTrimmed)att=Math.max(0.0015,att);
  return att;
 }

@@ -14,10 +14,10 @@ export function releaseGain(r,age){
 export function releaseHoldMatches(r,s){return s>=(r.releaseHoldLow??0)&&s<(r.releaseHoldHigh??Infinity);}
 export function createReleaseEvent({start,gate=Infinity,live=false,pool,select,spawn,cancel}){
  const sources=new Set(),states=new Map();let keyOff=null,started=false,aborted=false;
- const allowed=at=>!aborted&&started&&[...sources].some(v=>!v.cancelled&&(v.scheduledStart??start)<=at);
+ const allowed=at=>!aborted&&started&&[...sources].some(v=>!v.cancelled&&!v.supersededByLegato&&(v.scheduledStart??start)<=at);
  function abort(){aborted=true;for(const s of states.values())s.voices.forEach(cancel);}
  function fire(kind,at){if(!allowed(at))return;const old=states.get(kind);if(old&&old.at<=at&&old.voices.length)return;if(old)old.voices.forEach(cancel);
-  const age=Math.max(0,at-start),held=Math.max(0,(keyOff??at)-start),candidates=pool(kind).filter(r=>releaseHoldMatches(r,held)&&(kind!=='release'||!r.sfzRelease||[...sources].some(v=>!v.cancelled&&v.end>at))),signature=candidates.map(r=>r.id).join('|'),rows=old?.signature===signature?old.rows:select(kind,held,candidates),voices=[];states.set(kind,{at,rows,voices,signature});for(const r of rows){const v=spawn(r,at,releaseGain(r,age));if(v)voices.push(v);}
+  const age=Math.max(0,at-start),held=Math.max(0,(keyOff??at)-start),candidates=pool(kind).filter(r=>releaseHoldMatches(r,held)&&(kind!=='release'||!r.sfzRelease||[...sources].some(v=>!v.cancelled&&!v.supersededByLegato&&v.end>at))),signature=candidates.map(r=>r.id).join('|'),rows=old?.signature===signature?old.rows:select(kind,held,candidates),voices=[];states.set(kind,{at,rows,voices,signature});for(const r of rows){const v=spawn(r,at,releaseGain(r,age));if(v)voices.push(v);}
  }
  return{started(v){sources.add(v);const first=!started;started=true;if(!live&&(first||!states.get('release')?.voices.length)){fire('release_key',gate);fire('release',gate);}},keyUp(at){if(keyOff!==null)return;keyOff=at;fire('release_key',at);},release(at){if(keyOff===null)keyOff=at;fire('release_key',keyOff);fire('release',at);},cancel:abort,cancelIfUnstarted(at){if(![...sources].some(v=>!v.cancelled&&(v.scheduledStart??start)<=at))abort();},get sources(){return sources;},get keyOff(){return keyOff;}};
 }

@@ -2,14 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {observePeak,protectedBankDb,downstreamGain,protectionStats,noteDiskMiss,onDiskRepair,preferResident} from '../app/src/main/assets/www/js/import-safety.js';
 import {recordWindow} from '../app/src/main/assets/www/js/peak-watch.js';
-test('Renfort manuel, AutoMix et mastering partagent la marge',()=>{
+test('Renfort manuel, AutoMix et mastering partagent la marge sans atténuation négative',()=>{
  const name='pk_ext_solo';
  const opt={mode:'manual',boost:true,track:'cello',...downstreamGain([{id:'am_old',type:'peq',params:{output:6}},{type:'peq',params:{output:9}}],[{type:'mlimit',params:{gain:4}},{type:'glue',on:false,params:{makeup:9}}])};
  assert.equal(opt.insertDb,6);assert.equal(opt.masterDb,4);
- assert.equal(protectedBankDb(name,18,opt),-15);
+ // Banque non mesurée (défaut -6 dBFS <= -1 dBFS) : jamais de plafond négatif sur une demande positive
+ assert.equal(protectedBankDb(name,18,opt),0);
  observePeak(name,{volume:0},{measurement:{peakDb:-12}},true);
  const g=protectedBankDb(name,18,opt);
- assert.equal(g,-3);assert.equal(protectedBankDb(name,-20,opt),-20);
+ assert.equal(g,0);assert.equal(protectedBankDb(name,-20,opt),-20);
  const entry=protectionStats({}).banks.find(b=>b.track==='cello');
  assert.equal(entry.mode,'manual');assert.equal(entry.requested,-20);
  assert.equal(protectedBankDb('vla',4,opt),4);

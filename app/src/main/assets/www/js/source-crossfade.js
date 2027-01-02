@@ -12,16 +12,13 @@ export function sourceCorrelation(left,right,at,seconds=.045){
  return xx*yy>1e-20?Math.max(-1,Math.min(1,xy/Math.sqrt(xx*yy))):null;
 }
 export function sourceCrossfade(correlation,points=64){
- // Use energy compensation for correlated sources. Progressively withdraw
- // compensation in antiphase, where boosting both sources cannot undo cancellation.
- const known = Number.isFinite(correlation);
- const rho = known ? Math.max(-1, Math.min(1, correlation)) : 0;
- const blend = known ? 1 + Math.min(0, rho) : 0;
+ // Constant-power crossfade (0.7071 midpoint) for uncorrelated/antiphase sources (rho <= 0)
+ // smoothly transitioning to constant-amplitude (0.5 midpoint) for fully coherent sources (rho = +1).
+ const r = Number.isFinite(correlation) ? Math.max(0, Math.min(1, correlation)) : 0;
  const incoming = new Float32Array(points), outgoing = new Float32Array(points);
  for(let i=0;i<points;i++){
   const x=i/(points-1), a=1-x, b=x;
-  const powerNorm=Math.sqrt(a*a+b*b+2*Math.max(0,rho)*a*b);
-  const normal=1+(powerNorm-1)*blend;
+  const normal=Math.sqrt(a*a+b*b+2*r*a*b)||1;
   incoming[i]=b/normal;
   outgoing[i]=a/normal;
  }
@@ -56,7 +53,7 @@ export function smoothVelocity(op,v){
  return op.lo+(op.hi-op.lo)*u*u*(3-2*u);
 }
 export function autoVelocityCrossfade(regions,halfWidth=8){
- if(!Array.isArray(regions)||regions.length<2||!(halfWidth>0)||regions.some(r=>r?.micBus!=null&&r.micBus>=0))return regions;
+ if(!Array.isArray(regions)||regions.length<2||!(halfWidth>0))return regions;
  const groups=new Map();
  for(const r of regions){
   if(!r||r.art==='__ir'||(r.trigger&&r.trigger!=='attack'))continue;

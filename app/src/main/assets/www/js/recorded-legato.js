@@ -38,13 +38,29 @@ export function stopPreviousRecordedVoice(v,t){
  if(!v||v.supersededByLegato)return;
  v.supersededByLegato=true;
  v.endCause='legato_handoff';
- const rem=Number.isFinite(v.end)?Math.max(.002,v.end-t):.012;
- const fade=Math.min(.008,rem);
- const stopAt=Math.min(Number.isFinite(v.end)?v.end:Infinity,t+Math.min(.012,rem));
+ v.noteRelease?.cancel?.();
+ const rawRem=Number.isFinite(v.end)?Math.max(0,v.end-t):Infinity;
+ // 18-30 ms smooth cosine S-curve fade (clamped to remaining buffer, preserving >= 10 ms when possible).
+ const fade=Number.isFinite(rawRem)
+  ?(rawRem>=.024?.024:rawRem>=.010?rawRem:Math.max(.004,rawRem))
+  :.024;
+ const stopAt=Number.isFinite(v.end)?Math.min(v.end,t+fade+.004):t+fade+.004;
  const g=v.out.gain;
+ const startLevel=Math.max(0,v.envelopeAt?v.envelopeAt(t):g.value);
  if(g.cancelAndHoldAtTime)g.cancelAndHoldAtTime(t);
- else{g.cancelScheduledValues(t);g.setValueAtTime(v.envelopeAt?v.envelopeAt(t):g.value,t);}
- g.linearRampToValueAtTime(0,t+fade);
+ else{g.cancelScheduledValues(t);g.setValueAtTime(startLevel,t);}
+ if(typeof g.setValueCurveAtTime==='function'&&fade>=.004&&startLevel>1e-5){
+  const N=33,curve=new Float32Array(N);
+  for(let i=0;i<N;i++){const u=i/(N-1);curve[i]=startLevel*0.5*(1+Math.cos(Math.PI*u));}
+  try{g.setValueCurveAtTime(curve,t+.0001,Math.max(.001,fade-.0001));}
+  catch(_){g.linearRampToValueAtTime(0,t+fade);}
+ }else if(typeof g.setTargetAtTime==='function'&&fade>=.010){
+  g.setTargetAtTime(0,t,fade/3.5);
+  g.linearRampToValueAtTime(0,t+fade);
+ }else{
+  g.linearRampToValueAtTime(0,t+fade);
+ }
  for(const n of v.nodes||[])try{n.stop(stopAt);}catch(_){}
  v.end=stopAt;
+ return {fade,stopAt};
 }

@@ -1,0 +1,187 @@
+MISSION — OPTIMISATION CHIRURGICALE AUDIO, ÉMOTION, TRANSITIONS & BANQUES IMPORTÉES
+Cible : branche feat/pupitre-5.9.1-imported-fidelity (Pupitre 5.10.0, base commit 6767ed09).
+
+OBJECTIFS MESURABLES
+1. Niveau & présence des banques importées (Decent Sampler / SFZ / Pianobook) : supprimer les bridages cachés (-10 à -17 dB) et les doubles pénalités d'accords sans jamais écrêter le master (crêtes <= -0.5 dBFS via limiteur transparent).
+2. Paramètres « Émotion » : rendre le réglage réellement expressif, musical et lisible (vrai contraste dynamique, zéro perte de loudness direct, zéro voile sur la scène par défaut).
+3. Transitions entre notes : éliminer tous les défauts ponctuels (creux de phase -5 à -9 dB, clics 0 ms, coupures 2-8 ms, glissandos dissonants > 4 demi-tons, collisions d'enveloppe, sauts de vélocité sur banques multi-micros).
+4. Qualité & réalisme global : anti-effet mitraillette sur banques sans Round-Robin, zero-crossing en legato, release samples propres, respect de la stéréo native, pré-délai salle, et parité JS / C++.
+
+RÈGLES STRICTES AVANT TOUTE ÉDITION
+- Travailler exclusivement sur la branche feat/pupitre-5.9.1-imported-fidelity (vérifier git status / git rev-parse HEAD avant de commencer).
+- Lire intégralement chaque fichier listé avant de le modifier et faire un grep de tous les appelants.
+- Ne jamais coder de nom d'instrument ou de banque en dur.
+- Conserver 100 % des libellés UI en français, la rétrocompatibilité des banques déjà importées et la sécurité anti-écrêtage.
+- Ne pas toucher aux correctifs déjà réussis en 5.10.0 (parité Q-dB, filtres/LFO Decent/SFZ, StudioRoom, TruePeakLimiter, beats->secondes dans scoreEmotion) sauf pour corriger précisément les points ci-dessous.
+
+====================================================================
+LOT 1 — DÉBLOQUER LE NIVEAU ET LES ACCORDS DES BANQUES IMPORTÉES
+Fichiers :
+- app/src/main/assets/www/js/import-safety.js
+- app/src/main/assets/www/js/bank-import.js
+- app/src/main/assets/www/js/bank-config-ui.js
+- app/src/main/assets/www/js/audio.js (appelants de protectedBankDb, polyDensityGain, bankBoost)
+====================================================================
+Problèmes vérifiés sur 6767ed09 :
+- Dans import-safety.js, protectedBankDb() calcule :
+  peakLimit = -3 - (sourcePeakDb ?? 0) + crestAllowance (0 sans limiteur, 3.5 avec limiteur, 7.5 avec limiteur + boost),
+  capDb = 11/12 (sans limiteur) ou 12/14/16 (avec limiteur),
+  limit = Math.min(peakLimit, capDb) - reserve.
+  Conséquences mesurées : une banque à sourcePeakDb=-1 dBFS demandant +8 dB sans limiteur est rabaissée à -2 dB (-5 dB avec masterDb +3) ; même avec hasLimiter:true et boost:true, une banque très calme (sourcePeakDb=-6 dBFS, demande +26 dB) est coupée à +10.5 dB (+8.5 dB avec masterDb +4), alors que DB_RANGE = 36 dans bank-config.js !
+- polyDensityGain(concurrentVoices, true) applique exp=0.38, floor=0.45 aux banques importées (vs 0.25 / 0.62 pour l'orchestre), soit -3.6 à -6.9 dB sur les accords, EN PLUS de layerTrim() qui a déjà compensé les couches micros !
+
+Actions chirurgicales :
+1. Dans import-safety.js :
+   - Dans observePeak() / stockage des pics, conserver aussi le 90e percentile des crêtes de régions (peak90Db) ou un pic représentatif afin qu'une unique note ff extrême ne condamne pas toute la banque.
+   - Dans protectedBankDb() :
+     * Augmenter crestAllowance quand un limiteur/soft-clipper de banque ou master protège la sortie : sans boost = 6 dB (avec limiteur) / 2 dB (sans) ; avec boost = 18 dB (car bankBoost dispose de son propre compresseur + limiteur + soft-clipper).
+     * Relever capDb : sans boost -> 14 dB (auto) / 18 dB (manual) ; avec boost -> 30 dB (cohérent avec DB_RANGE = 36).
+     * Ne pas soustraire masterDb en double lorsque le bus master dispose déjà du TruePeakLimiter / safety limiter (garder reserve = Math.max(0, insertDb) * 0.5).
+     * Ne jamais retourner un plafond négatif qui rabaisse une requête positive (requested > 0) tant que (sourcePeakDb ?? -6) <= -1.5 dBFS : plancher Math.max(0, limit) dans ce cas.
+   - Dans polyDensityGain(concurrentVoices, imported) :
+     * Rapprocher la courbe importée de la courbe orchestrale : exp = imported ? 0.26 : 0.25, floor = imported ? 0.58 : 0.62.
+   - Dans audio.js : vérifier ce qui est passé comme concurrentVoices à polyDensityGain() ; s'il compte les sous-voix micros d'une même note, compter les NOTES LOGIQUES actives (puisque layerTrim() normalise déjà les micros d'une note).
+2. Dans bank-import.js (measure) :
+   - Calculer le 90e percentile des crêtes effectives (peak90Db) et l'utiliser (Math.min(peakDb, peak90Db + 3)) dans autoMakeupGainDb() pour qu'un seul sample ff à -1 dBFS n'annule pas le rattrapage de toute la banque.
+3. Dans bank-config-ui.js :
+   - Aligner velMarginDb dans suggestLevelNow() sur la courbe de vélocité réelle (Lot 2).
+   - Dans withMakeup(), ne pas forcer amakeup = 0 simplement parce que result.boost === true : viser le même niveau perçu cohérent entre banques dynamiques et banques peu crêtées.
+4. Dans audio.js (chaîne bankBoost / bankDestination) :
+   - Inspecter les paramètres exacts de bankBoost et les rendre transparents pour préserver les transitoires et le contraste p/f :
+     * Compresseur : threshold -12 dB (au lieu de -20), knee 10, ratio 2 (au lieu de 3), attack 0.022 s (laisser passer l'attaque), release 0.14 s.
+     * Limiteur de sécurité : threshold -1.5 dB (au lieu de -4), knee 0, ratio 20, attack 0.002 s, release 0.06 s + soft-clipper uniquement au-dessus de -0.5 dBFS.
+
+====================================================================
+LOT 2 — PRÉSERVER LE TIMBRE, LA DYNAMIQUE ET L'ATTAQUE DES BANQUES
+Fichiers :
+- app/src/main/assets/www/js/bank-expression.js
+- app/src/main/assets/www/js/mapped-filter-live.js
+- app/src/main/assets/www/js/mapped-extra-filters.js
+- app/src/main/assets/www/js/mapped-envelope.js
+====================================================================
+Problèmes vérifiés sur 6767ed09 :
+- bank-expression.js applique DYNAMIC_RANGE_DB = 34, VELOCITY_GAMMA = 0.75 (-10.0 dB à MIDI 80, -13.7 dB à MIDI 64, -22.5 dB à MIDI 30), doublant l'atténuation des couches pp/mp/mf déjà enregistrées plus douces.
+- mapped-filter-live.js défaut filVelTrack à 1 quand l'auteur n'en a pas mis : en mode !faithful, ferme un passe-bas 12 dB/oct à 5.8 kHz (sans filtre auteur) ou à 1.8-2.4 kHz (si filtre auteur statique 6 kHz via explicitHz * 0.12).
+- mapped-envelope.js (velocityAttackSeconds) ajoute jusqu'à +27 ms d'attaque sous v = 0.45.
+
+Actions chirurgicales :
+1. Dans bank-expression.js :
+   - Passer à DYNAMIC_RANGE_DB = 22 (monocouche), DYNAMIC_RANGE_DB_MULTILAYER = 12 (multi-couches), VELOCITY_GAMMA = 0.65.
+   - Supporter l'option { multiLayer = false, rangeDb } dans velocityGainDb() / velocityCurveGain() (100 % rétrocompatible) et passer multiLayer = (zone.loVel > 0 || zone.hiVel < 127) depuis audio.js lorsque la zone n'a pas d'ampVelTrack auteur.
+2. Dans mapped-filter-live.js & mapped-extra-filters.js :
+   - Détecter hasExplicitFilVelTrack = Number.isFinite(Number(zone?.filVelTrack)).
+   - Si explicitHz != null SANS filVelTrack auteur -> filVelTrack = 0 (ne jamais assourdir un filtre auteur statique).
+   - Détecter isMultiVelLayer = (Number.isFinite(zone?.loVel) && zone.loVel > 0) || (Number.isFinite(zone?.hiVel) && zone.hiVel < 127).
+   - En mode !faithful, n'appliquer velocityFilterCutoff() que si :
+     (a) hasExplicitFilVelTrack && filVelTrack > 0 (plancher Math.max(1000, explicitHz * 0.32) si explicitHz existe) ;
+     (b) !explicitHz && !lockedLow && !isMultiVelLayer && v < 0.95 (banque strictement monocouche sans filtre auteur, avec fMin: 5800, fMax: 18000, filVelTrack: 0.42).
+   - Vérifier que velocityFilterCutoff() dans mapped-extra-filters.js respecte bien fMin passé en option même avec explicitHz != null.
+3. Dans mapped-envelope.js :
+   - Plafonner l'allongement synthétique d'attaque dans velocityAttackSeconds() à <= 0.010 s sous v = 0.45 (et <= 0.004 s pour semitoneDelta), 0 s pour percussions/claviers percussifs/pincés.
+
+====================================================================
+LOT 3 — RENDRE LES PARAMÈTRES « ÉMOTION » VIVANTS, CONTRASTÉS ET FLUIDES
+Fichiers :
+- app/src/main/assets/www/js/emotion.js
+- app/src/main/assets/www/js/emotion-bus.js
+- app/src/main/assets/www/js/audio.js (vibrato par voix / appel perform())
+====================================================================
+Problèmes vérifiés sur 6767ed09 :
+- colors() dans emotion.js baisse le signal direct dry jusqu'à -2.10 dB quand Émotion monte, et la scène par défaut richter ferme veilHz à 5800 Hz (4894 Hz sur violoncelle) avec airDb=-1.8 dB et focusDb=-0.8 dB -> effet ressenti comme timide, reculé ou voilé.
+- Dans emotion-bus.js, surge (swell par note) plafonne à +0.09 (~ +0.75 dB max, quasi inaudible) et le vibrato de bus est un micro-délai à <= 11 % wet qui module aussi la note sortante.
+- perform() dans emotion-bus.js rappelle nuance() une 2e fois avec son état interne last, écrasant le phrasé/cadence/connected déjà calculé par scoreEmotion(), et classifie toute note < 45 ms en accord (gap < .045) en coupant le vibrato sous 28 ms (at < lastPulse + .028).
+- nuance() dans emotion.js possède des seuils binaires brutaux (connected <= 0.065 vs overlapped <= 0.085 ; glide <= 4 demi-tons sans vérifier la famille d'instrument).
+
+Actions chirurgicales :
+1. Dans emotion.js :
+   - Compensation de loudness (0 dB de perte perçue) : plafonner dryDb à <= 0.4 dB (ou compenser le gain global en fonction de room/bodyDb) afin que pousser Émotion ne fasse jamais reculer le volume de la piste.
+   - Revoir SCENE_PROFILES pour une vraie identité sonore sans voiler le défaut :
+     * richter (défaut) : veilHz = 11200 (au lieu de 5800), airDb = +0.4, focusDb = +0.6, bodyDb = +1.8, swell plus généreux.
+     * Réserver le voile sombre (veilHz 3600-4600, airDb négatif) aux scènes explicitement sombres/feutrées (dark, intimate).
+     * Accentuer la différentiation entre scènes (chaleur, présence, largeur, dynamique de phrasé).
+   - Dans nuance() :
+     * Ajouter un paramètre optionnel family / archetype (rétrocompatible) et n'autoriser glide QUE sur les familles capables de portamento continu (strings, solo_strings, winds, brass, voice — jamais piano/keys/harp/plucked/perc).
+     * Remplacer les bascules binaires abruptes par des transitions continues (smoothstep) : aligner la fenêtre connected sur overlapped (progressif entre 0 et 0.09 s au lieu de couper sec à 0.065 s) et calculer un glideAmount continu [0..1] (au lieu d'un booléen 0/1 à 4 vs 5 demi-tons et gap 0.27 s).
+2. Dans emotion-bus.js :
+   - Dans perform() : si n provient déjà de scoreEmotion() (possède le contexte de partition complet), NE PAS l'écraser par un second nuance(last, ...) qui ignore la partition ; fusionner uniquement l'état temps réel nécessaire (temps, voix).
+   - Abaisser les seuils de simultanéité réelle : chord uniquement si gap < 0.018 s (au lieu de 0.045 s) et garde anti-collision lastPulse à 0.014 s (au lieu de 0.028 s) afin que les appoggiatures, trilles et arpèges rapides gardent leur phrasé.
+   - Rendre la dynamique expressive réellement audible :
+     * Porter surge (swell sur notes tenues / élans / climax) jusqu'à +1.8 à +2.8 dB (ex. swell = n.swell * (0.20 + 0.14 * climax)), et appliquer un léger retrait (-0.8 à -1.2 dB) sur les fins de phrase (ending) / notes faibles pour créer une vraie respiration musicale.
+     * Lier l'ouverture de arc (highshelf 3.2 kHz, jusqu'à +2.8 dB) et une ouverture dynamique de veil (+20 à +35 %) aux élans ascendants (leap) et climax, puis refermer doucement sur ending.
+   - Éviter que le micro-chorus vibrato de bus ne tire sur les queues de notes : privilégier (ou renforcer dans audio.js / performance-voice.js) un vibrato par voix sur detune (rampe douce après vibDelay, 4.8-5.5 Hz, 8-22 cents selon amount et famille, uniquement cordes/vents/voix) et garder le bus lfo en micro-mouvement stéréo très propre.
+
+====================================================================
+LOT 4 — CORRIGER TOUTES LES TRANSITIONS ENTRE NOTES (0 CLIC, 0 CREUX, 0 DISSONANCE)
+Fichiers :
+- app/src/main/assets/www/js/source-crossfade.js
+- app/src/main/assets/www/js/connected-notes.js
+- app/src/main/assets/www/js/recorded-legato.js
+- app/src/main/assets/www/js/performance-voice.js
+====================================================================
+Problèmes vérifiés sur 6767ed09 :
+- sourceCrossfade() dans source-crossfade.js : blend = 1 + Math.min(0, rho) inverse la logique quand rho < 0 -> creux de -4.65 dB (rho=-0.5) à -9.48 dB (rho=-0.8) au milieu de la transition sur certaines paires de notes !
+- autoVelocityCrossfade() dans source-crossfade.js quitte immédiatement si regions.some(r => r?.micBus != null && r.micBus >= 0) -> zéro crossfade de vélocité sur toutes les banques Pianobook multi-micros !
+- connected-notes.js : retireTake() exécute p.setValueAtTime(0, at) (clic sec 0 ms) si remaining <= 0 ; slidePlan() pour n > 4 demi-tons fait glisser oldCents=+173 et newCents=-220 -> ~3 demi-tons d'écart dissonant pendant le fondu !
+- recorded-legato.js : stopPreviousRecordedVoice() coupe la voix précédente en 2 à 8 ms linéaires (Math.min(.008, rem)).
+- performance-voice.js : envelope.setValueAtTime(peak, off) entre en collision avec setValueCurveAtTime quand linked && dur <= linkSeconds et crée un saut instantané si dur < attackTime + swellTime.
+
+Actions chirurgicales :
+1. Dans source-crossfade.js :
+   - Corriger sourceCrossfade(correlation, points) : supprimer l'inversion blend = 1 + Math.min(0, rho). Utiliser :
+     const r = Number.isFinite(correlation) ? Math.max(0, Math.min(1, correlation)) : 0;
+     const normal = Math.sqrt(a * a + b * b + 2 * r * a * b);
+     incoming[i] = b / normal; outgoing[i] = a / normal;
+     (Garantit puissance constante 0.707 pour rho <= 0 et compensation amplitude 0.5 pour rho = +1 : plus aucun trou de -5 à -9 dB !)
+   - Corriger autoVelocityCrossfade(regions, halfWidth) : au lieu d'abandonner si micBus >= 0, grouper les régions par clé de bus micro (r.micBus ?? -1) et appliquer le crossfade de vélocité indépendamment dans chaque groupe de micro !
+2. Dans connected-notes.js :
+   - Dans retireTake() : remplacer la coupure 0 ms (p.setValueAtTime(0, at)) par un fondu plancher anti-clic d'au moins 0.012 s (ex. linearRampToValueAtTime(0, at + 0.012) ou setTargetAtTime(0, at, 0.004)), même quand remaining <= 0.
+   - Dans slidePlan() :
+     * Pour n > 4 demi-tons, ne plus faire croiser deux hauteurs à 3 demi-tons d'écart : soit passer en fondu lié propre sans glissando dissonant au-delà de 4-5 demi-tons (ou limiter le portamento à une approche courte et subtile de la note entrante uniquement <= 100 cents pendant les 35-55 ms d'attaque, sans déformer la note sortante en désaccord avec elle).
+     * Lisser l'activation autour de gap = 0.16 s (pas de saut binaire) et respecter strictement la famille d'instrument (aucun slide sur claviers/pincés/percussions).
+3. Dans recorded-legato.js :
+   - Dans stopPreviousRecordedVoice() : porter la durée de fondu à 18-30 ms (clampée au buffer restant, min 10 ms si possible) avec cancelAndHoldAtTime(t) et une courbe douce (cosinus / S-curve ou setTargetAtTime) au lieu de 2-8 ms linéaires.
+4. Dans performance-voice.js :
+   - Sécuriser linkSeconds : linkSeconds = Math.min(linkSeconds, Math.max(0.012, dur * 0.65)).
+   - Avant le release à off : NE PAS appeler aveuglément envelope.setValueAtTime(peak, off). Utiliser cancelAndHoldAtTime(off) (avec fallback calculant la valeur exacte atteinte à off si non supporté, en garantissant toujours off >= start + linkSeconds + 0.001 lorsque setValueCurveAtTime est utilisé) puis ramper proprement vers 0.
+   - Zero-crossing sur skip = info.bodyStart : créer un utilitaire findZeroCrossing(buffer, targetSec, windowSec = 0.003) qui cale skip sur le plus proche passage par zéro montant (sur canal 0) dans ±3 ms autour de bodyStart, combiné à un fondu d'entrée >= 12 ms en jeu lié -> suppression des micro-clics sur certaines notes.
+
+====================================================================
+LOT 5 — RÉALISME SUPPLÉMENTAIRE : ANTI-MITRAILLETTE, RELEASE SAMPLES, STÉRÉO & AUTOMIX
+Fichiers :
+- app/src/main/assets/www/js/daw/automix.js
+- app/src/main/assets/www/js/spaces.js
+- app/src/main/assets/www/js/audio.js (lecture de voix, release samples, anti-RR)
+- app/src/main/assets/www/js/playback-fidelity.js (appelants)
+====================================================================
+Actions chirurgicales :
+1. Dans daw/automix.js :
+   - Ne plus bloquer requested d'une piste importée sur une seule transitoire via (imported ? -1.5 : -1) - m.peak quand target - m.lufs > 4 dB : calculer requested = Math.min(target - m.lufs, target + 3 - loudest) plafonné par lift (16 dB), et activer le renfort/limiteur transparent si m.peak + gain > -1.5.
+   - Pour hasAuthorRoom === true : garder stageDepth <= 0.18 (au lieu de STAGE_ZONE_DEPTHS[1] = 0.45) et rev <= 0.03 pour éliminer toute double réverbération avec St Paul's Hall.
+   - Plafonner leadReduction à 4.5 dB (au lieu de 9 dB) et limiter les coupes EQ am_ à 2 bandes max (<= 2.5 dB) lorsque dynamicKey est actif afin de conserver corps, contraste et caractère.
+2. Dans spaces.js / routage scène & playback-fidelity.js :
+   - En mode Fidèle (faithfulPlayback() === true), ne pas ajouter la salle St Paul's Hall sur une banque importée qui embarque déjà sa propre réverbe/convolution/ambiance auteur (permet une comparaison A/B directe avec la vidéo d'auteur).
+   - Sur une banque importée déjà stéréo (prise stéréo native), ne pas surimposer keyToPan par-dessus (préserver l'image stéréo de l'auteur).
+   - Sur l'envoi vers la salle partagée (pour banques sèches), prévoir un pré-délai musical (20-30 ms pour lead/solo/counter, 10-15 ms pour l'orchestre) afin de garder l'attaque proche et définie.
+3. Dans audio.js (micro-réalisme sur banques importées sans Round-Robin & release samples) :
+   - Anti-effet mitraillette (uniquement quand !faithfulPlayback() et sur notes répétées même midi avec gap < 0.25 s lorsque la banque n'a pas de Round-Robin) :
+     * Alterner en neighbor-borrowing sur le sample voisin à ±1 demi-ton transposé de ∓100 cents (si disponible dans la même couche de vélocité et sans traverser une frontière de registre critique), sinon appliquer une micro-variation organique subtile anti-répétition (±0.35 dB, ±1.5 cent uniquement sur cordes/vents/voix, jamais sur claviers).
+   - Release samples (trigger="release") :
+     * Vérifier que le gain du release sample décroît avec le temps de tenue de la note (rt_decay ou décroissance douce en dB/s) pour éviter un bruit de relâchement excessif après une note longue.
+     * Supprimer le déclenchement du release sample sur la note sortante lors d'une transition liée (connected / legato).
+
+====================================================================
+LOT 6 — PARITÉ C++ NATIF (pupitre_audio.cpp) & SUITE DE TESTS OBLIGATOIRE
+====================================================================
+1. Auditer app/src/main/cpp/pupitre_audio.cpp et app/src/main/assets/www/js/native-audio.js pour vérifier quels traitements (vélocité, filtres, polyDensityGain, crossfade legato, emotion) sont dupliqués côté natif. Aligner les paramètres critiques côté JS/natif et signaler explicitement en fin de rapport si un rebuild CMake/JNI des bibliothèques .so est requis pour entendre les changements sur Android.
+2. Exécuter toute la suite de tests existante (npm test + scripts dans tests/).
+3. Mettre à jour uniquement les anciens tests qui validaient un comportement bogué et AJOUTER des tests unitaires vérifiant :
+   - import-safety : protectedBankDb() sur sourcePeakDb=-1 dBFS (sans/avec limiteur) ne renvoie plus de plafond négatif sur requête positive ; en mode boost + limiteur, une banque calme peut monter au-delà de +24 dB ; polyDensityGain() sur accord 3 notes × 3 micros ne double-pénalise plus.
+   - bank-expression + mapped-filter-live : multiLayer utilise 12 dB (et non 34 dB) ; filtre auteur statique 6000 Hz sans filVelTrack n'est pas fermé à 1800 Hz à MIDI 64 ; banque multi-vélocité sans filtre auteur ne reçoit pas de passe-bas synthétique.
+   - emotion + emotion-bus : pas de perte de loudness direct (> -0.5 dB) quand Émotion=1 ; richter garde veilHz >= 10 kHz ; glide refusé sur piano/keys ; perform() conserve le contexte scoreEmotion() ; notes espacées de 25 ms ne sont pas classées en accords ; swell atteint >= +1.8 dB sur climax.
+   - source-crossfade + connected-notes + recorded-legato + performance-voice : sourceCrossfade(-0.8) garde gain >= 0.707 (plus de creux -9.5 dB) ; autoVelocityCrossfade() fonctionne sur banques avec micBus >= 0 ; retireTake() ne coupe jamais en 0 ms ; slidePlan() n'engendre plus de croisement dissonant > 4 demi-tons ; stopPreviousRecordedVoice() fond sur >= 18 ms ; performance-voice ne collisionne pas setValueCurveAtTime / setValueAtTime sur notes courtes liées.
+   - automix : piste importée à -34 LUFS avec 1 crête à -2.5 dBFS est bien relevée ; piste hasAuthorRoom reste à stageDepth <= 0.18 et rev <= 0.03.
+4. Livrer un rapport final synthétique :
+   - Liste exacte des fichiers modifiés (JS et éventuellement C++),
+   - Tableau Avant / Après chiffré (dB, Hz, ms, LUFS),
+   - Résultat complet des tests,
+   - Actions manuelles éventuelles (rebuild natif CMake / fusion PR #6 vers main / réimport ou recalibration de banques).
