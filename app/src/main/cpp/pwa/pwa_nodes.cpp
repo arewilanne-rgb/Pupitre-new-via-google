@@ -3,8 +3,11 @@
 #include "studio_kernel.h"
 #include <cfloat>
 #include <climits>
+#include <mutex>
+#include <unordered_map>
 
 #include "pwa.h"
+#include "pwa_disk.h"
 #include "pwa_fft.h"
 #include "pwa_internal.h"
 #include "pwa_simd.h"
@@ -67,23 +70,71 @@ struct Scheduled : Node {
 
 #include "studio_nodes.inc"
 struct TransientNode final : Node {
-    float fast=0,slow=0,smooth=1,cf,cs,cg;
-    explicit TransientNode(Engine& e):Node(e,NodeType::Transient,1,1){
-        for(int i=0;i<2;++i){params.emplace_back(new Param(0,-6,6,true));params.back()->owner=this;}
-        cf=1-std::exp(-1/(.002*e.sampleRate));cs=1-std::exp(-1/(.045*e.sampleRate));cg=1-std::exp(-1/(.001*e.sampleRate));
+    static constexpr int kMaxDelay = 512;
+    float dl[kMaxCh][kMaxDelay] = {};
+    int delayLen = 96, di = 0, tailFrames = 0, lastCh = 0;
+    float lv = 0.f, fa = 0.f, sa = 0.f, fs = 0.f, g = 1.f;
+    float k3, k1, k25, r60, r400, gk;
+    explicit TransientNode(Engine& e) : Node(e, NodeType::Transient, 1, 1) {
+        const double sr = e.sampleRate;
+        for (int i = 0; i < 2; ++i) { params.emplace_back(new Param(0, -12, 12, true)); params.back()->owner = this; }
+        auto coeff = [&](double s) { return float(1.0 - std::exp(-1.0 / (s * sr))); };
+        k3 = coeff(0.003); k1 = coeff(0.0005); k25 = coeff(0.025);
+        r60 = coeff(0.060); r400 = coeff(0.400); gk = coeff(0.0008);
+        delayLen = std::clamp(int(std::lround(0.002 * sr)), 16, kMaxDelay - 1);
     }
     void process(int64_t frame) override {
-        computeParams(frame);const auto& in=inputBus[0];auto& out=outputBus[0];
-        if(in.silent){fast*=std::pow(1-cf,kQ);slow*=std::pow(1-cs,kQ);out.setSilent(in.channels);return;}
-        out.channels=in.channels;out.silent=false;
-        const float a=std::pow(10.f,params[0]->values[0]/20.f),s=std::pow(10.f,params[1]->values[0]/20.f);
-        for(int i=0;i<kQ;++i){
-            float x=0;for(int c=0;c<in.channels;c++)x=std::max(x,std::fabs(in.ch[c][i]));
-            fast+=cf*(x-fast);slow+=cs*(x-slow);
-            const float edge=std::clamp((fast-slow)/(fast+1e-5f)*1.6f,0.f,1.f);
-            smooth+=cg*(s+(a-s)*edge-smooth);
-            for(int c=0;c<in.channels;c++)out.ch[c][i]=in.ch[c][i]*smooth;
+        computeParams(frame);
+        const auto& in = inputBus[0];
+        auto& out = outputBus[0];
+        const int nch = std::max(1, std::min(in.channels, kMaxCh));
+        if (nch != lastCh) {
+            std::memset(dl, 0, sizeof(dl));
+            lv = fa = sa = fs = 0.f;
+            g = 1.f;
+            di = 0;
+            tailFrames = 0;
+            lastCh = nch;
         }
+        if (!in.silent) {
+            tailFrames = delayLen + 4;
+        } else if (tailFrames <= 0 && fs <= 1e-4f && std::fabs(g - 1.f) < 1e-4f) {
+            out.setSilent(nch);
+            return;
+        }
+        out.channels = nch;
+        out.silent = false;
+        const float atkScale = params[0]->values[0] * (1.f / 12.f);
+        const float susScale = params[1]->values[0] * (1.f / 12.f);
+        for (int i = 0; i < kQ; ++i) {
+            float pk = 0.f;
+            for (int c = 0; c < nch; ++c) {
+                const float x = in.silent ? 0.f : in.ch[c][i];
+                const float a = std::fabs(x);
+                if (a > pk) pk = a;
+            }
+            lv += (pk - lv) * k3;
+            const float x = lv;
+            fa += (x - fa) * (x > fa ? k1 : r60);
+            sa += (x - sa) * (x > sa ? k25 : r60);
+            fs += (x - fs) * (x > fs ? k1 : r400);
+            float want = 1.f;
+            if (fs > 0.001f) {
+                const float atDb = std::clamp(sa > 1e-6f ? 20.f * std::log10((fa + 1e-9f) / sa) : 12.f, 0.f, 12.f);
+                const float suDb = std::clamp(fa > 1e-6f ? 20.f * std::log10(fs / fa) : 12.f, 0.f, 12.f);
+                const float db = atkScale * atDb + susScale * suDb;
+                want = db == 0.f ? 1.f : std::pow(10.f, db * 0.05f);
+            }
+            g += (want - g) * gk;
+            for (int c = 0; c < nch; ++c) {
+                const float inSample = in.silent ? 0.f : in.ch[c][i];
+                const float y = dl[c][di];
+                dl[c][di] = inSample;
+                out.ch[c][i] = y * g;
+            }
+            if (++di >= delayLen) di = 0;
+        }
+        if (in.silent && tailFrames > 0) tailFrames = std::max(0, tailFrames - kQ);
     }
 };
 
@@ -145,17 +196,187 @@ inline int wrapLoopIndex(int idx, int lsInt, int leInt, int span, int len, bool 
     return idx;
 }
 
-inline float readStudio(Buffer* buf,int channel,int base,double frac,int band,int ls,int le,int span,int len,bool loop,bool inLoop){
-    const auto* kernel=studio::bank.rowForBand(band,frac);
+enum class ResampMode { Copy = 0, Kaiser16 = 1, Sinc64 = 2 };
+
+inline ResampMode selectResampMode(double rate, bool studioOffline) {
+    if (rate == 1.0) return ResampMode::Copy;
+    if (std::abs(rate) > 1.05 || studioOffline) return ResampMode::Sinc64;
+    if (std::abs(rate - 1.0) > 1e-6) return ResampMode::Kaiser16;
+    return ResampMode::Copy;
+}
+
+inline float readStudio(Buffer* buf,int channel,int base,double frac,double rate,int ls,int le,int span,int len,bool loop,bool inLoop){
     const int first=base-31;
     if(!buf->diskStream && first>=(inLoop?ls:0) && first+64<=(loop?le:len))
-        return studio::dot64(&buf->data[channel][first],kernel);
-    float sum=0;
+        return studio::eval64(&buf->data[channel][first],rate,frac);
+    const int b=studio::bank.bandFor(rate);
+    studio::bank.ensureBand(b);
+    const double pf=std::clamp(frac,0.0,1.0)*64.0;
+    const int p0=std::clamp(int(pf),0,63);
+    const float alpha=float(pf-p0);
+    const float* w0=studio::bank.fir[b][p0];
+    const float* w1=studio::bank.fir[b][p0+1];
+    float sum0=0,sum1=0;
     for(int j=0;j<64;j++){
         const int idx=wrapLoopIndex(first+j,ls,le,span,len,loop,inLoop);
-        sum+=kernel[j]*(buf->diskStream?buf->sample(channel,idx):buf->data[channel][idx]);
+        const float x=buf->diskStream?buf->sample(channel,idx):buf->data[channel][idx];
+        sum0+=w0[j]*x;
+        sum1+=w1[j]*x;
     }
-    return sum;
+    return (1.f-alpha)*sum0+alpha*sum1;
+}
+
+inline float readKaiser16(Buffer* buf,int channel,int base,double frac,double rate,int ls,int le,int span,int len,bool loop,bool inLoop){
+    const int first=base-7;
+    if(!buf->diskStream && first>=(inLoop?ls:0) && first+16<=(loop?le:len))
+        return studio::eval16(&buf->data[channel][first],rate,frac);
+    const int b=studio::bank.bandFor(rate);
+    studio::bank16.ensureBand(b);
+    const double pf=std::clamp(frac,0.0,1.0)*64.0;
+    const int p0=std::clamp(int(pf),0,63);
+    const float alpha=float(pf-p0);
+    const float* w0=studio::bank16.fir[b][p0];
+    const float* w1=studio::bank16.fir[b][p0+1];
+    float sum0=0,sum1=0;
+    for(int j=0;j<16;j++){
+        const int idx=wrapLoopIndex(first+j,ls,le,span,len,loop,inLoop);
+        const float x=buf->diskStream?buf->sample(channel,idx):buf->data[channel][idx];
+        sum0+=w0[j]*x;
+        sum1+=w1[j]*x;
+    }
+    return (1.f-alpha)*sum0+alpha*sum1;
+}
+
+inline bool renderBufferFastPath(Buffer* buf, Bus& out, int nch, int a, int b,
+                                 double& readIndex, double rate, double grainLeft,
+                                 bool looping, double ls, double le, int lsInt, int leInt,
+                                 int len, ResampMode mode) {
+    if (grainLeft >= 0 || b <= a) return false;
+    const bool hasDisk = bool(buf->diskStream);
+    const int ramSize = buf->data.empty() ? 0 : int(buf->data[0].size());
+
+    // Voie rapide copie exacte (taux 1.0 aligné sur trame entière, sans franchir de borne)
+    if (rate == 1.0 && readIndex >= 0.0 && readIndex == std::floor(readIndex)) {
+        const int startIdx = int(readIndex);
+        const int count = b - a;
+        const int bound = looping ? leInt : len;
+        const int endIdx = startIdx + count;
+        if (endIdx < bound) {
+            if (!hasDisk || (endIdx <= ramSize && !buf->diskStream->hasLoopSeamRange(startIdx, endIdx))) {
+                for (int c = 0; c < nch; ++c)
+                    std::memcpy(out.ch[c] + a, buf->data[size_t(c)].data() + startIdx, sizeof(float) * size_t(count));
+                if (hasDisk && endIdx - 1 >= buf->diskStream->preloadFrames() / 4)
+                    buf->diskStream->warmContinuation((endIdx - 1 + 63) & ~63);
+            } else {
+                for (int c = 0; c < nch; ++c) {
+                    const float* ramPtr = buf->data[size_t(c)].data();
+                    const int rSz = int(buf->data[size_t(c)].size());
+                    buf->diskStream->readSpan(c, startIdx, count, out.ch[c] + a, ramPtr, rSz);
+                }
+            }
+            readIndex += double(count);
+            return true;
+        }
+    }
+
+    if (rate <= 0.0) return false;
+    const int firstI = int(std::floor(readIndex));
+    const double lastR = readIndex + rate * double(b - a - 1);
+    const int safeLastI = int(std::floor(lastR + 1e-5));
+    const int tapPre = mode == ResampMode::Sinc64 ? 31 : (mode == ResampMode::Kaiser16 ? 7 : 1);
+    const int tapPost = mode == ResampMode::Sinc64 ? 33 : (mode == ResampMode::Kaiser16 ? 9 : 3);
+    const int spanStart = firstI - tapPre;
+    const int spanEnd = safeLastI + tapPost;
+    const int hiBound = looping ? leInt : len;
+    const bool inBounds = mode != ResampMode::Copy
+        ? ((!looping || readIndex < le) && spanStart >= ((looping && firstI >= lsInt) ? lsInt : 0) && spanEnd <= hiBound)
+        : (readIndex >= 1.0 && (!looping || readIndex < le) &&
+           readIndex + rate * double(b - a) < double(hiBound - 2) &&
+           spanStart >= 0 && spanEnd <= hiBound);
+    if (!inBounds) return false;
+
+    // Direct sur RAM (non-DFD, ou DFD entièrement en RAM hors couture de boucle)
+    if (!hasDisk || (spanStart >= 0 && spanEnd <= ramSize && !buf->diskStream->hasLoopSeamRange(spanStart, spanEnd))) {
+        if (mode == ResampMode::Copy) {
+            if (nch == 2) {
+                simd::hermite4StereoBlock(buf->data[0].data(), buf->data[1].data(), out.ch[0], out.ch[1], a, b, readIndex, rate);
+            } else {
+                const double r0 = readIndex;
+                for (int c = 0; c < nch; ++c) {
+                    double rc = r0;
+                    simd::hermite4MonoBlock(buf->data[size_t(c)].data(), out.ch[c], a, b, rc, rate);
+                    if (c == 0) readIndex = rc;
+                }
+            }
+        } else if (mode == ResampMode::Kaiser16) {
+            const double r0 = readIndex;
+            for (int c = 0; c < nch; ++c) {
+                double rc = r0;
+                const float* d = buf->data[size_t(c)].data();
+                for (int j = a; j < b; ++j) {
+                    const int i0 = int(std::floor(rc));
+                    const float f = float(rc - i0);
+                    out.ch[c][j] = studio::eval16(d + (i0 - 7), rate, f);
+                    rc += rate;
+                }
+                if (c == 0) readIndex = rc;
+            }
+        } else {
+            const double r0 = readIndex;
+            for (int c = 0; c < nch; ++c) {
+                double rc = r0;
+                const float* d = buf->data[size_t(c)].data();
+                for (int j = a; j < b; ++j) {
+                    const int i0 = int(std::floor(rc));
+                    const float f = float(rc - i0);
+                    out.ch[c][j] = studio::eval64(d + (i0 - 31), rate, f);
+                    rc += rate;
+                }
+                if (c == 0) readIndex = rc;
+            }
+        }
+        if (hasDisk && safeLastI >= buf->diskStream->preloadFrames() / 4)
+            buf->diskStream->warmContinuation((safeLastI + 63) & ~63);
+        return true;
+    }
+
+    // Voie rapide DFD au-delà de la RAM : 1 seule lecture contiguë readSpan par canal et par quantum
+    const int spanLen = spanEnd - spanStart;
+    const bool noWrap = !looping || (readIndex >= ls && lastR + double(tapPost) < le);
+    if (spanLen > 0 && spanLen <= 1024 && noWrap) {
+        alignas(16) float slice[1024];
+        const double r0 = readIndex;
+        for (int c = 0; c < nch; ++c) {
+            const float* ramPtr = buf->data[size_t(c)].data();
+            const int rSz = int(buf->data[size_t(c)].size());
+            buf->diskStream->readSpan(c, spanStart, spanLen, slice, ramPtr, rSz);
+            if (mode == ResampMode::Copy) {
+                double rc = r0 - double(spanStart);
+                simd::hermite4MonoBlock(slice, out.ch[c], a, b, rc, rate);
+                if (c == 0) readIndex = rc + double(spanStart);
+            } else if (mode == ResampMode::Kaiser16) {
+                double rc = r0;
+                for (int j = a; j < b; ++j) {
+                    const int i0 = int(std::floor(rc));
+                    const float f = float(rc - i0);
+                    out.ch[c][j] = studio::eval16(slice + (i0 - 7 - spanStart), rate, f);
+                    rc += rate;
+                }
+                if (c == 0) readIndex = rc;
+            } else {
+                double rc = r0;
+                for (int j = a; j < b; ++j) {
+                    const int i0 = int(std::floor(rc));
+                    const float f = float(rc - i0);
+                    out.ch[c][j] = studio::eval64(slice + (i0 - 31 - spanStart), rate, f);
+                    rc += rate;
+                }
+                if (c == 0) readIndex = rc;
+            }
+        }
+        return true;
+    }
+    return false;
 }
 inline void readStudioStereo(Buffer* buf,int base,double frac,int band,int ls,int le,int span,int len,bool loop,bool inLoop,float& y0,float& y1){
     const auto* kernel=studio::bank.rowForBand(band,frac);
@@ -183,8 +404,8 @@ struct BufferSourceNode : Scheduled {
     bool hasWrapped = false;
 
     explicit BufferSourceNode(Engine& e) : Scheduled(e, NodeType::BufferSource, 0, 1) {
-        params.emplace_back(new Param(1, -FLT_MAX, FLT_MAX, true));      // playbackRate (k-rate)
-        params.emplace_back(new Param(0, -FLT_MAX, FLT_MAX, true));      // detune (k-rate)
+        params.emplace_back(new Param(1, -FLT_MAX, FLT_MAX, false));     // playbackRate
+        params.emplace_back(new Param(0, -FLT_MAX, FLT_MAX, false));     // detune
         for (auto& p : params) p->owner = this;
         outputBus[0].alloc(kMaxCh);
     }
@@ -205,6 +426,7 @@ struct BufferSourceNode : Scheduled {
         }
         // Paramètres calculés seulement pendant la lecture (Chromium).
         computeParams(frame);
+        const bool pitchMod = params[0]->sampleAccurate() || params[1]->sampleAccurate();
         const double sr = eng.sampleRate;
         const double bufSR = buf->sampleRate;
         const int len = buf->length;
@@ -224,7 +446,7 @@ struct BufferSourceNode : Scheduled {
             const double exact = startTime * sr;
             const int64_t s = frame + a;
             const double frac = double(s) - exact;
-            if (frac > 0 && frac < 1) readIndex += frac * rateNow() * bufSR / sr;
+            if (frac > 0 && frac < 1) readIndex += frac * rateAt(a) * bufSR / sr;
             grainLeft = duration >= 0 ? duration * bufSR : -1;
         }
         out.channels = nch;
@@ -233,7 +455,7 @@ struct BufferSourceNode : Scheduled {
             if (a > 0) std::memset(out.ch[c], 0, sizeof(float) * a);
             if (b < kQ) std::memset(out.ch[c] + b, 0, sizeof(float) * (kQ - b));
         }
-        const double rate = rateNow() * bufSR / sr;
+        double rate = (pitchMod ? rateAt(a) : rateNow()) * bufSR / sr;
         double ls = 0, le = len;
         const bool looping = loop && loopBounds(ls, le);
         int k = a;
@@ -241,39 +463,17 @@ struct BufferSourceNode : Scheduled {
         const int lsInt = std::max(0, int(std::floor(ls)));
         const int leInt = std::min(len, std::max(lsInt + 1, int(std::lround(le))));
         const int loopSpan = std::max(1, leInt - lsInt);
-        // Voie rapide copie exacte (taux 1.0 aligné sur trame entière, sans franchir de borne)
-        if (!buf->diskStream && rate == 1.0 && grainLeft < 0 && readIndex >= 0.0 && readIndex == std::floor(readIndex)) {
-            const int startIdx = int(readIndex);
-            const int count = b - a;
-            const int bound = looping ? leInt : len;
-            if (startIdx + count < bound) {
-                for (int c = 0; c < nch; ++c)
-                    std::memcpy(out.ch[c] + a, buf->data[size_t(c)].data() + startIdx, sizeof(float) * size_t(count));
-                readIndex += double(count);
-                k = b;
-            }
-        }
-        // Voie rapide Hermite 4 points SIMD NEON (sans tests de bord par échantillon)
-        const bool sincRead=std::abs(rate)>1.26 || (eng.studioOffline && rate!=1);
-        const int studioBand=sincRead?studio::bank.bandFor(rate):0;
-        if (!sincRead && k == a && rate > 0 && grainLeft < 0 && readIndex >= 1.0 && !buf->diskStream) {
-            const double limit = looping ? double(leInt - 2) : double(len - 2);
-            if ((!looping || readIndex < le) && readIndex + rate * double(b - a) < limit) {
-                if (nch == 2) {
-                    simd::hermite4StereoBlock(buf->data[0].data(), buf->data[1].data(), out.ch[0], out.ch[1], a, b, readIndex, rate);
-                } else {
-                    double r0 = readIndex;
-                    for (int c = 0; c < nch; ++c) {
-                        double rc = r0;
-                        simd::hermite4MonoBlock(buf->data[size_t(c)].data(), out.ch[c], a, b, rc, rate);
-                        if (c == 0) readIndex = rc;
-                    }
-                }
-                k = b;
-            }
+        ResampMode mode = selectResampMode(rate, eng.studioOffline);
+        if (!pitchMod && renderBufferFastPath(buf, out, nch, a, b, readIndex, rate, grainLeft,
+                                              looping, ls, le, lsInt, leInt, len, mode)) {
+            k = b;
         }
         const double loopLenD = le - ls;
         for (; k < b; ++k) {
+            if (pitchMod && k > a && ((k - a) & 7) == 0) {
+                rate = rateAt(k) * bufSR / sr;
+                mode = selectResampMode(rate, eng.studioOffline);
+            }
             if (looping) {
                 while (readIndex >= le) { readIndex -= loopLenD; hasWrapped = true; }
                 if (rate < 0) while (readIndex < ls) { readIndex += loopLenD; hasWrapped = true; }
@@ -288,12 +488,10 @@ struct BufferSourceNode : Scheduled {
             const int i0 = int(std::floor(readIndex));
             const float f = float(readIndex - i0);
             const bool inLoop = looping && hasWrapped && i0 >= lsInt;
-            if(sincRead){
-                if(nch==2){
-                    readStudioStereo(buf,i0,f,studioBand,lsInt,leInt,loopSpan,len,looping,inLoop,out.ch[0][k],out.ch[1][k]);
-                }else{
-                    for(int c=0;c<nch;c++)out.ch[c][k]=readStudio(buf,c,i0,f,studioBand,lsInt,leInt,loopSpan,len,looping,inLoop);
-                }
+            if (mode == ResampMode::Sinc64) {
+                for (int c = 0; c < nch; c++) out.ch[c][k] = readStudio(buf, c, i0, f, rate, lsInt, leInt, loopSpan, len, looping, inLoop);
+            } else if (mode == ResampMode::Kaiser16) {
+                for (int c = 0; c < nch; c++) out.ch[c][k] = readKaiser16(buf, c, i0, f, rate, lsInt, leInt, loopSpan, len, looping, inLoop);
             } else {
                 const int im1 = wrapLoopIndex(i0 - 1, lsInt, leInt, loopSpan, len, looping, inLoop);
                 const int ic0 = wrapLoopIndex(i0, lsInt, leInt, loopSpan, len, looping, inLoop);
@@ -320,6 +518,11 @@ struct BufferSourceNode : Scheduled {
             // Arrêt pendant ce quantum.
             if (frameAtOrAfter(stopTime, sr) <= frame + kQ) finish();
         }
+    }
+    double rateAt(int i) const {
+        const double pr = params[0]->sampleAccurate() ? params[0]->values[i] : params[0]->values[0];
+        const double dt = params[1]->sampleAccurate() ? params[1]->values[i] : params[1]->values[0];
+        return dt == 0.0 ? pr : pr * std::pow(2.0, dt / 1200.0);
     }
     double rateNow() const {
         const double pr = params[0]->values[0], dt = params[1]->values[0];
@@ -370,18 +573,21 @@ Coefs biquadCoefs(int type, double freq, double Q, double gainDb, double detune,
         const double w=kPi*f,G=std::pow(10.,gainDb/20),A=std::sqrt(G);
         const double pole=type==HS?w/std::sqrt(A):w;
         const double zeta=type==HS?std::sqrt(.5):.5/(Q*A);
-        const double radius=std::exp(-zeta*pole);
-        const double a1=-2*radius*(zeta<=1?std::cos(pole*std::sqrt(1-zeta*zeta)):std::cosh(pole*std::sqrt(zeta*zeta-1)));
-        const double a2=radius*radius,r=1/f,d=1-r*r;
-        const double g2=type==HS?(1+G*r*r*r*r*G)/(1+r*r*r*r):
-          (d*d+r*r*G/(Q*Q))/(d*d+r*r/(G*Q*Q));
-        const double dc=1+a1+a2,ny=std::sqrt(g2)*(1-a1+a2),cs=std::cos(w),sn=std::sin(w);
-        const double b1=(dc-ny)*.5,sum=(dc+ny)*.5;
-        const double den=std::pow(a1+(1+a2)*cs,2)+std::pow((1-a2)*sn,2);
-        const double sq=((type==HS?G:G*G)*den-std::pow(b1+sum*cs,2))/(sn*sn);
-        if(sq>=0&&std::isfinite(sq)){
-            set((sum+std::sqrt(sq))*.5,b1,(sum-std::sqrt(sq))*.5,1,a1,a2);
-            return c;
+        const bool hsAliased = (type == HS && zeta < 1.0 && pole * std::sqrt(1.0 - zeta * zeta) >= kPi * 0.98);
+        if (!hsAliased) {
+            const double radius=std::exp(-zeta*pole);
+            const double a1=-2*radius*(zeta<=1?std::cos(pole*std::sqrt(1-zeta*zeta)):std::cosh(pole*std::sqrt(zeta*zeta-1)));
+            const double a2=radius*radius,r=1/f,d=1-r*r;
+            const double g2=type==HS?(1+G*r*r*r*r*G)/(1+r*r*r*r):
+              (d*d+r*r*G/(Q*Q))/(d*d+r*r/(G*Q*Q));
+            const double dc=1+a1+a2,ny=std::sqrt(g2)*(1-a1+a2),cs=std::cos(w),sn=std::sin(w);
+            const double b1=(dc-ny)*.5,sum=(dc+ny)*.5;
+            const double den=std::pow(a1+(1+a2)*cs,2)+std::pow((1-a2)*sn,2);
+            const double sq=((type==HS?G:G*G)*den-std::pow(b1+sum*cs,2))/(sn*sn);
+            if(sq>=0&&std::isfinite(sq)){
+                set((sum+std::sqrt(sq))*.5,b1,(sum-std::sqrt(sq))*.5,1,a1,a2);
+                return c;
+            }
         }
     }
     switch (type) {
@@ -553,16 +759,19 @@ struct BiquadNode : Node {
             }
         } else {
             auto val = [&](int p, int i) { return params[p]->sampleAccurate() ? params[p]->values[i] : params[p]->values[0]; };
-            const double f0 = val(0, 0), f1 = val(0, kQ - 1);
-            const double q0 = val(1, 0), q1 = val(1, kQ - 1);
-            const double g0 = val(2, 0), g1 = val(2, kQ - 1);
-            const double d0 = val(3, 0), d1 = val(3, kQ - 1);
-            // 3.30.2 : modulation lente (LFO/EG) -> 1 calcul/quantum (375 Hz, 128x plus rapide) ;
-            // modulation rapide -> 4 sous-blocs de 32 trames (1500 Hz, 32x plus rapide, zéro zipper).
-            const bool slow = std::fabs(f1 - f0) <= std::max(0.5, std::fabs(f0) * 0.0025) &&
-                              std::fabs(q1 - q0) <= 0.02 &&
-                              std::fabs(g1 - g0) <= 0.02 &&
-                              std::fabs(d1 - d0) <= 3.0;
+            const double f0 = val(0, 0), q0 = val(1, 0), g0 = val(2, 0), d0 = val(3, 0);
+            const double fTol = std::max(0.5, std::fabs(f0) * 0.0025);
+            // 3.30.2 / 5.8 : modulation lente (LFO/EG) vérifiée aussi aux points intérieurs -> zéro aliasing sur impulsions rapides
+            bool slow = true;
+            for (int idx : {kQ / 4, kQ / 2, (3 * kQ) / 4, kQ - 1}) {
+                if (std::fabs(val(0, idx) - f0) > fTol ||
+                    std::fabs(val(1, idx) - q0) > 0.02 ||
+                    std::fabs(val(2, idx) - g0) > 0.02 ||
+                    std::fabs(val(3, idx) - d0) > 3.0) {
+                    slow = false;
+                    break;
+                }
+            }
             if (slow) {
                 const double fm = val(0, kQ / 2), qm = val(1, kQ / 2), gm = val(2, kQ / 2), dm = val(3, kQ / 2);
                 for (int s = 0; s < nst; ++s) coefs[s] = computeStageCoefs(s, fm, qm, gm, dm);
@@ -578,6 +787,44 @@ struct BiquadNode : Node {
             }
         }
         double energy = 0;
+#if defined(__aarch64__)
+        if (nch == 2 && !useSub) {
+            const float* src0 = in.silent ? nullptr : in.ch[0];
+            const float* src1 = in.silent ? nullptr : in.ch[1];
+            float* o0 = out.ch[0];
+            float* o1 = out.ch[1];
+            for (int s = 0; s < nst; ++s) {
+                const Coefs k = coefs[s];
+                const float64x2_t vb0 = vdupq_n_f64(k.b0), vb1 = vdupq_n_f64(k.b1), vb2 = vdupq_n_f64(k.b2);
+                const float64x2_t va1 = vdupq_n_f64(k.a1), va2 = vdupq_n_f64(k.a2);
+                float64x2_t z1 = {st[0][s].z1, st[1][s].z1};
+                float64x2_t z2 = {st[0][s].z2, st[1][s].z2};
+                const float* p0 = (s == 0) ? src0 : o0;
+                const float* p1 = (s == 0) ? src1 : o1;
+                if (p0 && p1) {
+                    for (int i = 0; i < kQ; ++i) {
+                        const float64x2_t x = {double(p0[i]), double(p1[i])};
+                        const float64x2_t y = vfmaq_f64(z1, vb0, x);
+                        z1 = vaddq_f64(vfmsq_f64(vmulq_f64(vb1, x), va1, y), z2);
+                        z2 = vfmsq_f64(vmulq_f64(vb2, x), va2, y);
+                        o0[i] = float(vgetq_lane_f64(y, 0));
+                        o1[i] = float(vgetq_lane_f64(y, 1));
+                    }
+                } else {
+                    for (int i = 0; i < kQ; ++i) {
+                        const float64x2_t y = z1;
+                        z1 = vfmsq_f64(z2, va1, y);
+                        z2 = vmulq_f64(vnegq_f64(va2), y);
+                        o0[i] = float(vgetq_lane_f64(y, 0));
+                        o1[i] = float(vgetq_lane_f64(y, 1));
+                    }
+                }
+                st[0][s].z1 = vgetq_lane_f64(z1, 0); st[1][s].z1 = vgetq_lane_f64(z1, 1);
+                st[0][s].z2 = vgetq_lane_f64(z2, 0); st[1][s].z2 = vgetq_lane_f64(z2, 1);
+                energy += std::fabs(st[0][s].z1) + std::fabs(st[0][s].z2) + std::fabs(st[1][s].z1) + std::fabs(st[1][s].z2);
+            }
+        } else
+#endif
         for (int c = 0; c < nch; ++c) {
             const float* src = in.silent ? nullptr : in.ch[c];
             float* o = out.ch[c];
@@ -679,8 +926,8 @@ struct VoiceNode : Scheduled {
     explicit VoiceNode(Engine& e) : Scheduled(e, NodeType::Voice, 1, 1) {
         const float nyq = float(e.sampleRate / 2);
         params.emplace_back(new Param(1, -FLT_MAX, FLT_MAX));        // 0 gain (a-rate)
-        params.emplace_back(new Param(1, -FLT_MAX, FLT_MAX, true));  // 1 playbackRate (k-rate)
-        params.emplace_back(new Param(0, -FLT_MAX, FLT_MAX, true));  // 2 detune (k-rate)
+        params.emplace_back(new Param(1, -FLT_MAX, FLT_MAX, false));       // 1 playbackRate
+        params.emplace_back(new Param(0, -FLT_MAX, FLT_MAX, false));       // 2 detune
         params.emplace_back(new Param(350, 0, nyq));                 // 3 fréquence du filtre
         params.emplace_back(new Param(1, -FLT_MAX, FLT_MAX));        // 4 Q du filtre
         for (auto& p : params) p->owner = this;
@@ -696,6 +943,11 @@ struct VoiceNode : Scheduled {
         if (counted) { counted = false; gVoiceStats.active.fetch_sub(1, std::memory_order_relaxed); }
         if (culled) gVoiceStats.culled.fetch_add(1, std::memory_order_relaxed);
         finish();
+    }
+    double rateAt(int i) const {
+        const double pr = params[1]->sampleAccurate() ? params[1]->values[i] : params[1]->values[0];
+        const double dt = params[2]->sampleAccurate() ? params[2]->values[i] : params[2]->values[0];
+        return dt == 0.0 ? pr : pr * std::pow(2.0, dt / 1200.0);
     }
     double rateNow() const {
         const double pr = params[1]->values[0], dt = params[2]->values[0];
@@ -718,6 +970,7 @@ struct VoiceNode : Scheduled {
         if (!buf || !window(frame, a, b)) { src.setSilent(nch); return false; }
         params[1]->compute(frame, eng.sampleRate, eng);
         params[2]->compute(frame, eng.sampleRate, eng);
+        const bool pitchMod = params[1]->sampleAccurate() || params[2]->sampleAccurate();
         const double sr = eng.sampleRate;
         const double bufSR = buf->sampleRate;
         const int len = buf->length;
@@ -737,7 +990,7 @@ struct VoiceNode : Scheduled {
             const double exact = startTime * sr;
             const int64_t s0 = frame + a;
             const double frac = double(s0) - exact;
-            if (frac > 0 && frac < 1) readIndex += frac * rateNow() * bufSR / sr;
+            if (frac > 0 && frac < 1) readIndex += frac * rateAt(a) * bufSR / sr;
             grainLeft = duration >= 0 ? duration * bufSR : -1;
         }
         src.channels = nch;
@@ -746,7 +999,7 @@ struct VoiceNode : Scheduled {
             if (a > 0) std::memset(src.ch[c], 0, sizeof(float) * size_t(a));
             if (b < kQ) std::memset(src.ch[c] + b, 0, sizeof(float) * size_t(kQ - b));
         }
-        const double rate = rateNow() * bufSR / sr;
+        double rate = (pitchMod ? rateAt(a) : rateNow()) * bufSR / sr;
         double ls = 0, le = len;
         const bool looping = loop && loopBounds(ls, le);
         int k = a;
@@ -754,34 +1007,17 @@ struct VoiceNode : Scheduled {
         const int lsInt = std::max(0, int(std::floor(ls)));
         const int leInt = std::min(len, std::max(lsInt + 1, int(std::lround(le))));
         const int loopSpan = std::max(1, leInt - lsInt);
-        // Voie rapide copie exacte (taux 1.0 aligné sur trame entière)
-        if (!buf->diskStream && rate == 1.0 && grainLeft < 0 && readIndex >= 0.0 && readIndex == std::floor(readIndex)) {
-            const int startIdx = int(readIndex);
-            const int count = b - a;
-            const int bound = looping ? leInt : len;
-            if (startIdx + count < bound) {
-                for (int c = 0; c < nch; ++c)
-                    std::memcpy(src.ch[c] + a, buf->data[size_t(c)].data() + startIdx, sizeof(float) * size_t(count));
-                readIndex += double(count);
-                k = b;
-            }
-        }
-        // Voie rapide Hermite 4 points SIMD NEON (stéréo / mono, sans tests de bord par échantillon)
-        const bool sincRead=std::abs(rate)>1.26 || (eng.studioOffline && rate!=1);
-        const int studioBand=sincRead?studio::bank.bandFor(rate):0;
-        if (!sincRead && k == a && rate > 0 && grainLeft < 0 && nch <= 2 && readIndex >= 1.0 && !buf->diskStream) {
-            const double limit = looping ? double(leInt - 2) : double(len - 2);
-            if ((!looping || readIndex < le) && readIndex + rate * double(b - a) < limit) {
-                if (nch == 2) {
-                    simd::hermite4StereoBlock(buf->data[0].data(), buf->data[1].data(), src.ch[0], src.ch[1], a, b, readIndex, rate);
-                } else {
-                    simd::hermite4MonoBlock(buf->data[0].data(), src.ch[0], a, b, readIndex, rate);
-                }
-                k = b;
-            }
+        ResampMode mode = selectResampMode(rate, eng.studioOffline);
+        if (!pitchMod && renderBufferFastPath(buf, src, nch, a, b, readIndex, rate, grainLeft,
+                                              looping, ls, le, lsInt, leInt, len, mode)) {
+            k = b;
         }
         const double loopLenD = le - ls;
         for (; k < b; ++k) {
+            if (pitchMod && k > a && ((k - a) & 7) == 0) {
+                rate = rateAt(k) * bufSR / sr;
+                mode = selectResampMode(rate, eng.studioOffline);
+            }
             if (looping) {
                 while (readIndex >= le) { readIndex -= loopLenD; hasWrapped = true; }
                 if (rate < 0) while (readIndex < ls) { readIndex += loopLenD; hasWrapped = true; }
@@ -793,12 +1029,10 @@ struct VoiceNode : Scheduled {
             const int i0 = int(std::floor(readIndex));
             const float f = float(readIndex - i0);
             const bool inLoop = looping && hasWrapped && i0 >= lsInt;
-            if(sincRead){
-                if(nch==2){
-                    readStudioStereo(buf,i0,f,studioBand,lsInt,leInt,loopSpan,len,looping,inLoop,src.ch[0][k],src.ch[1][k]);
-                }else{
-                    for(int c=0;c<nch;c++)src.ch[c][k]=readStudio(buf,c,i0,f,studioBand,lsInt,leInt,loopSpan,len,looping,inLoop);
-                }
+            if (mode == ResampMode::Sinc64) {
+                for (int c = 0; c < nch; c++) src.ch[c][k] = readStudio(buf, c, i0, f, rate, lsInt, leInt, loopSpan, len, looping, inLoop);
+            } else if (mode == ResampMode::Kaiser16) {
+                for (int c = 0; c < nch; c++) src.ch[c][k] = readKaiser16(buf, c, i0, f, rate, lsInt, leInt, loopSpan, len, looping, inLoop);
             } else {
                 const int im1 = wrapLoopIndex(i0 - 1, lsInt, leInt, loopSpan, len, looping, inLoop);
                 const int ic0 = wrapLoopIndex(i0, lsInt, leInt, loopSpan, len, looping, inLoop);
@@ -851,9 +1085,15 @@ struct VoiceNode : Scheduled {
             }
         } else {
             auto val = [&](int p, int i) { return params[p]->sampleAccurate() ? params[p]->values[i] : params[p]->values[0]; };
-            const double f0 = std::min(aaMaxHz, double(val(3, 0))), f1 = std::min(aaMaxHz, double(val(3, kQ - 1)));
-            const double q0 = val(4, 0), q1 = val(4, kQ - 1);
-            if (std::fabs(f1 - f0) <= std::max(0.5, std::fabs(f0) * 0.0025) && std::fabs(q1 - q0) <= 0.02) {
+            const double f0 = std::min(aaMaxHz, double(val(3, 0)));
+            const double fTol = std::max(0.5, std::fabs(f0) * 0.0025);
+            const double q0 = val(4, 0);
+            bool slow = true;
+            for (int idx : {kQ / 4, kQ / 2, (3 * kQ) / 4, kQ - 1}) {
+                const double fi = std::min(aaMaxHz, double(val(3, idx)));
+                if (std::fabs(fi - f0) > fTol || std::fabs(val(4, idx) - q0) > 0.02) { slow = false; break; }
+            }
+            if (slow) {
                 coefs = biquadCoefs(LP, std::min(aaMaxHz, double(val(3, kQ / 2))), val(4, kQ / 2), 0, 0, eng.sampleRate);
                 cf = -1.0;
             } else {
@@ -866,6 +1106,28 @@ struct VoiceNode : Scheduled {
             }
         }
         double energy = 0;
+#if defined(__aarch64__)
+        if (nch == 2 && !useSub && active) {
+            const Coefs k = coefs;
+            const float64x2_t vb0 = vdupq_n_f64(k.b0), vb1 = vdupq_n_f64(k.b1), vb2 = vdupq_n_f64(k.b2);
+            const float64x2_t va1 = vdupq_n_f64(k.a1), va2 = vdupq_n_f64(k.a2);
+            float64x2_t z1 = {st[0].z1, st[1].z1};
+            float64x2_t z2 = {st[0].z2, st[1].z2};
+            float* o0 = src.ch[0];
+            float* o1 = src.ch[1];
+            for (int i = 0; i < kQ; ++i) {
+                const float64x2_t x = {double(o0[i]), double(o1[i])};
+                const float64x2_t y = vfmaq_f64(z1, vb0, x);
+                z1 = vaddq_f64(vfmsq_f64(vmulq_f64(vb1, x), va1, y), z2);
+                z2 = vfmsq_f64(vmulq_f64(vb2, x), va2, y);
+                o0[i] = float(vgetq_lane_f64(y, 0));
+                o1[i] = float(vgetq_lane_f64(y, 1));
+            }
+            st[0].z1 = vgetq_lane_f64(z1, 0); st[1].z1 = vgetq_lane_f64(z1, 1);
+            st[0].z2 = vgetq_lane_f64(z2, 0); st[1].z2 = vgetq_lane_f64(z2, 1);
+            energy = std::fabs(st[0].z1) + std::fabs(st[0].z2) + std::fabs(st[1].z1) + std::fabs(st[1].z2);
+        } else
+#endif
         for (int c = 0; c < nch; ++c) {
             const float* s = active ? src.ch[c] : nullptr;
             float* o = src.ch[c];
@@ -950,8 +1212,12 @@ struct VoiceNode : Scheduled {
             for (int c = 0; c < nch; ++c) {
                 const float* s0 = src.ch[c];
                 float* d = out.ch[c];
-                if (g0.sampleAccurate()) for (int k = 0; k < kQ; ++k) d[k] = s0[k] * g0.values[k];
-                else { const float v = g0.values[0]; for (int k = 0; k < kQ; ++k) d[k] = s0[k] * v; }
+                if (g0.sampleAccurate()) simd::mulVec(d, s0, g0.values, kQ);
+                else {
+                    const float v = g0.values[0];
+                    if (v == 1.f) std::memcpy(d, s0, sizeof(float) * kQ);
+                    else simd::mulScalar(d, s0, v, kQ);
+                }
             }
             cull(frame, playing);
             return;
@@ -966,11 +1232,10 @@ struct VoiceNode : Scheduled {
         Param& g = *params[0];
         for (int c = 0; c < nch; ++c) {
             float* d = out.ch[c];
-            if (g.sampleAccurate()) {
-                for (int k = 0; k < kQ; ++k) d[k] *= g.values[k];
-            } else {
+            if (g.sampleAccurate()) simd::mulVec(d, d, g.values, kQ);
+            else {
                 const float v = g.values[0];
-                for (int k = 0; k < kQ; ++k) d[k] *= v;
+                if (v != 1.f) simd::mulScalar(d, d, v, kQ);
             }
         }
         cull(frame, playing);
@@ -1190,9 +1455,34 @@ std::vector<float> basicCoefs(int type, int n) {
     return b;
 }
 
+// Tables des formes de base, immuables par fréquence d'échantillonnage (sûres multi-threads, zéro verrou sur le fil audio).
+struct BasicWaves {
+    PeriodicWave* w[4] = {};
+    ~BasicWaves() {
+        for (int t = 0; t < 4; ++t) delete w[t];
+    }
+};
+const BasicWaves& basicWaves(double sr) {
+    static std::mutex mu;
+    static std::unordered_map<int, std::unique_ptr<BasicWaves>> cache;
+    const int key = int(std::lround(sr));
+    std::lock_guard<std::mutex> lk(mu);
+    auto it = cache.find(key);
+    if (it != cache.end()) return *it->second;
+    auto bw = std::make_unique<BasicWaves>();
+    const int n = (sr <= 24000 ? 2048 : (sr <= 88200 ? 4096 : 16384)) / 2;
+    for (int t = 0; t < 4; ++t) {
+        bw->w[t] = buildWave(sr, std::vector<float>(size_t(n), 0.f), basicCoefs(t, n), false);
+    }
+    const BasicWaves& ref = *bw;
+    cache.emplace(key, std::move(bw));
+    return ref;
+}
+
 struct OscillatorNode : Scheduled {
     int otype = 0;
     PeriodicWave* custom = nullptr;
+    const BasicWaves* cachedWaves = nullptr;
     double phase = 0;
     bool primed = false;
 
@@ -1201,6 +1491,7 @@ struct OscillatorNode : Scheduled {
         params.emplace_back(new Param(440, -nyq, nyq));
         params.emplace_back(new Param(0, -153600, 153600));
         for (auto& p : params) p->owner = this;
+        cachedWaves = &basicWaves(e.sampleRate);
     }
     void onCollect() override {
         if (custom) eng.trash(custom);
@@ -1208,24 +1499,6 @@ struct OscillatorNode : Scheduled {
     }
     void process(int64_t frame) override;
 };
-
-// Tables des formes de base, construites une fois (fil des commandes).
-struct BasicWaves {
-    PeriodicWave* w[4] = {};
-};
-BasicWaves& basicWaves(double sr) {
-    static BasicWaves bw;
-    static double rate = 0;
-    if (rate != sr) {
-        for (int t = 0; t < 4; ++t) {
-            delete bw.w[t];
-            const int n = (sr <= 24000 ? 2048 : (sr <= 88200 ? 4096 : 16384)) / 2;
-            bw.w[t] = buildWave(sr, std::vector<float>(size_t(n), 0.f), basicCoefs(t, n), false);
-        }
-        rate = sr;
-    }
-    return bw;
-}
 
 void OscillatorNode::process(int64_t frame) {
     Bus& out = outputBus[0];
@@ -1238,7 +1511,7 @@ void OscillatorNode::process(int64_t frame) {
     // Chromium : pendant le premier quantum joué, l'oscillateur lit les valeurs de fréquence depuis le début du
     // quantum (indice 0) pour sa première trame jouée, et non depuis l'indice de cette trame.
     const int shift = primed ? 0 : a;
-    PeriodicWave* w = custom ? custom : basicWaves(eng.sampleRate).w[otype & 3];
+    PeriodicWave* w = custom ? custom : cachedWaves->w[otype & 3];
     const int N = w->size;
     const double sr = eng.sampleRate;
     const double scale = N / sr;
@@ -1519,20 +1792,59 @@ const std::vector<double>& downKernel() {
     return k;
 }
 
+inline float dot128(const float* x, const float* w) {
+#if PWA_HAS_NEON
+    float32x4_t a0 = vdupq_n_f32(0.f), a1 = vdupq_n_f32(0.f);
+    for (int k = 0; k < 128; k += 8) {
+        a0 = vfmaq_f32(a0, vld1q_f32(x + k), vld1q_f32(w + k));
+        a1 = vfmaq_f32(a1, vld1q_f32(x + k + 4), vld1q_f32(w + k + 4));
+    }
+    return vaddvq_f32(vaddq_f32(a0, a1));
+#else
+    float a0 = 0.f, a1 = 0.f;
+    for (int k = 0; k < 128; k += 2) {
+        a0 += x[k] * w[k];
+        a1 += x[k + 1] * w[k + 1];
+    }
+    return a0 + a1;
+#endif
+}
+
+const float* upKernelRev() {
+    alignas(16) static float k[kUpKernel];
+    static const bool init = [] {
+        const auto& src = upKernel();
+        for (int i = 0; i < kUpKernel; ++i) k[kUpKernel - 1 - i] = float(src[i]);
+        return true;
+    }();
+    (void)init;
+    return k;
+}
+
+const float* downKernelRev() {
+    static constexpr int H = kDownKernel / 2;
+    alignas(16) static float k[H];
+    static const bool init = [] {
+        const auto& src = downKernel();
+        for (int i = 0; i < H; ++i) k[H - 1 - i] = float(src[i]);
+        return true;
+    }();
+    (void)init;
+    return k;
+}
+
 // Suréchantillonneur ×2 : sorties paires = entrée retardée de kUpKernel/2, impaires = convolution.
 // Taille de tampon : H + 2*kQ (au plus 256 trames traitées par appel en suréchantillonnage 4×).
 struct UpSampler {
     std::vector<float> hist = std::vector<float>(kUpKernel + 2 * kQ, 0.f);
     void process(const float* in, int n, float* out) {
-        const auto& k = upKernel();
+        const float* kRev = upKernelRev();
         const int H = kUpKernel;
         std::memcpy(hist.data() + H, in, sizeof(float) * size_t(n));
         const float* x = hist.data() + H;
         for (int i = 0; i < n; ++i) {
             out[2 * i] = x[i - H / 2 - 1];  // alignement de Chromium (mesuré, écrêtage compris)
-            double acc = 0;
-            for (int j = 0; j < H; ++j) acc += k[j] * x[i - 1 - j];  // alignement de Chromium (mesuré)
-            out[2 * i + 1] = float(acc);
+            out[2 * i + 1] = dot128(x + i - H, kRev);  // alignement de Chromium (mesuré)
         }
         std::memmove(hist.data(), hist.data() + n, sizeof(float) * H);
     }
@@ -1543,7 +1855,7 @@ struct DownSampler {
     std::vector<float> odd = std::vector<float>(kDownKernel / 2 + 2 * kQ, 0.f);
     std::vector<float> even = std::vector<float>(kDownKernel / 2 + 2 * kQ, 0.f);
     void process(const float* in, int n2, float* out) {
-        const auto& k = downKernel();
+        const float* kRev = downKernelRev();
         const int H = kDownKernel / 2;
         const int n = n2 / 2;
         for (int i = 0; i < n; ++i) {
@@ -1553,10 +1865,7 @@ struct DownSampler {
         const float* xo = odd.data() + H;
         const float* xe = even.data() + H;
         for (int i = 0; i < n; ++i) {
-            double acc = 0;
-            for (int j = 0; j < H; ++j) acc += k[j] * xo[i - j];
-            acc += 0.5 * xe[i - H / 2 + 1];
-            out[i] = float(acc);
+            out[i] = dot128(xo + i - H + 1, kRev) + 0.5f * xe[i - H / 2 + 1];
         }
         std::memmove(odd.data(), odd.data() + n, sizeof(float) * H);
         std::memmove(even.data(), even.data() + n, sizeof(float) * H);
@@ -1598,7 +1907,7 @@ struct WaveShaperNode : Node {
     } peaks[2];
     std::unique_ptr<WaveShaperOversamplers> ov;
     int64_t lastLoud = INT64_MIN / 2;
-    explicit WaveShaperNode(Engine& e) : Node(e, NodeType::WaveShaper, 1, 1), ov(new WaveShaperOversamplers()) {}
+    explicit WaveShaperNode(Engine& e) : Node(e, NodeType::WaveShaper, 1, 1) {}
     ~WaveShaperNode() override { delete curve; }
     float shape(float x) const {
         const auto& c = curve->data;
@@ -1620,6 +1929,7 @@ struct WaveShaperNode : Node {
             out.setSilent(nch);
             return;
         }
+        if (oversample > 0 && !ov) ov = std::make_unique<WaveShaperOversamplers>();
         out.channels = nch;
         out.silent = false;
         float zeros[kQ] = {};
@@ -1722,46 +2032,76 @@ struct CaptureNode : Node {
     }
 };
 
-// 3.30.0 : Limiteur Mastering True-Peak (détection inter-échantillons 4x Catmull-Rom + lookahead 3 ms).
-// Paramètres : 0 = ceilingDb (-24..0, déf -1.0 dBTP), 1 = releaseSec (0.005..1.0, déf 0.08 s), 2 = makeupDb (-12..24, déf 0 dB).
+// 3.30.0 / 5.8 : Limiteur Mastering True-Peak (détection ITU-R BS.1770 4x 16-tap windowed-sinc + lookahead 5 ms O(1)).
+// Paramètres : 0 = ceilingDb (-24..0, déf -1.0 dBTP), 1 = releaseSec (0.005..1.0, déf 0.08 s), 2 = makeupDb (-24..24, déf 0 dB).
 struct TruePeakLimiterNode : Node {
     static constexpr int kMaxLook = 512;
-    int lookFrames = 144;
+    static constexpr int kTpTapsLen = 16;
+    static constexpr int kTpDelay = 8;  // centre du filtre 16-tap entre j=7 et j=8 (aligné sur hist[(hpos - 8) & 15])
+    int lookFrames = 240;
     int holdFrames = 720; // 15 ms hold : couvre une demi-période de 33 Hz -> zéro ondulation / distorsion sur les basses !
     int holdCounter = 0;
     int wpos = 0;
+    int hpos = 0;
+    int64_t tpTick = 0;
     int tailFrames = 0;
     float ring[kMaxCh][kMaxLook] = {};
     float ringTp[kMaxLook] = {};
-    float hist[kMaxCh][4] = {};
-    // Monotone sliding-window minimum + moving average boxcar over lookFrames (zero single-sample outGain snap).
-    float qv[kMaxLook + 2] = {};
-    int64_t qt[kMaxLook + 2] = {};
-    int qh = 0, qn = 0;
-    int64_t tCount = 0;
-    double box[kMaxLook] = {};
-    int bi = 0;
-    double boxSum = 0.0;
+    float hist[kMaxCh][kTpTapsLen] = {};
+    // File monotone O(1) (minimum glissant) sur la fenêtre de lookahead (zéro allocation tas)
+    int64_t dqTick[kMaxLook] = {};
+    float dqVal[kMaxLook] = {};
+    int dqHead = 0, dqTail = 0;
     float envGain = 1.f;
     float heldGain = 1.f;
+    std::atomic<float> lastGrDb{0.f};
     int lastCh = 0;
     float cachedCeilDb = 1e9f, cachedRelSec = -1.f, cachedMakeupDb = 1e9f;
-    float ceiling = 0.89125f, makeup = 1.f, atkCoeff = 0.95f, relCoeff = 0.9997f;
+    float ceiling = 0.89125f, makeup = 1.f, atkCoeff = 0.975f, relCoeff = 0.9997f;
+    float slowAtkCoeff = 0.0025f, slowRelCoeff = 0.00025f;
     // 3.30.3 / 3.31.2 : Master Polish optionnel (attr 14) : DC-Blocker 15 Hz + Bass Mono < 120 Hz (phase-matched LR2/AP1)
     bool masterPolish = false;
-    // 3.31.0 : Monitoring casque BS2B Crossfeed (attr 15) & Mono Check (attr 16) — écoute uniquement, coût CPU quasi nul
+    // 3.31.0 : Monitoring casque BS2B Crossfeed (attr 15) & Mono Check (attr 16)
     bool crossfeed = false;
     bool monoCheck = false;
+    bool lastPolish = false;
+    bool lastCf = false;
     float dcR = 0.998f, bmAlpha = 0.014f, cfAlpha = 0.088f;
     float dcX[kMaxCh] = {}, dcY[kMaxCh] = {};
-    float sideAir=0,airState=0,airCoeff=0;
-    float sideLow = 0.f, sideLow2 = 0.f, midLow = 0.f, slowWeight=0, fastRel=0,slowRel=0;
+    float sideAir = 0, airState = 0, airCoeff = 0;
+    float sideLow = 0.f, sideLow2 = 0.f, midLow = 0.f, slowWeight = 0, fastRel = 0, slowRel = 0;
     float cfLowL = 0.f, cfLowR = 0.f;
 
+    static void initTpTaps(float taps[3][kTpTapsLen]) {
+        constexpr double kPhases[3] = {0.25, 0.50, 0.75};
+        for (int p = 0; p < 3; ++p) {
+            const double center = 7.0 + kPhases[p];
+            double sum = 0.0;
+            for (int j = 0; j < kTpTapsLen; ++j) {
+                const double t = center - double(j);
+                const double s = std::fabs(t) < 1e-12 ? 1.0 : std::sin(kPi * t) / (kPi * t);
+                const double w = std::fabs(t) < 8.0 ? 0.5 * (1.0 + std::cos(kPi * t / 8.0)) : 0.0;
+                const double c = s * w;
+                taps[p][j] = float(c);
+                sum += c;
+            }
+            const float inv = sum > 0.0 ? float(1.0 / sum) : 1.f;
+            for (int j = 0; j < kTpTapsLen; ++j) taps[p][j] *= inv;
+        }
+    }
+
+    static const float (&tpTaps())[3][kTpTapsLen] {
+        static float taps[3][kTpTapsLen];
+        static bool ready = false;
+        if (!ready) {
+            initTpTaps(taps);
+            ready = true;
+        }
+        return taps;
+    }
+
     void resetEnvelope() {
-        qh = 0; qn = 0; tCount = 0; bi = 0;
-        for (int i = 0; i < lookFrames; ++i) box[i] = 1.0;
-        boxSum = double(lookFrames);
+        dqHead = dqTail = 0;
         envGain = 1.f;
         heldGain = 1.f;
         holdCounter = 0;
@@ -1769,12 +2109,18 @@ struct TruePeakLimiterNode : Node {
     }
 
     explicit TruePeakLimiterNode(Engine& e) : Node(e, NodeType::TruePeakLimiter, 1, 1) {
-        lookFrames = std::max(16, std::min(kMaxLook - 1, int(std::lround(0.003 * e.sampleRate))));
+        (void)tpTaps();
+        lookFrames = std::max(16, std::min(kMaxLook - kTpDelay - 2, int(std::lround(0.005 * e.sampleRate))));
         holdFrames = std::max(64, int(std::lround(0.015 * e.sampleRate)));
-        fastRel=std::exp(-1./(.035*e.sampleRate));slowRel=std::exp(-1./(.180*e.sampleRate));
+        fastRel = std::exp(-1.0 / (0.035 * e.sampleRate));
+        slowRel = std::exp(-1.0 / (0.180 * e.sampleRate));
+        slowAtkCoeff = 1.f - std::exp(-120.f / float(e.sampleRate));
+        slowRelCoeff = 1.f - std::exp(-12.f / float(e.sampleRate));
+        // Attaque calibrée pour atteindre > 99.7 % de réduction sur lookFrames (5 ms)
         atkCoeff = std::exp(-6.0f / std::max(1.f, float(lookFrames)));
         dcR = std::exp(-2.f * 3.14159265f * 15.f / float(e.sampleRate));
-        airCoeff=std::tan(kPi*std::min(.45,10000./e.sampleRate));airCoeff/=1+airCoeff;
+        airCoeff = float(std::tan(kPi * std::min(.45, 10000.0 / e.sampleRate)));
+        airCoeff /= 1.f + airCoeff;
         bmAlpha = 1.f - std::exp(-2.f * 3.14159265f * 120.f / float(e.sampleRate));
         cfAlpha = 1.f - std::exp(-2.f * 3.14159265f * 700.f / float(e.sampleRate));
         resetEnvelope();
@@ -1784,15 +2130,48 @@ struct TruePeakLimiterNode : Node {
         for (auto& p : params) p->owner = this;
     }
 
-    static inline float truePeak4xFast(float y0, float y1, float y2, float y3, float guard) {
-        const float pk = std::max(std::fabs(y1), std::fabs(y2));
-        // Catmull-Rom L1 norm is bounded by 1.25; checking all 4 taps guarantees zero missed HF inter-sample peaks.
-        const float max4 = std::max(pk, std::max(std::fabs(y0), std::fabs(y3)));
-        if (max4 <= guard) return pk;
-        const float p25 = std::fabs(hermite4(y0, y1, y2, y3, 0.25f));
-        const float p50 = std::fabs(hermite4(y0, y1, y2, y3, 0.50f));
-        const float p75 = std::fabs(hermite4(y0, y1, y2, y3, 0.75f));
-        return std::max(pk, std::max(p25, std::max(p50, p75)));
+    static inline float truePeak4xSinc16(const float* h, int hp, float guard) {
+        const float y0 = h[(hp - kTpDelay) & 15];
+        const float y1 = h[(hp - kTpDelay + 1) & 15];
+        const float pk = std::max(std::fabs(y0), std::fabs(y1));
+        if (pk <= guard) return pk;
+        const auto& taps = tpTaps();
+        float ordered[kTpTapsLen];
+        for (int j = 0; j < kTpTapsLen; ++j) ordered[j] = h[(hp - (kTpTapsLen - 1) + j) & 15];
+        float best = pk;
+        for (int p = 0; p < 3; ++p) {
+            float acc = 0.f;
+            const float* w = taps[p];
+            for (int j = 0; j < kTpTapsLen; ++j) acc += w[j] * ordered[j];
+            const float a = std::fabs(acc);
+            if (a > best) best = a;
+        }
+        return best;
+    }
+
+    void resetStates(int nch) {
+        std::memset(ring, 0, sizeof(ring));
+        std::memset(ringTp, 0, sizeof(ringTp));
+        std::memset(hist, 0, sizeof(hist));
+        std::memset(dcX, 0, sizeof(dcX));
+        std::memset(dcY, 0, sizeof(dcY));
+        dqHead = dqTail = 0;
+        sideLow = 0.f;
+        sideLow2 = 0.f;
+        midLow = 0.f;
+        airState = 0.f;
+        slowWeight = 0.f;
+        cfLowL = 0.f;
+        cfLowR = 0.f;
+        envGain = 1.f;
+        heldGain = 1.f;
+        holdCounter = 0;
+        wpos = 0;
+        hpos = 0;
+        tpTick = 0;
+        tailFrames = 0;
+        lastCh = nch;
+        lastGrDb.store(0.f, std::memory_order_relaxed);
     }
 
     void process(int64_t frame) override {
@@ -1800,26 +2179,12 @@ struct TruePeakLimiterNode : Node {
         const Bus& in = inputBus[0];
         Bus& out = outputBus[0];
         const int nch = std::max(1, std::min(in.channels, kMaxCh));
-        if (nch != lastCh) {
-            std::memset(ring, 0, sizeof(ring));
-            std::memset(ringTp, 0, sizeof(ringTp));
-            std::memset(hist, 0, sizeof(hist));
-            std::memset(dcX, 0, sizeof(dcX));
-            std::memset(dcY, 0, sizeof(dcY));
-            sideLow = 0.f;
-            sideLow2 = 0.f;
-            midLow = 0.f;
-            cfLowL = 0.f;
-            cfLowR = 0.f;
-            resetEnvelope();
-            wpos = 0;
-            tailFrames = 0;
-            lastCh = nch;
-        }
+        if (nch != lastCh) resetStates(nch);
         if (!in.silent) {
-            tailFrames = lookFrames + 4;
-        } else if (tailFrames <= 0 && envGain >= 0.9999f && boxSum >= double(lookFrames) * 0.9999) {
+            tailFrames = lookFrames + kTpDelay + 4;
+        } else if (tailFrames <= 0 && envGain >= 0.9999f) {
             resetEnvelope();
+            lastGrDb.store(0.f, std::memory_order_relaxed);
             out.setSilent(nch);
             return;
         }
@@ -1838,23 +2203,35 @@ struct TruePeakLimiterNode : Node {
             slowRel = std::exp(-1.f / std::max(1.f, sSec * float(eng.sampleRate)));
         }
         if (mDb != cachedMakeupDb) { cachedMakeupDb = mDb; makeup = std::pow(10.f, mDb / 20.f); }
-        const float guard = ceiling * 0.78f;
-        const float ceil = ceiling, mk = makeup, rel = relCoeff;
+        const float guard = ceiling * 0.60f;
+        const float ceil = ceiling, mk = makeup, atk = atkCoeff, rel = relCoeff;
+        const float sAtk = slowAtkCoeff, sRel = slowRelCoeff;
         const bool polish = masterPolish;
         const bool cf = crossfeed && nch >= 2;
         const bool mono = monoCheck && nch >= 2;
+        if (polish != lastPolish) {
+            std::memset(dcX, 0, sizeof(dcX));
+            std::memset(dcY, 0, sizeof(dcY));
+            sideLow = 0.f;
+            sideLow2 = 0.f;
+            midLow = 0.f;
+            airState = 0.f;
+            lastPolish = polish;
+        }
+        if (cf != lastCf) {
+            cfLowL = 0.f;
+            cfLowR = 0.f;
+            lastCf = cf;
+        }
         const float dR = dcR, bA = bmAlpha, cA = cfAlpha;
         const int mask = kMaxLook - 1;
-        const int cap = lookFrames + 2;
-        const int winHold = lookFrames + 1;
-        const double invLook = 1.0 / double(lookFrames);
+        float minGainQ = 1.f;
 
         for (int i = 0; i < kQ; ++i) {
             float sampleIn[kMaxCh];
             for (int c = 0; c < nch; ++c) {
                 float x = (in.silent ? 0.f : in.ch[c][i]) * mk;
                 if (polish) {
-                    // 3.31.2 : DC-blocker 15 Hz transparent (sans saturation harmonique pour garder un son 100 % propre sur les tuttis)
                     const float ydc = x - dcX[c] + dR * dcY[c];
                     dcX[c] = x;
                     dcY[c] = ydc;
@@ -1872,22 +2249,22 @@ struct TruePeakLimiterNode : Node {
                 const float s1 = side - sideLow;
                 sideLow2 += bA * (s1 - sideLow2);
                 float sideHigh = s1 - sideLow2;
-                if(sideAir>0){
-                    const float diff=airCoeff*(sideHigh-airState),air=sideHigh-(airState+diff);
-                    airState+=2*diff;
-                    sideHigh+=air*sideAir;
-                    sideHigh/=std::sqrt(1+.025f*sideHigh*sideHigh);
+                if (sideAir > 0) {
+                    const float diff = airCoeff * (sideHigh - airState), air = sideHigh - (airState + diff);
+                    airState += 2.f * diff;
+                    sideHigh += air * sideAir;
+                    sideHigh /= std::sqrt(1.f + 0.025f * sideHigh * sideHigh);
                 }
                 sampleIn[0] = midComp + sideHigh;
                 sampleIn[1] = midComp - sideHigh;
             }
             if (cf && !mono) {
-                // BS2B Crossfeed (~700 Hz LP, ~-11 dB croisé, compensation 0.86 pour somme mono plate)
+                // Crossfeed BS2B unity-mono zero-tilt (~700 Hz LP) : L + R strictement conservé
                 const float l = sampleIn[0], r = sampleIn[1];
                 cfLowL += cA * (l - cfLowL);
                 cfLowR += cA * (r - cfLowR);
-                sampleIn[0] = 0.86f * l + 0.28f * cfLowR;
-                sampleIn[1] = 0.86f * r + 0.28f * cfLowL;
+                sampleIn[0] = l + 0.24f * (cfLowR - cfLowL);
+                sampleIn[1] = r + 0.24f * (cfLowL - cfLowR);
             }
             if (mono) {
                 const float m = 0.5f * (sampleIn[0] + sampleIn[1]);
@@ -1898,49 +2275,45 @@ struct TruePeakLimiterNode : Node {
             for (int c = 0; c < nch; ++c) {
                 const float x = sampleIn[c];
                 ring[c][wpos] = x;
-                hist[c][0] = hist[c][1];
-                hist[c][1] = hist[c][2];
-                hist[c][2] = hist[c][3];
-                hist[c][3] = x;
-                tp = std::max(tp, truePeak4xFast(hist[c][0], hist[c][1], hist[c][2], hist[c][3], guard));
+                hist[c][hpos] = x;
+                const float pkc = truePeak4xSinc16(hist[c], hpos, guard);
+                if (pkc > tp) tp = pkc;
             }
-            ringTp[wpos] = tp;
+            // Alignement exact du true-peak sur la trame centrale du filtre 16-tap
+            const int tpPos = (wpos - kTpDelay) & mask;
+            ringTp[tpPos] = tp;
             // Adaptive release scales smoothly around user lim.release when masterPolish is active.
-            slowWeight+=(float(tp>ceil)-slowWeight)*(tp>ceil?.0025f:.00025f);
-            const float recovery=polish?fastRel+(slowRel-fastRel)*std::min(1.f,slowWeight*5):rel;
-            const float instGain = tp > ceil ? (ceil / tp) : 1.f;
-            // Monotone sliding-window minimum over lookFrames + 1 (exact lookahead minimum)
-            while (qn > 0) {
-                int last = qh + qn - 1;
-                if (last >= cap) last -= cap;
-                if (qv[last] >= instGain) --qn;
-                else break;
+            const bool over = tp > ceil;
+            slowWeight += (float(over) - slowWeight) * (over ? sAtk : sRel);
+            const float recovery = polish ? fastRel + (slowRel - fastRel) * std::min(1.f, slowWeight * 5.f) : rel;
+            const float instGain = over ? (ceil / tp) : 1.f;
+            // File monotone O(1) : minimum de instGain sur la fenêtre [rpos .. tpPos]
+            while (dqHead != dqTail && dqVal[(dqTail - 1) & mask] >= instGain) {
+                dqTail = (dqTail - 1) & mask;
             }
-            int qpos = qh + qn;
-            if (qpos >= cap) qpos -= cap;
-            qv[qpos] = instGain;
-            qt[qpos] = tCount;
-            ++qn;
-            while (qn > 0 && qt[qh] <= tCount - winHold) {
-                if (++qh >= cap) qh = 0;
-                --qn;
+            dqTick[dqTail] = tpTick;
+            dqVal[dqTail] = instGain;
+            dqTail = (dqTail + 1) & mask;
+            const int64_t expire = tpTick - lookFrames;
+            while (dqHead != dqTail && dqTick[dqHead] < expire) {
+                dqHead = (dqHead + 1) & mask;
             }
-            const float winMin = qv[qh];
-            if (winMin <= heldGain) {
-                heldGain = winMin;
+            const float lookGain = (dqHead != dqTail) ? dqVal[dqHead] : 1.f;
+            const float targetGain = std::min(lookGain, instGain);
+            if (targetGain <= heldGain) {
+                heldGain = targetGain;
                 holdCounter = holdFrames;
             } else if (holdCounter > 0) {
                 --holdCounter;
             } else {
-                heldGain = winMin + recovery * (heldGain - winMin);
+                heldGain = targetGain + recovery * (heldGain - targetGain);
             }
-            envGain = heldGain < envGain ? heldGain : (heldGain + recovery * (envGain - heldGain));
-            boxSum += double(envGain) - box[bi];
-            box[bi] = double(envGain);
-            if (++bi >= lookFrames) bi = 0;
-            const float smoothGain = float(std::min(1.0, boxSum * invLook));
-            const int rpos = (wpos - lookFrames) & mask;
-            const float outGain = (ringTp[rpos] * smoothGain > ceil && ringTp[rpos] > 1e-6f) ? std::min(smoothGain, ceil / ringTp[rpos]) : smoothGain;
+            if (heldGain < envGain) envGain = heldGain + atk * (envGain - heldGain);
+            else envGain = heldGain + recovery * (envGain - heldGain);
+            const int rpos = (wpos - kTpDelay - lookFrames) & mask;
+            const float rTp = ringTp[rpos];
+            const float outGain = (rTp * envGain > ceil && rTp > 1e-6f) ? std::min(envGain, ceil / rTp) : envGain;
+            if (outGain < minGainQ) minGainQ = outGain;
             for (int c = 0; c < nch; ++c) {
                 float y = ring[c][rpos] * outGain;
                 if (y > ceil) y = ceil;
@@ -1948,9 +2321,11 @@ struct TruePeakLimiterNode : Node {
                 out.ch[c][i] = y;
             }
             wpos = (wpos + 1) & mask;
-            ++tCount;
+            hpos = (hpos + 1) & 15;
+            ++tpTick;
         }
         if (in.silent && tailFrames > 0) tailFrames = std::max(0, tailFrames - kQ);
+        lastGrDb.store(minGainQ < 0.9999f ? 20.f * std::log10(std::max(1e-6f, minGainQ)) : 0.f, std::memory_order_relaxed);
     }
 };
 
@@ -2055,8 +2430,18 @@ void setNodeAttr(Node* n, int attr, double v) {
         case 11:
             n->interpretation = Interpretation(int(v));
             break;
+        case 19:
+            if (n->type == NodeType::Pro || n->type == NodeType::Dynamic)
+                static_cast<StudioDynamics*>(n)->kneeDb = std::clamp(float(v), 0.f, 24.f);
+            break;
+        case 20:
+            if (n->type == NodeType::Pro || n->type == NodeType::Dynamic)
+                static_cast<StudioDynamics*>(n)->peakBlend = std::clamp(float(v), 0.f, 1.f);
+            else if (Param* p = n->param(0))
+                p->aRate = v == 0;
+            break;
         default:
-            if (attr >= 20 && attr < 40) {
+            if (attr >= 21 && attr < 40) {
                 if (Param* p = n->param(attr - 20)) p->aRate = v == 0;
             }
             break;
@@ -2207,6 +2592,21 @@ bool captureRead(Node* n, std::vector<float>& out) {
     for (size_t i = t; i < h; ++i) out[i - t] = c->ring[i & (CaptureNode::kRing - 1)];
     c->tail.store(h, std::memory_order_release);
     return true;
+}
+
+float extraNodeReduction(Node* n) {
+    if (!n) return 0.f;
+    if (n->type == NodeType::TruePeakLimiter)
+        return static_cast<TruePeakLimiterNode*>(n)->lastGrDb.load(std::memory_order_relaxed);
+    if (n->type == NodeType::Pro || n->type == NodeType::Dynamic)
+        return static_cast<StudioDynamics*>(n)->lastGrDb.load(std::memory_order_relaxed);
+    return 0.f;
+}
+
+void prepareWaveShaperOversample(Node* n) {
+    if (!n || n->type != NodeType::WaveShaper) return;
+    auto* ws = static_cast<WaveShaperNode*>(n);
+    if (!ws->ov) ws->ov = std::make_unique<WaveShaperOversamplers>();
 }
 
 }  // namespace pwa

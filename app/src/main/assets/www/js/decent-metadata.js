@@ -6,10 +6,13 @@ export function validateDecentMetadata(meta){
 
  for(const e of Object.values(meta.manifest)){
   if(e.dfx?.preserveAuthorIR!==undefined&&typeof e.dfx.preserveAuthorIR!=='boolean')throw Error('Mode de réverbération auteur invalide');
-  for(const f of e.dfx?.chain||[])if(f.irOptions!==undefined&&(f.type!=='conv'||!Array.isArray(f.irOptions)||f.irOptions.length<1||f.irOptions.length>32||f.irOptions.some(q=>typeof q.name!=='string'||q.name.length>64||!e.regions?.some(r=>r.id===q.irId&&r.art==='__ir'))))throw Error('Choix de réponses impulsionnelles invalides');
+  for(const f of e.dfx?.chain||[]){
+   if(f.poles!==undefined&&![1,2,4,6].includes(f.poles))throw Error('Pente de filtre Decent invalide');
+   if(f.irOptions!==undefined&&(f.type!=='conv'||!Array.isArray(f.irOptions)||f.irOptions.length<1||f.irOptions.length>32||f.irOptions.some(q=>typeof q.name!=='string'||q.name.length>64||!e.regions?.some(r=>r.id===q.irId&&r.art==='__ir'))))throw Error('Choix de réponses impulsionnelles invalides');
+  }
   const buses=e.dfx?.buses;
   if(buses!==undefined&&(!Array.isArray(buses)||buses.length>16||buses.some(b=>!b||!finiteRange(b.gain,0,16)||!Array.isArray(b.effects)||b.effects.length>8||b.effects.some(f=>!f||(
-   ['peak','lowpass','highpass'].includes(f.type)?(!finiteRange(f.hz,10,22000)||!finiteRange(f.q,.0001,24)||!finiteRange(f.gain,-48,48))
+   ['peak','lowpass','highpass','lowshelf','highshelf'].includes(f.type)?(!finiteRange(f.hz,10,22000)||!finiteRange(f.q,.0001,24)||!finiteRange(f.gain,-48,48))
    :f.type==='gain'?!finiteRange(f.gain,.0001,4)
    :f.type==='chorus'?(!finiteRange(f.mix,0,1)||!finiteRange(f.rate,.01,20)||!finiteRange(f.depth,0,1))
    :f.type==='reverb'?(!finiteRange(f.wet,0,1)||!finiteRange(f.room,0,1)||!finiteRange(f.damp,0,1))
@@ -21,13 +24,21 @@ export function validateDecentMetadata(meta){
    if(r.decentChoke!==undefined){const q=r.decentChoke;if(!q||!['fast','normal'].includes(q.mode)||!['tags','by'].every(k=>Array.isArray(q[k])&&q[k].length<=64&&q[k].every(t=>typeof t==='string'&&t.length>0&&t.length<=80)))throw Error('Étouffement Decent invalide');}
 
    if(r.micBus!==undefined&&(!Number.isInteger(r.micBus)||r.micBus< -1||r.micBus>= (buses?.length||0)))throw Error('Routage de micro invalide');
-   if(r.extraFilters!==undefined&&(!Array.isArray(r.extraFilters)||r.extraFilters.length>8||r.extraFilters.some(f=>!f||!['lowpass','lowpass_4pl','lowpass_1pl'].includes(f.type)||!finiteRange(f.hz,0,22000)||!finiteRange(f.res,.0001,24)||typeof f.velocity!=='boolean')))throw Error('Filtres supplémentaires Decent invalides');
+   if(r.filterType!==undefined&&(typeof r.filterType!=='string'||r.filterType.length>32))throw Error('Type de filtre Decent invalide');
+   if(r.extraFilters!==undefined&&(!Array.isArray(r.extraFilters)||r.extraFilters.length>8||r.extraFilters.some(f=>!f||!/^(?:lowpass|highpass)(?:_[1246]pl?)?$/.test(f.type)||!finiteRange(f.hz,0,22000)||!finiteRange(f.res,.0001,24)||typeof f.velocity!=='boolean')))throw Error('Filtres supplémentaires Decent invalides');
+   if(r.groupFx!==undefined&&(!Array.isArray(r.groupFx)||r.groupFx.length>16||r.groupFx.some(f=>!f||!/^(?:highpass(?:_[1246]pl?)?|lowpass(?:_[1246]pl?)?|lowshelf|highshelf|peak|notch|bandpass|chorus|gain|tone)$/.test(f.type))))throw Error('Effets de couche Decent invalides');
    if(r.filterLinearQ!==undefined&&!finiteRange(r.filterLinearQ,.0001,24))throw Error('Résonance Decent invalide');
    if(r.vibrato!==undefined&&(!r.vibrato||!finiteRange(r.vibrato.frequency,0,50)||!finiteRange(r.vibrato.delay,0,60)||!finiteRange(r.vibrato.amount,0,1)||!finiteRange(r.vibrato.cents,-1200,1200)))throw Error('Vibrato Decent invalide');
    if(r.filterVelocity!==undefined&&(!r.filterVelocity||!finiteRange(r.filterVelocity.amount,0,1)||!finiteRange(r.filterVelocity.lo,-22000,22000)||!finiteRange(r.filterVelocity.hi,-22000,22000)))throw Error('Filtre de vélocité Decent invalide');
+   if(r.filterLfo!==undefined&&(!r.filterLfo||!finiteRange(r.filterLfo.frequency,0,50)||!finiteRange(r.filterLfo.delay??0,0,60)||!finiteRange(r.filterLfo.amount??1,0,1)))throw Error('LFO de filtre Decent invalide');
+   if(r.ampLfo!==undefined&&(!r.ampLfo||!finiteRange(r.ampLfo.frequency,0,50)||!finiteRange(r.ampLfo.delay??0,0,60)||!finiteRange(r.ampLfo.amount??1,0,1)))throw Error('LFO d’amplitude Decent invalide');
   }
  }
- for(const i of meta.instruments)for(const c of i.controls||[]){if(c.fx?.k==='irChoice'&&c.options===undefined)throw Error('Menu de banque absent');if(c.options!==undefined&&(!Array.isArray(c.options)||c.options.length<1||c.options.length>32||c.options.some(x=>typeof x!=='string'||x.length>64)||(c.fx?.k==='irChoice'?meta.manifest[i.sample]?.dfx?.chain[c.fx.i]?.irOptions?.length!==c.options.length:!(c.kind==='choice'&&c.options.length===2&&!c.fx))))throw Error('Menu de banque invalide');} // 3.29.27 : interrupteur de couche (Coupée / Allumée)
+ for(const i of meta.instruments)for(const c of i.controls||[]){
+  if(Array.isArray(c.fx)){if(!c.fx.length||c.fx.length>32||c.fx.some(t=>!t||!Number.isInteger(t.i)||t.i<0||typeof t.k!=='string'||t.t!==undefined&&!validTable(t.t)||t.lo!==undefined&&!Number.isFinite(t.lo)||t.hi!==undefined&&!Number.isFinite(t.hi)))throw Error('Cibles d’effet multiples invalides');continue;}
+  if(c.fx?.k==='irChoice'&&c.options===undefined)throw Error('Menu de banque absent');
+  if(c.options!==undefined&&(!Array.isArray(c.options)||c.options.length<1||c.options.length>32||c.options.some(x=>typeof x!=='string'||x.length>64)||(c.fx?.k==='irChoice'?meta.manifest[i.sample]?.dfx?.chain[c.fx.i]?.irOptions?.length!==c.options.length:!(c.kind==='choice'&&c.options.length===2&&!c.fx))))throw Error('Menu de banque invalide');
+ } // 3.29.27 : interrupteur de couche (Coupée / Allumée)
  for(const i of meta.instruments)for(const c of i.controls||[])if(c.bus!==undefined){const buses=meta.manifest[i.sample]?.dfx?.buses;
   if(!Array.isArray(c.bus)||c.bus.length>128||c.bus.some(q=>!Number.isInteger(q.i)||!buses?.[q.i]||q.index!==null&&(!Number.isInteger(q.index)||!buses[q.i].effects[q.index])||q.k!==(q.index===null?'gain':'hz')||!finiteRange(q.lo,0,q.index===null?16:22000)||!finiteRange(q.hi,0,q.index===null?16:22000)||q.t!==undefined&&(!validTable(q.t)||q.t.some(p=>!finiteRange(p[1],0,22000)))))throw Error('Commande de micro invalide');
  }

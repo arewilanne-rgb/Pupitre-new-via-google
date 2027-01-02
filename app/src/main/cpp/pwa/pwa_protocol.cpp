@@ -299,6 +299,9 @@ bool decodeAndSubmit(Engine& e, const uint8_t* data, size_t size, std::string& e
                 const double v = r.get<double>();
                 Node* n = node(id);
                 if (!n) break;
+                if (a == 6 && v > 0 && n->type == NodeType::WaveShaper) {
+                    prepareWaveShaperOversample(n);
+                }
                 auto* o = new AttrOp();
                 o->n = n;
                 o->attr = a;
@@ -469,6 +472,24 @@ bool decodeAndSubmit(Engine& e, const uint8_t* data, size_t size, std::string& e
                 o->n = nd;
                 o->w = makePeriodicWave(e.sampleRate, re, im, dis);
                 batch->ops.emplace_back(o);
+                break;
+            }
+            case 18: {
+                const uint32_t id = r.get<uint32_t>();
+                const int64_t atFrame = r.get<int64_t>();
+                const double off = r.get<double>(), dur = r.get<double>();
+                if (!r.ok()) break;
+                if (!e.scheduleSeqStart(atFrame, id, off, dur)) {
+                    Node* n = node(id);
+                    if (n) {
+                        auto* o = new StartOp();
+                        o->n = n;
+                        o->when = double(std::max<int64_t>(0, atFrame)) / e.sampleRate;
+                        o->offset = off;
+                        o->duration = dur;
+                        batch->ops.emplace_back(o);
+                    }
+                }
                 break;
             }
             default:

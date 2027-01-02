@@ -3,11 +3,13 @@ import {bankProgram} from './bank-program.js';
 // Cahier « niveau, dynamique et relief » (lot 2) : réponse musicale du toucher pour les banques qui ne déclarent
 // aucune courbe de vélocité (pas d'amp_veltrack / ampVelTrack écrit par l'auteur) : 34 dB de plage entre vel = 1
 // et vel = 127, courbe exponentielle (gamma 0,75). Les banques qui déclarent leur propre réponse la gardent.
-export const DYNAMIC_RANGE_DB = 34;
-export const VELOCITY_GAMMA = 0.75;
-export function velocityCurveGain(vel){
+export const DYNAMIC_RANGE_DB = 22;
+export const DYNAMIC_RANGE_DB_MULTILAYER = 12;
+export const VELOCITY_GAMMA = 0.65;
+export function velocityCurveGain(vel,{multiLayer=false,rangeDb}={}){
  const v=Math.max(.001,Math.min(1,Number(vel)||0));
- return Math.pow(10,DYNAMIC_RANGE_DB*(Math.pow(v,VELOCITY_GAMMA)-1)/20);
+ const range=Number.isFinite(rangeDb)?rangeDb:(multiLayer?DYNAMIC_RANGE_DB_MULTILAYER:DYNAMIC_RANGE_DB);
+ return Math.pow(10,range*(Math.pow(v,VELOCITY_GAMMA)-1)/20);
 }
 export function expressionProfile(value={}){
  const n=(x,d)=>Number.isFinite(+x)?Math.max(0,Math.min(1,+x)):d;
@@ -15,16 +17,18 @@ export function expressionProfile(value={}){
  return{min,max,invert:value.invert===true,curve:['linear','gentle','direct'].includes(value.curve)?value.curve:'linear',pickup:value.pickup!==false};
 }
 export function mapExpression(value,profile){const p=expressionProfile(profile);let x=Math.max(0,Math.min(1,Number(value)||0));if(p.invert)x=1-x;if(p.curve==='gentle')x=x*x;else if(p.curve==='direct')x=Math.sqrt(x);return p.min+(p.max-p.min)*x;}
-// 3.29.41 (Lot 2) : courbe de vélocité exponentielle musicale (plage par défaut 34 dB, gamma 0.75)
-// vel = 30/127 -> ~ -22.5 dB, vel = 80/127 -> ~ -10.0 dB, vel = 120/127 -> ~ -1.4 dB
-export function velocityGainDb(velNorm,{dynamicRangeDb=34.0,gamma=0.75,ampVelTrack=1.0}={}){
+// 5.9.1 (Lot 3) : courbe de vélocité exponentielle musicale adaptée (22 dB monocouche, 12 dB multi-couches, gamma 0.65)
+// Monocouche : vel = 30/127 -> ~ -13.4 dB, vel = 80/127 -> ~ -5.7 dB, vel = 120/127 -> ~ -0.8 dB
+// Multi-couches : vel = 80/127 -> ~ -3.1 dB
+export function velocityGainDb(velNorm,{dynamicRangeDb,rangeDb,gamma=VELOCITY_GAMMA,ampVelTrack=1.0,multiLayer=false}={}){
  let track=Number.isFinite(ampVelTrack)?ampVelTrack:1.0;
  if(Math.abs(track)>1&&Math.abs(track)<=100)track/=100;
  track=Math.max(-1,Math.min(1,track));
  if(track===0)return 0;
  const raw=Number.isFinite(velNorm)?velNorm:0.75;
  const v=Math.max(0.001,Math.min(1.0,track<0?1.0-raw:raw));
- return dynamicRangeDb*(Math.pow(v,gamma)-1.0)*Math.abs(track);
+ const range=Number.isFinite(dynamicRangeDb)?dynamicRangeDb:Number.isFinite(rangeDb)?rangeDb:(multiLayer?DYNAMIC_RANGE_DB_MULTILAYER:DYNAMIC_RANGE_DB);
+ return range*(Math.pow(v,gamma)-1.0)*Math.abs(track);
 }
 export function velocityGain(velNorm,opts){
  const db=velocityGainDb(velNorm,opts);

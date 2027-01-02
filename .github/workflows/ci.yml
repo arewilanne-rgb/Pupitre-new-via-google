@@ -10,6 +10,7 @@ jobs:
   js-and-cpp-tests:
     name: JS Syntax, Unit Tests & C++ DSP/DFD Suite
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -24,21 +25,27 @@ jobs:
       - name: Link WebView modules
         run: node --experimental-vm-modules tools/check-modules.cjs
 
-      - name: Run the Pupitre JS regression suites
+      - name: Verify NativeEngine.java bridge symbols
         run: |
-          node --test \
-            tests/pupitre-55-unit.mjs \
-            tests/pupitre-external-compat.test.mjs \
-            tests/pupitre-500.test.mjs \
-            tests/pupitre-452.test.mjs \
-            tests/pupitre-451.test.mjs \
-            tests/pupitre-450.test.mjs \
-            tests/pupitre-3322.test.mjs \
-            tests/pupitre-3321.test.mjs \
-            tests/pupitre-3320.test.mjs \
-            tests/pupitre-3320-live.test.mjs \
-            tests/pupitre-3316.test.mjs \
-            tests/pupitre-3314.test.mjs
+          python3 - <<'PY'
+          import pathlib, re, sys
+          src = pathlib.Path("app/src/main/java/fr/pupitre/atelier/NativeEngine.java").read_text(encoding="utf-8")
+          found = set(re.findall(r"@(?:android\.webkit\.)?JavascriptInterface\s+public\s+\w+\s+(\w+)\s*\(", src))
+          required = [
+              "diskSampleBegin", "diskSampleAppend", "diskSampleCommit", "diskSampleAbort",
+              "engineLoadCachedSample", "engineLoadWavBytes", "engineSpectrum", "engineClock",
+              "engineScheduleSeq", "engineClearSeq", "engineRenderOfflineWav24", "engineRenderOfflineFloat32",
+              "engineStretchPCM", "engineStreamBegin", "engineStreamPush", "engineStreamRender", "engineStreamRead",
+          ]
+          missing = [sym for sym in required if sym not in found]
+          if missing:
+              print("Missing @JavascriptInterface methods in NativeEngine.java:", ", ".join(missing), file=sys.stderr)
+              sys.exit(1)
+          print(f"NativeEngine.java exposes all {len(required)} required bridge symbols.")
+          PY
+
+      - name: Run the Pupitre JS suites
+        run: timeout 120 npm test
 
       - name: Run DSP, streaming, WSOLA and stress regressions
         run: bash tests/check-native.sh

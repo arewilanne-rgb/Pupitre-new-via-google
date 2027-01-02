@@ -8,4 +8,7 @@
 -keep class fr.pupitre.atelier.NativeEngine {
     *;
 }
+-keep class fr.pupitre.atelier.DiskSampleCache {
+    *;
+}
 -keepattributes JavascriptInterface,*Annotation*

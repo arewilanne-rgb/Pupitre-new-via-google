@@ -13,6 +13,7 @@ import {openFolderScan, openStorageScan} from './folder-scan.js';
 import {bridge} from './ui.js';
 import {triagePacks, collectPackUsage} from './bank-triage.js';
 import {previewInstrument} from './sons.js';
+import {openStorageCleanupSheet} from './storage-cleanup-ui.js';
 
 // 3.29.28 : mise à jour d'une banque Decent déjà installée avec le lecteur actuel : mêmes instruments (les projets, pistes,
 // réglages et préréglages restent valables), boutons de même nom gardés. Sans fichier pour les banques importées depuis
@@ -415,28 +416,29 @@ export function bankManagerSection() {
     found.sort((a,b)=>sort.value==='az' ? (a.nom || a.id).localeCompare(b.nom || b.id,'fr') : sort.value==='size' ? (b.bytes || 0)-(a.bytes || 0) : sort.value==='used' ? usage.get(b).length-usage.get(a).length || (b.installedAt || 0)-(a.installedAt || 0) : (b.installedAt || 0)-(a.installedAt || 0));
     count.textContent=`${found.length} / ${packs.length} banque(s) · ${mib(packs.reduce((n,p)=>n+(p.bytes || 0),0))} stockés`;
 
-    // Barre d'outils : suppression par sélection + tri intelligent à part
+    // Barre d'outils : suppression par sélection + tri intelligent + nettoyage du stockage
     toolsBar.replaceChildren();
-    if (packs.length) {
-      const tri = currentTriage();
-      const recN = tri.summary.recommendedCount;
-      toolsBar.append(
-        h('div', { class: 'row-gap wrap bank-cleanup-actions' },
-          h('button', {
-            class: 'btn small' + (selectMode ? ' primary' : ''),
-            'aria-pressed': String(selectMode),
-            onclick: () => {
-              haptic('select');
-              selectMode = !selectMode;
-              if (!selectMode) selectedIds.clear();
-              draw();
-            },
-          }, selectMode ? 'Quitter la sélection' : 'Supprimer par sélection'),
-          h('button', {
-            class: 'btn small' + (recN ? ' warn' : ''),
-            onclick: () => { haptic('tap'); openBankTriageSheet(() => draw()); },
-          }, recN ? `Tri des banques inutiles (${recN})` : 'Tri des banques inutiles')));
-    }
+    const recN = packs.length ? currentTriage().summary.recommendedCount : 0;
+    toolsBar.append(
+      h('div', { class: 'row-gap wrap bank-cleanup-actions' },
+        packs.length ? h('button', {
+          class: 'btn small' + (selectMode ? ' primary' : ''),
+          'aria-pressed': String(selectMode),
+          onclick: () => {
+            haptic('select');
+            selectMode = !selectMode;
+            if (!selectMode) selectedIds.clear();
+            draw();
+          },
+        }, selectMode ? 'Quitter la sélection' : 'Supprimer par sélection') : null,
+        packs.length ? h('button', {
+          class: 'btn small' + (recN ? ' warn' : ''),
+          onclick: () => { haptic('tap'); openBankTriageSheet(() => draw()); },
+        }, recN ? `Tri des banques inutiles (${recN})` : 'Tri des banques inutiles') : null,
+        h('button', {
+          class: 'btn small',
+          onclick: () => { haptic('tap'); openStorageCleanupSheet({ onDone: () => draw() }); },
+        }, 'Nettoyage du stockage')));
 
     // Barre d'actions groupées quand le mode sélection est actif
     batchBar.replaceChildren();

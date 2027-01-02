@@ -295,11 +295,46 @@ export function openPianoRoll(trackId, clipId) {
       toast(laneMeta().label + ' effacée sur ce clip');
     },
   }, '×');
+  const laneSmoothBtn = h('button', {
+    class: 'btn small',
+    style: 'font-size:10px;padding:1px 4px;margin-top:2px;display:none;',
+    'aria-label': 'Lisser cette courbe sur le clip',
+    onclick: () => {
+      const id = prefs.lane;
+      if (id === 'vel' || AUTO_PARAMS[id]?.step) return;
+      const s0 = clipStart(), s1 = s0 + len;
+      haptic('tap');
+      committing = true;
+      let smoothed = false;
+      try {
+        update(pr => {
+          const f = findClip(pr.song, clipId);
+          if (!f || !f.track.auto || !f.track.auto[id]) return;
+          const all = f.track.auto[id];
+          const inside = all.filter(p => p.b >= s0 - 1e-4 && p.b <= s1 + 1e-4).sort((a, b) => a.b - b.b);
+          if (inside.length < 3) return;
+          const outside = all.filter(p => p.b < s0 - 1e-4 || p.b > s1 + 1e-4);
+          const nextIn = inside.map((p, i) => {
+            if (i === 0 || i === inside.length - 1) return { ...p };
+            const v = Math.round((0.25 * inside[i - 1].v + 0.5 * p.v + 0.25 * inside[i + 1].v) * 100) / 100;
+            return { b: p.b, v };
+          });
+          f.track.auto[id] = [...outside, ...nextIn].sort((a, b) => a.b - b.b);
+          smoothed = true;
+        });
+      } finally { committing = false; }
+      if (smoothed) {
+        drawVel();
+        if (transport.playing) { setFocus(focusOf()); refreshScore(song()); }
+        toast('Courbe lissée');
+      }
+    },
+  }, 'Lis.');
   gridEl.append(bg, lines, ghostL, notesL, cursorEl, playhead, band);
   inner.append(corner, head, keys, gridEl);
   scroller.append(inner);
   velRow.append(
-    h('div', { class: 'pr-vel-label', style: 'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;' }, laneBtn, laneClearBtn),
+    h('div', { class: 'pr-vel-label', style: 'display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;' }, laneBtn, laneSmoothBtn, laneClearBtn),
     h('div', { class: 'pr-vel' }, velInner)
   );
   overlay.append(top, scroller, velRow, tools);
@@ -335,6 +370,9 @@ export function openPianoRoll(trackId, clipId) {
       h('button', { class: 'tb-btn small', 'aria-label': 'Dézoomer', onclick: () => zoom(1 / 1.3) }, svg(ICONS.minus)),
       h('span', { class: 'tb-bpm mono' }, 'Zoom'),
       h('button', { class: 'tb-btn small', 'aria-label': 'Zoomer', onclick: () => zoom(1.3) }, svg(ICONS.plus))),
+    h('div', { class: 'tb-group' },
+      h('button', { class: 'tb-btn small', 'aria-label': 'Réduire la hauteur des lignes', onclick: () => zoomY(-3) }, '↕−'),
+      h('button', { class: 'tb-btn small', 'aria-label': 'Agrandir la hauteur des lignes', onclick: () => zoomY(3) }, '↕+')),
     h('span', { class: 'tb-flex' }),
     ghostBtn, soloBtn);
 
@@ -370,6 +408,15 @@ export function openPianoRoll(trackId, clipId) {
     haptic('tap');
     applyZoom();
     scroller.scrollLeft = Math.max(0, center * ppb() - scroller.clientWidth / 2 + KB_W);
+  }
+
+  function zoomY(delta) {
+    const centerY = (scroller.scrollTop + scroller.clientHeight / 2 - TOP_H) / rowH();
+    prefs.rowH = Math.max(12, Math.min(36, Math.round(prefs.rowH + delta)));
+    haptic('tap');
+    drawKeys();
+    layout();
+    scroller.scrollTop = Math.max(0, centerY * rowH() + TOP_H - scroller.clientHeight / 2);
   }
 
   // ---------- Outils du bas ----------
@@ -785,15 +832,15 @@ export function openPianoRoll(trackId, clipId) {
   // Notes des autres pistes : un seul dessin SVG en unités de temps et de lignes, étiré par CSS.
   // Le zoom ne touche donc à aucun de ces rectangles.
   const SVGNS = 'http://www.w3.org/2000/svg';
+  let lastGhostSig = '';
   function drawGhosts() {
-    ghostL.innerHTML = '';
-    if (!prefs.ghost) return;
+    if (!prefs.ghost) {
+      if (lastGhostSig !== 'off') { ghostL.innerHTML = ''; lastGhostSig = 'off'; }
+      return;
+    }
     const s0 = clipStart(), s1 = s0 + len;
-    const svgEl = document.createElementNS(SVGNS, 'svg');
-    svgEl.setAttribute('class', 'pr-ghost-svg');
-    svgEl.setAttribute('viewBox', `0 0 ${Math.max(len, 1)} ${ROWS}`);
-    svgEl.setAttribute('preserveAspectRatio', 'none');
-    let count = 0;
+    const paths = [];
+    let ghostSig = `${clipId}|${s0}|${len}|${LO}|${HI}`;
     song().tracks.forEach(t => {
       // la piste éditée n'apparaît que par ses autres couches (clips superposés), bien visibles
       const same = t.id === trackId;
@@ -808,28 +855,45 @@ export function openPianoRoll(trackId, clipId) {
           if (b + n.d <= 0 || b >= len || n.m < LO || n.m > HI) return;
           const x = Math.max(0, b), w = Math.min(n.d, c.len - n.t) + Math.min(0, b), y = HI - n.m;
           d += `M${+x.toFixed(4)} ${y + 0.15}h${+Math.max(0.02, w * 0.97).toFixed(4)}v0.7h${-Math.max(0.02, w * 0.97).toFixed(4)}z`;
-          count++;
         });
       });
-      if (d) { const path = document.createElementNS(SVGNS, 'path'); path.setAttribute('d', d); path.setAttribute('fill', t.color); if (same) path.setAttribute('class', 'pr-layer'); svgEl.append(path); }
+      if (d) {
+        paths.push({ d, color: t.color, same });
+        ghostSig += `|${t.color}:${d}${same ? ':L' : ''}`;
+      }
     });
-    if (count) ghostL.append(svgEl);
+    if (ghostSig === lastGhostSig) return;
+    lastGhostSig = ghostSig;
+    ghostL.innerHTML = '';
+    if (!paths.length) return;
+    const svgEl = document.createElementNS(SVGNS, 'svg');
+    svgEl.setAttribute('class', 'pr-ghost-svg');
+    svgEl.setAttribute('viewBox', `0 0 ${Math.max(len, 1)} ${ROWS}`);
+    svgEl.setAttribute('preserveAspectRatio', 'none');
+    for (const p of paths) {
+      const path = document.createElementNS(SVGNS, 'path');
+      path.setAttribute('d', p.d);
+      path.setAttribute('fill', p.color);
+      if (p.same) path.setAttribute('class', 'pr-layer');
+      svgEl.append(path);
+    }
+    ghostL.append(svgEl);
   }
 
   // Un élément par note, gardé d'un dessin à l'autre : seules les propriétés qui changent sont écrites.
   const els = new Map(), stalks = new Map();
   let shortenedMap = new Map();
-  function placeNote(n, key) {
+  function placeNote(n, key, rh = rowH(), p = ppb(), frag = null) {
     let el = els.get(n);
     if (!el) {
-      el = h('div', { class: 'pr-note', style: { height: rowH() - 1 + 'px' } }, h('i', { class: 'pr-rs' }));
+      el = h('div', { class: 'pr-note', style: { height: rh - 1 + 'px' } }, h('i', { class: 'pr-rs' }));
       el._n = n; el._st = {};
-      els.set(n, el); notesL.append(el);
+      els.set(n, el); (frag || notesL).append(el);
     }
     const st = el._st;
     if (st.t !== n.t) { el.style.setProperty('--t', n.t); st.t = n.t; }
     if (st.d !== n.d) { el.style.setProperty('--d', n.d); st.d = n.d; }
-    if (st.m !== n.m) { el.style.top = (HI - n.m) * rowH() + 'px'; st.m = n.m; }
+    if (st.m !== n.m) { el.style.top = (HI - n.m) * rh + 'px'; st.m = n.m; }
     const v = (0.35 + 0.65 * (n.v ?? 0.75)).toFixed(2);
     if (st.v !== v) { el.style.setProperty('--v', v); st.v = v; }
     const shortReason = shortenedMap.get(n) || '';
@@ -843,7 +907,7 @@ export function openPianoRoll(trackId, clipId) {
       st.shortReason = shortReason;
       if (shortReason) el.title = shortReason; else el.removeAttribute('title');
     }
-    const lab = rowH() >= 14 && n.d * ppb() - 1 > 30 ? noteName(n.m, key || getKey(state.project.keyId)) : '';
+    const lab = rh >= 14 && n.d * p - 1 > 30 ? noteName(n.m, key || getKey(state.project.keyId)) : '';
     if (st.lab !== lab) {
       st.lab = lab;
       if (lab) { if (!el._lab) { el._lab = h('span', {}); el.prepend(el._lab); } el._lab.textContent = lab; }
@@ -856,16 +920,32 @@ export function openPianoRoll(trackId, clipId) {
     for (const [n, el] of els) if (!live.has(n)) { el.remove(); els.delete(n); }
     shortenedMap = detectShortenedNotes(notes, len, track());
     const key = getKey(state.project.keyId);
-    notes.forEach(n => placeNote(n, key));
+    const rh = rowH(), p = ppb();
+    let frag = null;
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      if (!els.has(n) && !frag) frag = document.createDocumentFragment();
+      placeNote(n, key, rh, p, frag);
+    }
+    if (frag) notesL.append(frag);
   }
   function refreshSel() {
-    for (const [n, el] of els) if (el._st && (el._st.cls || '').includes(' sel') !== sel.has(n)) placeNote(n);
+    for (const [n, el] of els) {
+      if (!el._st) continue;
+      const want = sel.has(n);
+      const curCls = el._st.cls || '';
+      const has = curCls.includes(' sel');
+      if (has !== want) {
+        el.classList.toggle('sel', want);
+        el._st.cls = want ? curCls.replace('pr-note', 'pr-note sel') : curCls.replace(' sel', '');
+      }
+    }
     for (const [n, st] of stalks) st.classList.toggle('sel', sel.has(n));
   }
 
-  function placeStalk(n) {
+  function placeStalk(n, frag = null) {
     let st = stalks.get(n);
-    if (!st) { st = h('span', { class: 'pr-stalk' }); st._n = n; stalks.set(n, st); velInner.append(st); }
+    if (!st) { st = h('span', { class: 'pr-stalk' }); st._n = n; stalks.set(n, st); (frag || velInner).append(st); }
     if (st._t !== n.t) { st.style.setProperty('--t', n.t); st._t = n.t; }
     const hgt = Math.round((n.v ?? 0.75) * 100) + '%';
     if (st._h !== hgt) { st.style.height = hgt; st._h = hgt; }
@@ -879,6 +959,7 @@ export function openPianoRoll(trackId, clipId) {
     const allPts = draftPts || (t ? autoPoints(t, laneId) : []);
     const isStep = !!AUTO_PARAMS[laneId]?.step;
     laneClearBtn.style.display = pts.length ? '' : 'none';
+    laneSmoothBtn.style.display = (!isStep && pts.length >= 3) ? '' : 'none';
     ccSvg.style.display = 'block';
     ccSvg.setAttribute('viewBox', `0 0 ${w} ${hh}`);
     const yOf = v => Math.max(3, Math.min(hh - 3, (1 - Math.max(0, Math.min(1, v))) * (hh - 6) + 3));
@@ -912,10 +993,17 @@ export function openPianoRoll(trackId, clipId) {
     velInner.style.setProperty('--tc', track() ? track().color : '#e3b25e');
     if (isVel) {
       laneClearBtn.style.display = 'none';
+      laneSmoothBtn.style.display = 'none';
       ccSvg.style.display = 'none';
       const live = new Set(notes);
       for (const [n, st] of stalks) { if (!live.has(n)) { st.remove(); stalks.delete(n); } else st.style.display = ''; }
-      notes.forEach(placeStalk);
+      let frag = null;
+      for (let i = 0; i < notes.length; i++) {
+        const n = notes[i];
+        if (!stalks.has(n) && !frag) frag = document.createDocumentFragment();
+        placeStalk(n, frag);
+      }
+      if (frag) velInner.append(frag);
     } else {
       for (const st of stalks.values()) st.style.display = 'none';
       drawCcLane(prefs.lane);
@@ -947,7 +1035,11 @@ export function openPianoRoll(trackId, clipId) {
     const n = noteDom ? noteDom._n : null;
     if (n) {
       const r = noteDom.getBoundingClientRect();
-      const edge = e.target.classList.contains('pr-rs') || (e.clientX > r.right - Math.min(14, r.width / 3));
+      const edge = (e.target.classList.contains('pr-rs') || (e.clientX > r.right - Math.min(14, r.width / 3)))
+        ? 'right'
+        : (r.width >= 26 && e.clientX < r.left + Math.min(12, r.width / 4))
+          ? 'left'
+          : null;
       startNoteGesture(n, p, edge);
     } else if (prefs.mode === 'draw') startCreate(p);
     else startBand(p);
@@ -1051,10 +1143,19 @@ export function openPianoRoll(trackId, clipId) {
       move(q) {
         if (!moved && Math.abs(q.x - p.x) < 6 && Math.abs(q.y - p.y) < 6) return;
         moved = true;
-        if (edge) {
+        if (edge === 'right') {
           const end = prefs.snap ? r6(Math.round((o.t + o.d + (q.beat - p.beat)) / grid()) * grid()) : r6(o.t + o.d + (q.beat - p.beat));
           const dd = end - (o.t + o.d);
           orig.forEach(z => { z.x.d = r6(Math.min(len - z.x.t, Math.max(minLen(), z.d + dd))); });
+        } else if (edge === 'left') {
+          const newStart = prefs.snap ? r6(Math.round((o.t + (q.beat - p.beat)) / grid()) * grid()) : r6(o.t + (q.beat - p.beat));
+          const dt = newStart - o.t;
+          orig.forEach(z => {
+            const endPos = z.t + z.d;
+            const clampedT = r6(Math.max(0, Math.min(endPos - minLen(), z.t + dt)));
+            z.x.t = clampedT;
+            z.x.d = r6(endPos - clampedT);
+          });
         } else {
           let dt = snapR(o.t + (q.beat - p.beat)) - o.t;
           const minT = Math.min(...orig.map(z => z.t));
@@ -1085,7 +1186,7 @@ export function openPianoRoll(trackId, clipId) {
           }
           return;
         }
-        if (edge) noteLen = LENS.some(l => l.value === n.d) ? n.d : noteLen;
+        if (edge === 'right' || edge === 'left') noteLen = LENS.some(l => l.value === n.d) ? n.d : noteLen;
         resolveOverlaps(group);
         haptic('select');
         commit();
@@ -1274,7 +1375,7 @@ export function openPianoRoll(trackId, clipId) {
       if (!sv.w) measureSv();
       if (x > sv.x + sv.w - 30 || x < sv.x + KB_W) { scroller.scrollLeft = Math.max(0, x - KB_W - 30); sv.x = scroller.scrollLeft; }
     } else if (headOn !== false) { headOn = false; heads.stop(); playhead.style.opacity = '0'; }
-    if (transport.playing) idleT = setTimeout(() => { raf = requestAnimationFrame(loop); }, 70);
+    if (transport.playing) raf = requestAnimationFrame(loop);
   };
   raf = requestAnimationFrame(loop);
   const kickLoop = () => { clearTimeout(idleT); idleT = 0; cancelAnimationFrame(raf); lastSync = 0; if (!closedLoop) raf = requestAnimationFrame(loop); };
@@ -1309,6 +1410,7 @@ export function openPianoRoll(trackId, clipId) {
     if (t >= len) { toast('Curseur au bout du clip : recule-le en touchant la règle'); return; }
     const d = r6(Math.min(defLen(), len - t));
     const n = { t, d, m: Math.max(LO, Math.min(HI, msg.note)), v: Math.round(Math.max(0.15, msg.vel) * 100) / 100 };
+    preview(n.m, n.v);
     notes.push(n);
     resolveOverlaps([n]);
     if (!chord) sel = new Set();

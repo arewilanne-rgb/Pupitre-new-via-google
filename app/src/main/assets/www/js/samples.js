@@ -96,7 +96,7 @@ export function selectRegions(name,midi,vel,opts={}){
  return out;
 }
 
-export function regionPool(name,midi,vel,opts={}){const e=manifest?.[name];if(!e?.regions)return null;if(e.mapped){if(e.recordedLegato)return legatoPool(e,midi,vel,opts);const requested=opts.art||keyswitchState.get(name)||e.defaultArt||'sus';const pool=mappedPool(e,midi,vel,requested,opts.trigger||'attack');return !(opts.heldSeconds>=0)||opts.trigger==='attack'?pool:pool.filter(r=>opts.heldSeconds>=(r.releaseHoldLow??0)&&opts.heldSeconds<(r.releaseHoldHigh??Infinity));}const art=opts.pizz?'pizz':opts.trem?'trem':opts.stac?'stac':opts.art||'sus',target=e.regions.some(r=>r.art===art)?art:'sus',v=Math.round(vel*127);let pool=e.regions.filter(r=>r.art===target&&v>=r.lovel&&v<=r.hivel);if(!pool.length)return[];const distance=Math.min(...pool.map(r=>Math.abs(midi-r.root)));if(!e.fixed&&distance>(e.maxTranspose??7))return[];const root=Math.min(...pool.filter(r=>Math.abs(midi-r.root)===distance).map(r=>r.root));return pool.filter(r=>r.root===root).sort((a,b)=>a.seq-b.seq);}
+export function regionPool(name,midi,vel,opts={}){const e=manifest?.[name];if(!e?.regions)return null;if(e.mapped){if(e.recordedLegato)return legatoPool(e,midi,vel,opts);const requested=opts.art||keyswitchState.get(name)||e.defaultArt||'sus';const trig=opts.trigger||'attack';let pool=mappedPool(e,midi,vel,requested,trig);if((!opts.trigger||opts.trigger==='attack')&&pool.some(r=>r.legatoMode||r.swPrevious!==undefined)){const isLeg=!!(opts.isLegato||Number.isFinite(opts.fromMidi));if(isLeg){const exact=Number.isFinite(opts.fromMidi)?pool.filter(r=>r.swPrevious===opts.fromMidi):[];const leg=exact.length?exact:pool.filter(r=>r.legatoMode==='legato');if(leg.length)pool=leg;}else{const first=pool.filter(r=>(!r.legatoMode||r.legatoMode==='first')&&r.swPrevious===undefined);if(first.length)pool=first;}}return !(opts.heldSeconds>=0)||opts.trigger==='attack'?pool:pool.filter(r=>opts.heldSeconds>=(r.releaseHoldLow??0)&&opts.heldSeconds<(r.releaseHoldHigh??Infinity));}const art=opts.pizz?'pizz':opts.trem?'trem':opts.stac?'stac':opts.art||'sus',target=e.regions.some(r=>r.art===art)?art:'sus',v=Math.round(vel*127);let pool=e.regions.filter(r=>r.art===target&&v>=r.lovel&&v<=r.hivel);if(!pool.length)return[];const distance=Math.min(...pool.map(r=>Math.abs(midi-r.root)));if(!e.fixed&&distance>(e.maxTranspose??7))return[];const root=Math.min(...pool.filter(r=>Math.abs(midi-r.root)===distance).map(r=>r.root));return pool.filter(r=>r.root===root).sort((a,b)=>a.seq-b.seq);}
 export function selectRegion(name,midi,vel,opts={}){const p=regionPool(name,midi,vel,opts);if(!p)return null;if(!p.length)return{id:null};const id=name+':'+p.map(r=>r.id).join(','),n=roundRobin.get(id)||0;roundRobin.set(id,n+1);return p[n%p.length];}
 const nativeDecoders=new Map(),decodedRegions=new Map(),pendingNative=new Map();
 const sampleErrors=new Map();
@@ -320,7 +320,7 @@ function applyDecodedEnrichment(name,meta,region,buf,key,disk=false){
  if(meta?.mapped&&meta.pack)observePeak(name,region,buf,disk);
  // Lot 8 : repli sur les points de boucle WAV smpl si absents du manifeste
  if(region&&!region.loopExplicit&&region.loopStart==null&&buf.wavSmpl&&buf.wavSmpl.loopEnd>buf.wavSmpl.loopStart&&buf.wavSmpl.loopEnd<=buf.length){
-  region.loopStart=buf.wavSmpl.loopStart;region.loopEnd=buf.wavSmpl.loopEnd;if(!region.loop)region.loop='loop_continuous';
+  region.loopStart=buf.wavSmpl.loopStart;region.loopEnd=buf.wavSmpl.loopEnd;if(!region.loopMode||region.loopMode==='no_loop')region.loopMode='loop_continuous';
  }
  // Lot 1 : calibration RMS auto-makeup à la volée pour les banques déjà installées sans autoMakeupGainDb précalculé
  if(name&&meta&&meta.autoMakeupGainDb==null&&(!region||(region.art!=='__ir'&&region.trigger!=='release'&&region.trigger!=='release_key'&&(region.hivel??127)>=90))){
@@ -355,11 +355,16 @@ function applyDecodedEnrichment(name,meta,region,buf,key,disk=false){
  return null;
 }
 
+function pruneDeadRegions(){
+ if(decodedRegions.size<=512)return;
+ for(const [k,ref] of decodedRegions)if(ref?.deref?.()===undefined)decodedRegions.delete(k);
+}
+
 async function decodeNativeRegion(blob,region,rate,pcmLookupDone){
  const key=region.sha256?region.sha256+':'+rate:null,ready=key&&decodedRegions.get(key)?.deref?.();if(ready)return ready;
  let pending=key&&pendingNative.get(key);if(pending)return pending;
  pending=Promise.resolve().then(async()=>{const cached=!pcmLookupDone && await readDecodedPCM(region);if(cached)return cached;const started=performance.now();let buf=await tryWorkerWave(blob,region.file||'').catch(()=>null);if(!buf){const ab=await blob.arrayBuffer();buf=await decodePcmWaveCooperative(ab,(channels,length,sampleRate)=>new AudioBuffer({numberOfChannels:channels,length,sampleRate}));if(!buf){let decoder=nativeDecoders.get(rate);if(!decoder){decoder=new OfflineAudioContext(2,128,rate);nativeDecoders.set(rate,decoder);}buf=await decoder.decodeAudioData(ab);if(/\.flac$/i.test(region.file))await canonicalDecodedFlac(buf,region.bitDepth);}}markDuration('sample.decode',started);void rememberDecodedPCM(region,buf);return buf;});
- if(key){pendingNative.set(key,pending);pending.then(buf=>{if(typeof WeakRef!=='undefined')decodedRegions.set(key,new WeakRef(buf));},()=>{}).then(()=>{if(pendingNative.get(key)===pending)pendingNative.delete(key);});}
+ if(key){pendingNative.set(key,pending);pending.then(buf=>{if(typeof WeakRef!=='undefined'){decodedRegions.set(key,new WeakRef(buf));pruneDeadRegions();}},()=>{}).then(()=>{if(pendingNative.get(key)===pending)pendingNative.delete(key);});}
  return pending;
 }
 
@@ -388,7 +393,7 @@ export function loadSample(ctx, name, key, full=false, priority=10,{signal=null,
     })().then(async s=>{if(!s)return null;if(!s.stream)return s;
       const sharedId=s.region?.sha256?s.region.sha256+':'+s.stream.rate:null;
       let buf=sharedId&&decodedRegions.get(sharedId)?.deref?.();
-      if(!buf){let pending=sharedId&&pendingNative.get(sharedId);if(!pending){pending=(async()=>{const b=await decodeSegmented(s.stream,priority);void rememberDecodedPCM(s.region,b);return b;})();if(sharedId){pendingNative.set(sharedId,pending);pending.then(b=>{if(typeof WeakRef!=='undefined')decodedRegions.set(sharedId,new WeakRef(b));},()=>{}).finally(()=>pendingNative.delete(sharedId));}}buf=await pending;}
+      if(!buf){let pending=sharedId&&pendingNative.get(sharedId);if(!pending){pending=(async()=>{const b=await decodeSegmented(s.stream,priority);void rememberDecodedPCM(s.region,b);return b;})();if(sharedId){pendingNative.set(sharedId,pending);pending.then(b=>{if(typeof WeakRef!=='undefined'){decodedRegions.set(sharedId,new WeakRef(b));pruneDeadRegions();}},()=>{}).finally(()=>pendingNative.delete(sharedId));}}buf=await pending;}
       const extraMeta=applyDecodedEnrichment(name,manifest?.[name],s.region,buf,key);
       return {...s,buf,stream:null,...(extraMeta||{})};
     }).then(async s=>{s=await prepareMappedSampleAsync(ctx,s);

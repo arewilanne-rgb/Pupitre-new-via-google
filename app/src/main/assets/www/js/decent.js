@@ -4,7 +4,7 @@ import {parseTable,evalTable,invertTable,tableText} from './ctl-table.js';
 // Decent Sampler : valeurs « musical_time » 0…20 (1/64 triolet … ronde pointée), en noires
 export const MUSICAL_TIME=[1/24,1/16,1/12,3/32,1/8,1/6,3/16,1/4,1/3,3/8,1/2,2/3,3/4,1,4/3,3/2,2,8/3,3,4,6];
 // Explicit, non-executing DecentSampler XML subset. Never infer recorded legato.
-const allowed=new Set('path rootNote loNote hiNote loVel hiVel volume globalVolume groupVolume pan globalPan groupPan globalTuning groupTuning tuning pitchKeyTrack tuningIgnoresKeyTrack attack decay sustain release ampEnvAttack ampEnvDecay ampEnvSustain ampEnvRelease ampEnvDelay ampEnvHold ampEnvEnabled start end loopEnabled loopStart loopEnd loopDuringRelease loopCrossfade loopCrossfadeMode seqMode seqLength seqPosition enabled playbackMode delay delayUnit name id tags pupitreCtl pupitreFilter pupitreFtab pupitreFx0 pupitreFenv pupitreVf pupitreBus pupitreSends pupitreGroupFx pupitreOptional pupitreVibrato pupitreFilterVelocity pupitreExtraFilters attackCurve decayCurve releaseCurve silencedByTags silencingMode silencingDecay trigger releaseTriggerDecay loHoldTime hiHoldTime'.split(' '));
+const allowed=new Set('path rootNote loNote hiNote loVel hiVel volume globalVolume groupVolume pan globalPan groupPan globalTuning groupTuning tuning pitchKeyTrack tuningIgnoresKeyTrack attack decay sustain release ampEnvAttack ampEnvDecay ampEnvSustain ampEnvRelease ampEnvDelay ampEnvHold ampEnvEnabled start end loopEnabled loopStart loopEnd loopDuringRelease loopCrossfade loopCrossfadeMode seqMode seqLength seqPosition enabled playbackMode delay delayUnit name id tags pupitreCtl pupitreFilter pupitreFilterType pupitreFtab pupitreFx0 pupitreFenv pupitreVf pupitreBus pupitreSends pupitreGroupFx pupitreOptional pupitreVibrato pupitreFilterVelocity pupitreFilterLfo pupitreAmpLfo pupitreExtraFilters attackCurve decayCurve releaseCurve silencedByTags silencingMode silencingDecay trigger releaseTriggerDecay loHoldTime hiHoldTime'.split(' '));
 const numeric=(a,k,d)=>{if(a[k]===undefined)return d;const n=Number(a[k]);if(!Number.isFinite(n)||String(a[k]).trim()==='')throw Error('Decent Sampler : nombre invalide '+k);return n;};
 const bool=(a,k,d)=>{if(a[k]===undefined)return d;if(!['true','false','1','0'].includes(a[k]))throw Error('Decent Sampler : booléen invalide '+k);return a[k]==='true'||a[k]==='1';};
 function gain(s){if(s===undefined)return 1;const str=String(s).trim(),n=Number(str.replace(/dB$/i,''));if(!Number.isFinite(n)||n<0&&!/dB$/i.test(str))throw Error('Decent Sampler : volume invalide');return /dB$/i.test(str)?10**(n/20):n;}
@@ -91,13 +91,17 @@ export function staticDecent(text,{variant=null}={}){
  // 3.26.16 : réglages propres aux couches (Epharus) : attributs de courbe ignorés, attaque par défaut, filtre passe-bas de groupe
  for(const el of [groupsEl,...groups].filter(Boolean))el.removeAttribute('modVolume');
  for(const smp of root.querySelectorAll('sample')){if(smp.getAttribute('trigger')==='attack')smp.removeAttribute('trigger');}
- const lowpass=new Map(),lowpassAll=new Map(),gainFx=new Map(),gainBound=new Set();
+ const lowpass=new Map(),lowpassAll=new Map(),gainFx=new Map(),gainBound=new Set(),ampVolReset=new Set();
+ const parsePoles=t=>{const m=/(\d)p/.exec(t||'');return m?Number(m[1]):null;};
  // 3.29.27 : effets de couche de l'auteur rejoués voix par voix : passe-haut (« Low Cut »), égaliseur, chorus
  const groupFx=new Map();
- for(const g of groups){const fx=g.querySelector(':scope > effects');if(!fx)continue;[...fx.children].forEach((e,i)=>{const type=e.getAttribute('type');if(type==='gain'){if(!gainFx.has(g))gainFx.set(g,[]);gainFx.get(g).push({index:i,level:num(e.getAttribute('level'),0)});}else if(/^lowpass/.test(type)){const hz=num(e.getAttribute('frequency'),22000),res=num(e.getAttribute('resonance'),type==='lowpass_1pl'?.5:.7);if(!lowpassAll.has(g))lowpassAll.set(g,[]);lowpassAll.get(g).push({index:i,hz,res,type});if(!lowpass.has(g)){lowpass.set(g,{index:i,hz,res});g.setAttribute('pupitreFilter',hz+'|'+res);}}else if(/^highpass/.test(type)){(groupFx.get(g)||groupFx.set(g,[]).get(g)).push({index:i,type:'highpass',hz:num(e.getAttribute('frequency'),20),res:num(e.getAttribute('resonance'),.7)});}
-  else if(['peak','notch','bandpass'].includes(type)){(groupFx.get(g)||groupFx.set(g,[]).get(g)).push({index:i,type,hz:num(e.getAttribute('frequency'),1000),q:num(e.getAttribute('q'),num(e.getAttribute('resonance'),.7)),gain:num(e.getAttribute('gain'),0)});}
-  else if(type==='chorus'){(groupFx.get(g)||groupFx.set(g,[]).get(g)).push({index:i,type:'chorus',mix:Math.max(0,Math.min(1,num(e.getAttribute('mix'),.5))),depth:Math.max(0,Math.min(1,num(e.getAttribute('modDepth'),.2))),rate:Math.max(.01,Math.min(20,num(e.getAttribute('modRate'),.2)))});}
-  else ignored.push('effet de couche '+type);});fx.remove();}
+ const parseSubEffect=(e,i)=>{const type=e.getAttribute('type')||'';
+  if(/^highpass/.test(type))return{index:i,type,hz:num(e.getAttribute('frequency'),20),res:num(e.getAttribute('resonance'),.7)};
+  if(['peak','notch','bandpass','lowshelf','highshelf'].includes(type))return{index:i,type,hz:num(e.getAttribute('frequency'),type==='lowshelf'?200:type==='highshelf'?4000:1000),q:num(e.getAttribute('q'),num(e.getAttribute('resonance'),.7)),gain:num(e.getAttribute('gain'),0)};
+  if(type==='chorus')return{index:i,type:'chorus',mix:Math.max(0,Math.min(1,num(e.getAttribute('mix'),.5))),depth:Math.max(0,Math.min(1,num(e.getAttribute('modDepth'),.2))),rate:Math.max(.01,Math.min(20,num(e.getAttribute('modRate'),.2)))};
+  return null;};
+ for(const g of groups){const fx=g.querySelector(':scope > effects');if(fx){[...fx.children].forEach((e,i)=>{const type=e.getAttribute('type')||'';if(type==='gain'){if(!gainFx.has(g))gainFx.set(g,[]);gainFx.get(g).push({index:i,level:num(e.getAttribute('level'),0)});}else if(/^lowpass/.test(type)){const hz=num(e.getAttribute('frequency'),22000),res=num(e.getAttribute('resonance'),type==='lowpass_1pl'?.5:.7);if(!lowpassAll.has(g))lowpassAll.set(g,[]);lowpassAll.get(g).push({index:i,hz,res,type});if(!lowpass.has(g)){lowpass.set(g,{index:i,hz,res,type});g.setAttribute('pupitreFilter',hz+'|'+res);g.setAttribute('pupitreFilterType',type);}}else{const sub=parseSubEffect(e,i);if(sub)(groupFx.get(g)||groupFx.set(g,[]).get(g)).push(sub);else ignored.push('effet de couche '+type);}});fx.remove();}
+  for(const smp of g.querySelectorAll(':scope > sample')){const sfx=smp.querySelector(':scope > effects');if(!sfx)continue;const sList=[];[...sfx.children].forEach((e,i)=>{const type=e.getAttribute('type')||'';const sub=parseSubEffect(e,i);if(sub)sList.push(sub);else if(/^lowpass/.test(type))sList.push({index:i,type,hz:num(e.getAttribute('frequency'),22000),res:num(e.getAttribute('resonance'),.7)});else ignored.push('effet d’échantillon '+type);});sfx.remove();const liveS=sList.filter(q=>q.type==='chorus'?q.mix>1e-4:/^highpass/.test(q.type)?q.hz>=20:Math.abs(q.gain??0)>.05||q.type!=='peak').map(({index,...q})=>q);if(liveS.length)smp.setAttribute('pupitreGroupFx',JSON.stringify(liveS));}}
  for(const sq of [...root.querySelectorAll(':scope > noteSequences')]){if(sq.children.length)ignored.push('séquences de notes');sq.remove();}
  // 3.26.17 : vélocité → filtre (Strands) : une note douce ferme le filtre visé ; un bouton Decent peut activer ou couper ce lien
  const velFilter=new Map();
@@ -142,33 +146,44 @@ export function staticDecent(text,{variant=null}={}){
   if(!l)l=param==='FX_FILTER_FREQUENCY'?'Filtre':param==='FX_FILTER_RESONANCE'?'Résonance':param==='AMP_VOLUME'?(control.querySelectorAll('binding').length>1?'Mélange des couches':'Volume'):cap(param||control?.nodeName||'?');
   if(type==='modulator')l={ENV_ATTACK:'Attaque du filtre',ENV_DECAY:'Déclin du filtre',ENV_SUSTAIN:'Maintien du filtre',ENV_RELEASE:'Relâchement du filtre',MOD_AMOUNT:'Ouverture du filtre'}[param]||l;
   if(/moon/i.test(l)&&ccOf.get(control)===1)l='Nuance (lune)';const cc=ccOf.get(control);return (cc!=null&&!new RegExp('CC\\s*'+cc+'\\b','i').test(l)?l+' · CC'+cc:l).slice(0,40);};
- // 3.26.19 : effets de l'instrument (réverbération à IR fournie, réverbération, écho) gardés et rejoués par Pupitre
- const chain=[...root.querySelectorAll(':scope > effects > effect')].map(e=>{const t=e.getAttribute('type');
+ // 3.26.19 + 5.9.1 (Lot 4) : effets de l'instrument (IR, réverbération, gain, filtres multi-pôles lp/hp/bp/notch, EQ ls/hs/peak, chorus, écho)
+ const chain=[...root.querySelectorAll(':scope > effects > effect')].map(e=>{const t=String(e.getAttribute('type')||'').toLowerCase();
   const sendOf=()=>e.hasAttribute('pupitreSend')?{send:Math.max(0,Math.min(15,Math.round(num(e.getAttribute('pupitreSend'),0))))}:{};
   if(t==='convolution')return{type:'conv',ir:(e.getAttribute('irFile')||'').replace(/\\/g,'/'),mix:Math.max(0,Math.min(1,num(e.getAttribute('mix'),num(e.getAttribute('wetLevel'),.5)))),...sendOf()};
   if(t==='reverb')return{type:'reverb',wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),num(e.getAttribute('mix'),.5)))),room:Math.max(0,Math.min(1,num(e.getAttribute('roomSize'),.7))),damp:Math.max(0,Math.min(1,num(e.getAttribute('damping'),.3)))};
-  if(/^lowpass/.test(t))return{type:'lp',hz:Math.max(20,Math.min(22000,num(e.getAttribute('frequency'),22000))),res:Math.max(.1,Math.min(10,num(e.getAttribute('resonance'),.7)))};
+  if(t==='gain'){const rawDb=e.getAttribute('level')??e.getAttribute('db')??e.getAttribute('gain')??0;return{type:'gain',db:Math.max(-48,Math.min(24,num(rawDb,0))),...sendOf()};}
+  if(t==='chorus')return{type:'chorus',mix:Math.max(0,Math.min(1,num(e.getAttribute('mix'),num(e.getAttribute('wetLevel'),.5)))),depth:Math.max(0,Math.min(1,num(e.getAttribute('modDepth'),.2))),rate:Math.max(.01,Math.min(20,num(e.getAttribute('modRate'),.2))),...sendOf()};
+  if(/^lowpass/.test(t)){const poles=parsePoles(t);return{type:'lp',...(poles?{poles}:{}),hz:Math.max(20,Math.min(22000,num(e.getAttribute('frequency'),22000))),res:Math.max(.1,Math.min(10,num(e.getAttribute('resonance'),.7))),...sendOf()};}
+  if(/^highpass/.test(t)){const poles=parsePoles(t);return{type:'hp',...(poles?{poles}:{}),hz:Math.max(20,Math.min(22000,num(e.getAttribute('frequency'),20))),res:Math.max(.1,Math.min(10,num(e.getAttribute('resonance'),.7))),...sendOf()};}
+  if(/^bandpass/.test(t)){const poles=parsePoles(t);return{type:'bp',...(poles?{poles}:{}),hz:Math.max(20,Math.min(22000,num(e.getAttribute('frequency'),1000))),res:Math.max(.1,Math.min(24,num(e.getAttribute('resonance'),num(e.getAttribute('q'),1)))),...sendOf()};}
+  if(/^notch/.test(t)){const poles=parsePoles(t);return{type:'notch',...(poles?{poles}:{}),hz:Math.max(20,Math.min(22000,num(e.getAttribute('frequency'),1000))),res:Math.max(.1,Math.min(24,num(e.getAttribute('resonance'),num(e.getAttribute('q'),1)))),...sendOf()};}
+  if(t==='lowshelf'||t==='highshelf'||t==='peak'||t==='peaking'){const short=t==='lowshelf'?'ls':t==='highshelf'?'hs':'peak';return{type:short,hz:Math.max(20,Math.min(22000,num(e.getAttribute('frequency'),short==='ls'?200:short==='hs'?4000:1000))),q:Math.max(.01,Math.min(24,num(e.getAttribute('q'),num(e.getAttribute('resonance'),.707)))),gain:Math.max(-48,Math.min(48,num(e.getAttribute('gain'),0))),...sendOf()};}
   // 3.26.31 : écho calé sur le tempo (Decent 1.10, delayTimeFormat="musical_time") : valeur 0…20 de la table de Decent,
   // gardée en temps (noires) et recalculée au tempo du morceau. Avant, l'écho était ignoré (VT Strands : 11 presets).
   if(t==='delay'&&e.getAttribute('delayTimeFormat')==='musical_time'){const i=Math.max(0,Math.min(20,Math.round(num(e.getAttribute('delayTime'),13))));return{type:'delay',beats:MUSICAL_TIME[i],time:MUSICAL_TIME[i]*.5,fb:Math.max(0,Math.min(.92,num(e.getAttribute('feedback'),.2))),wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),num(e.getAttribute('mix'),.5)))),offset:num(e.getAttribute('stereoOffset'),0),...sendOf()};}
   /* 3.29.39 : défauts de la documentation Decent (delayTime 0,7 s, feedback 0,2, wetLevel 0,5) */
   if(t==='delay')return{type:'delay',time:Math.max(.001,Math.min(4,num(e.getAttribute('delayTime'),.7))),fb:Math.max(0,Math.min(.92,num(e.getAttribute('feedback'),.2))),wet:Math.max(0,Math.min(1,num(e.getAttribute('wetLevel'),num(e.getAttribute('mix'),.5)))),offset:num(e.getAttribute('stereoOffset'),0),...sendOf()};
   ignored.push('effet '+t);return{type:'other',name:t};}); // (un écho « delay » est toujours traité plus haut)
- const FXP={FX_MIX:['*','mix'],FX_WET_LEVEL:['*','wet'],FX_DELAY_TIME:['delay','time'],FX_FEEDBACK:['delay','fb'],FX_REVERB_WET_LEVEL:['rev','wet'],FX_REVERB_ROOM_SIZE:['reverb','room'],FX_REVERB_DAMPING:['reverb','damp'],FX_FILTER_FREQUENCY:['lp','hz'],FX_FILTER_RESONANCE:['lp','res']};
+ const FXP={FX_MIX:['*','mix'],FX_WET_LEVEL:['*','wet'],FX_DELAY_TIME:['delay','time'],FX_FEEDBACK:['delay','fb'],FX_REVERB_WET_LEVEL:['rev','wet'],FX_REVERB_ROOM_SIZE:['reverb','room'],FX_REVERB_DAMPING:['reverb','damp'],FX_FILTER_FREQUENCY:['filter','hz'],FX_FILTER_RESONANCE:['filter','res'],FX_FILTER_GAIN:['eq','gain'],LEVEL:['gain','db'],FX_GAIN:['gain','db'],FX_MOD_DEPTH:['chorus','depth'],FX_MOD_RATE:['chorus','rate']};
  const FXNAME={'reverb amount':'Réverbération','reverb mix':'Réverbération','reverb':'Réverbération','delay amt':'Écho','delay':'Écho','delay time':'Temps d’écho','feedback':'Répétitions de l’écho','room size':'Taille de la salle','damping':'Amortissement','damp':'Amortissement','size':'Taille de la salle','tone':'Brillance','time':'Temps d’écho'};
  const mods=[...root.querySelectorAll(':scope > modulators > *')];
  const pitchLfo=new Set(mods.map((m,i)=>m.nodeName==='lfo'&&[...m.querySelectorAll(':scope > binding')].some(b=>/^(GLOBAL|GROUP)_TUNING$/.test(b.getAttribute('parameter')||''))?i:-1).filter(i=>i>=0));
  // 3.29.27 : LFO de hauteur de l'auteur (Erhu) rejoué voix par voix par le vibrato des banques ; ses boutons Fréquence,
  // Quantité et Délai deviennent des réglages de piste (VIB_FREQ, VIB_AMOUNT, VIB_DELAY)
- const lfoTargets=new Map();
+ const lfoTargets=new Map(),filterLfoTargets=new Map(),ampLfoTargets=new Map(),filterVelOf=new Map();
  for(const i of pitchLfo){const m=mods[i],bs=[...m.querySelectorAll(':scope > binding')].filter(b=>/^(GLOBAL|GROUP)_TUNING$/.test(b.getAttribute('parameter')||''));
   const range=Math.max(...bs.map(b=>Math.max(Math.abs(num(b.getAttribute('translationOutputMin'),0)),Math.abs(num(b.getAttribute('translationOutputMax'),1)))),0);
   const vib={frequency:Math.max(0,Math.min(50,num(m.getAttribute('frequency'),1))),delay:Math.max(0,Math.min(10,num(m.getAttribute('delayTime'),0))),amount:Math.max(0,Math.min(1,num(m.getAttribute('modAmount'),1))),cents:Math.max(0,Math.min(1200,range*100))};
   const tg=[...new Set(bs.flatMap(b=>b.getAttribute('parameter')==='GLOBAL_TUNING'||b.getAttribute('level')==='instrument'?groups.filter(g=>kept.has(g)):targetsOf(b,b.getAttribute('level'))))];
   if(!tg.length||!(vib.cents>0)||(m.getAttribute('shape')||'sine')!=='sine'){ignored.push('LFO de hauteur de l’auteur ('+(m.getAttribute('shape')||'sine')+')');continue;}
   lfoTargets.set(i,{vib,tg});}
- for(const m of mods){if(pitchLfo.has(mods.indexOf(m))){if(!lfoTargets.has(mods.indexOf(m)))continue;continue;}const bs=[...m.querySelectorAll(':scope > binding')];if(bs.length&&bs.every(b=>b.hasAttribute('data-done')))continue;const fb=bs.find(b=>b.getAttribute('type')==='effect'&&b.getAttribute('parameter')==='FX_FILTER_FREQUENCY');
+ for(let mi=0;mi<mods.length;mi++){const m=mods[mi];if(pitchLfo.has(mi))continue;const bs=[...m.querySelectorAll(':scope > binding')];if(bs.length&&bs.every(b=>b.hasAttribute('data-done')))continue;
+  const fb=bs.find(b=>b.getAttribute('type')==='effect'&&b.getAttribute('parameter')==='FX_FILTER_FREQUENCY');
+  const ab=bs.find(b=>b.getAttribute('type')==='amp'&&b.getAttribute('parameter')==='AMP_VOLUME');
   if(m.nodeName==='envelope'&&fb&&(fb.getAttribute('modBehavior')||'add')==='add'){const tab=parseTable(fb.getAttribute('translationTable'));for(const g of targetsOf(fb,fb.getAttribute('level')))if(lowpass.has(g)){fenvOf.set(g,{a:num(m.getAttribute('attack'),0),d:num(m.getAttribute('decay'),0),s:Math.max(0,Math.min(1,num(m.getAttribute('sustain'),1))),r:num(m.getAttribute('release'),.1),amt:num(m.getAttribute('modAmount'),1)});if(tab.length&&!filterTab.has(g))filterTab.set(g,tab);}}
+  else if(m.nodeName==='midiVelocity'&&fb){const amt=Math.max(0,Math.min(1,num(m.getAttribute('modAmount'),1))),lo=Math.max(-22000,Math.min(22000,num(fb.getAttribute('translationOutputMin'),0))),hi=Math.max(-22000,Math.min(22000,num(fb.getAttribute('translationOutputMax'),22000)));for(const g of targetsOf(fb,fb.getAttribute('level')))filterVelOf.set(g,{amount:amt,lo,hi});}
+  else if(m.nodeName==='lfo'&&fb){const tg=[...new Set(targetsOf(fb,fb.getAttribute('level')))],lo=num(fb.getAttribute('translationOutputMin'),0),hi=num(fb.getAttribute('translationOutputMax'),2000),amount=Math.max(0,Math.min(1,num(m.getAttribute('modAmount'),1)));const flfo={shape:m.getAttribute('shape')||'sine',frequency:Math.max(0,Math.min(50,num(m.getAttribute('frequency'),1))),delay:Math.max(0,Math.min(60,num(m.getAttribute('delayTime'),0))),amount,lo,hi,depthHz:Math.abs(hi-lo)*(lo===0?1:0.5)};if(tg.length)filterLfoTargets.set(mi,{lfo:flfo,tg});}
+  else if(m.nodeName==='lfo'&&ab){const tg=[...new Set(targetsOf(ab,ab.getAttribute('level')))],lo=num(ab.getAttribute('translationOutputMin'),0),hi=num(ab.getAttribute('translationOutputMax'),1),amount=Math.max(0,Math.min(1,num(m.getAttribute('modAmount'),1))),span=Math.min(0.95,Math.abs(hi-lo));const alfo={shape:m.getAttribute('shape')||'sine',frequency:Math.max(0,Math.min(50,num(m.getAttribute('frequency'),1))),delay:Math.max(0,Math.min(60,num(m.getAttribute('delayTime'),0))),amount,lo,hi,span,depthLin:Math.min(0.95,amount*(span||0.5))};if(tg.length)ampLfoTargets.set(mi,{lfo:alfo,tg});}
   else ignored.push('modulation '+m.nodeName);}
  for(const b of [...root.querySelectorAll('binding')]){
   if(b.getAttribute('data-done')||b.parentElement?.parentElement?.nodeName==='modulators')continue;
@@ -184,29 +199,35 @@ export function staticDecent(text,{variant=null}={}){
   if(type==='effect'&&(level==='instrument'||!level)&&FXP[param]&&/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control?.nodeName||'')){
    const i=Number(b.getAttribute('position')??b.getAttribute('effectIndex')??0),e=chain[i],[want,k]=FXP[param];
    if(e&&e.beats!==undefined&&param==='FX_DELAY_TIME'){ignored.push((control.getAttribute('parameterName')||control.getAttribute('label')||'Temps d’écho')+' (calé sur le tempo du morceau, valeur du preset gardée)');continue;}
-   const fxMatches=e&&e.type!=='other'&&(want==='*'?['conv','reverb','delay'].includes(e.type):want==='rev'?(e.type==='reverb'||e.type==='conv'):e.type===want);
-   if(fxMatches){const key=e.type==='conv'&&(k==='wet'||k==='mix')?'mix':(e.type==='reverb'||e.type==='delay')&&k==='mix'?'wet':k;
+   const fxMatches=e&&e.type!=='other'&&(want==='*'?['conv','reverb','delay','chorus'].includes(e.type):want==='rev'?(e.type==='reverb'||e.type==='conv'):want==='filter'?['lp','hp','bp','notch','ls','hs','peak'].includes(e.type):want==='eq'?['ls','hs','peak'].includes(e.type):e.type===want);
+   if(fxMatches){const key=e.type==='conv'&&(k==='wet'||k==='mix')?'mix':(e.type==='reverb'||e.type==='delay')&&k==='mix'?'wet':(['ls','hs','peak'].includes(e.type)&&k==='res'?'q':k);
     const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1);
-    let lo=cmin,hi=cmax,tab=null;if(b.getAttribute('translation')==='linear'||b.hasAttribute('translationOutputMin')||b.hasAttribute('translationOutputMax')){lo=num(b.getAttribute('translationOutputMin'),cmin);hi=num(b.getAttribute('translationOutputMax'),cmax);}
-    else if(b.getAttribute('translation')==='table'){const pts=parseTable(b.getAttribute('translationTable'));if(pts.length){tab=pts.map(([px,py])=>[(px-cmin)/((cmax-cmin)||1),py]);lo=Math.min(...pts.map(q=>q[1]));hi=Math.max(...pts.map(q=>q[1]));}}
+    const tr=b.getAttribute('translation')||'',exp=tr==='exponential',rev=b.getAttribute('translationReversed')==='true'||b.getAttribute('translationReversed')==='1';
+    let lo=cmin,hi=cmax,tab=null;if(tr==='linear'||exp||b.hasAttribute('translationOutputMin')||b.hasAttribute('translationOutputMax')){lo=num(b.getAttribute('translationOutputMin'),cmin);hi=num(b.getAttribute('translationOutputMax'),cmax);}
+    else if(tr==='table'){const pts=parseTable(b.getAttribute('translationTable'));if(pts.length){tab=pts.map(([px,py])=>[(px-cmin)/((cmax-cmin)||1),py]);lo=Math.min(...pts.map(q=>q[1]));hi=Math.max(...pts.map(q=>q[1]));}}
     else if(b.hasAttribute('factor')){const f=num(b.getAttribute('factor'),1);lo*=f;hi*=f;} // 3.26.23 : « factor » (bouton en pourcentage)
     let x;
-    if(cc){x=tab?invertTable(tab,e[key]):Math.max(0,Math.min(1,(e[key]-lo)/((hi-lo)||1)));}
-    else{const raw=num(control.getAttribute('value')??control.getAttribute('defaultValue'),e[key]);x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));const val=tab?evalTable(tab,x):lo+(hi-lo)*x;e[key]=key==='hz'?Math.max(20,Math.min(22000,val)):key==='res'?Math.max(.01,Math.min(10,val)):key==='time'?Math.max(.001,Math.min(4,val)):key==='fb'?Math.max(0,Math.min(.92,val)):Math.max(0,Math.min(1,val));}
-    const nm=cc?((key==='hz'?'Filtre':key==='res'?'Résonance':e.type==='delay'?'Écho':'Réverbération')+' · CC'+control.getAttribute('number')):((l=>l.length>2?l:'')(control.getAttribute('label')||'')||control.getAttribute('parameterName')||control.getAttribute('label')||'');
+    if(cc){let u=tab?invertTable(tab,e[key]):(exp&&lo>0&&hi>0?Math.log(Math.max(1e-6,e[key])/lo)/Math.log(hi/lo):(e[key]-lo)/((hi-lo)||1));x=Math.max(0,Math.min(1,rev?1-u:u));}
+    else{const raw=num(control.getAttribute('value')??control.getAttribute('defaultValue'),e[key]);x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));const u=rev?1-x:x;const val=tab?evalTable(tab,u):(exp&&lo>0&&hi>0?lo*Math.pow(hi/lo,u):lo+(hi-lo)*u);e[key]=key==='hz'?Math.max(20,Math.min(22000,val)):key==='res'||key==='q'?Math.max(.01,Math.min(24,val)):key==='gain'?Math.max(-48,Math.min(48,val)):key==='db'?Math.max(-48,Math.min(24,val)):key==='time'?Math.max(.001,Math.min(4,val)):key==='fb'?Math.max(0,Math.min(.92,val)):key==='rate'?Math.max(.01,Math.min(20,val)):Math.max(0,Math.min(1,val));}
+    const nm=cc?((key==='hz'?'Filtre':key==='res'||key==='q'?'Résonance':key==='db'?'Gain':e.type==='delay'?'Écho':'Réverbération')+' · CC'+control.getAttribute('number')):((l=>l.length>2?l:'')(control.getAttribute('label')||'')||control.getAttribute('parameterName')||control.getAttribute('label')||'');
     const ccn=cc?Number(control.getAttribute('number')):ccOf.get(control);
-    if(!controls.some(c=>c.el===control))controls.push({el:control,id:'c'+controls.length,label:(FXNAME[nm.toLowerCase()]||nm||'Effet').slice(0,40),d:+x.toFixed(4),kind:'fx',lo,hi,unit:key==='time'?'s':key==='hz'?'Hz':key==='res'?'q':'%',...(tab?{t:tab}:{}),...(Number.isInteger(ccn)&&ccn>=0&&ccn<=127?{cc:ccn}:{}),fx:{i,k:key}});
+    const singleTarget={i,k:key,...(rev?{rev:true}:{}),...(exp?{exp:true}:{})};
+    const fullTarget={i,k:key,lo,hi,...(rev?{rev:true}:{}),...(exp?{exp:true}:{}),...(tab?{t:tab}:{})};
+    const existing=controls.find(c=>c.el===control);
+    if(!existing)controls.push({el:control,id:'c'+controls.length,label:(FXNAME[nm.toLowerCase()]||nm||'Effet').slice(0,40),d:+x.toFixed(4),kind:'fx',lo,hi,unit:key==='time'?'s':key==='hz'?'Hz':key==='res'||key==='q'?'q':key==='gain'||key==='db'?'dB':key==='rate'?'Hz':'%',...(tab?{t:tab}:{}),...(Number.isInteger(ccn)&&ccn>=0&&ccn<=127?{cc:ccn}:{}),fx:singleTarget});
+    else if(existing.fx){if(Array.isArray(existing.fx))existing.fx.push(fullTarget);else existing.fx=[{i:existing.fx.i,k:existing.fx.k,lo:existing.lo,hi:existing.hi,...(existing.fx.rev?{rev:true}:{}),...(existing.fx.exp?{exp:true}:{}),...(existing.t?{t:existing.t}:{})},fullTarget];}
     continue;}
   }
   if(type==='effect'&&level==='group'&&(param==='FX_FILTER_FREQUENCY'||param==='FX_MIX')){const idx=Number(b.getAttribute('effectIndex')??b.getAttribute('position')??0),want=param==='FX_MIX'?'chorus':'highpass';
-   const tg=targetsOf(b,level).filter(g=>groupFx.get(g)?.some(q=>q.index===idx&&q.type===want));
+   const matchesGfx=q=>q.index===idx&&(want==='chorus'?q.type==='chorus':/^highpass/.test(q.type));
+   const tg=targetsOf(b,level).filter(g=>groupFx.get(g)?.some(matchesGfx));
    if(tg.length&&control&&/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){
     const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?1:num(control.getAttribute('value')??control.getAttribute('defaultValue'),cmax),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1)));
     let tab=null,lo=num(b.getAttribute('translationOutputMin'),cmin),hi=num(b.getAttribute('translationOutputMax'),cmax);
     if(b.getAttribute('translation')==='table'){const pts=parseTable(b.getAttribute('translationTable'));if(pts.length>1)tab=pts.map(([px,py])=>[(px-cmin)/((cmax-cmin)||1),py]);}
     const y=tab?evalTable(tab,x):lo+(hi-lo)*x,p=want==='chorus'?'CHORUS_MIX':'HP_FREQ';
     let ctl=controls.find(c=>c.el===control);if(!ctl){ctl={el:control,id:'c'+controls.length,label:nameOf(control,b,param,type),d:+x.toFixed(4),kind:want==='chorus'?'mix':'filter',lo:tab?0:lo,hi:tab?1:hi,...(want==='highpass'?{unit:'Hz'}:{}),...(tab?{t:tab}:{}),...(ccOf.get(control)!=null?{cc:ccOf.get(control)}:{})};controls.push(ctl);}
-    for(const g of tg){for(const q of groupFx.get(g))if(q.index===idx&&q.type===want){if(want==='chorus')q.mix=Math.max(0,Math.min(1,y));else q.hz=Math.max(10,Math.min(22000,y));}
+    for(const g of tg){for(const q of groupFx.get(g))if(matchesGfx(q)){if(want==='chorus')q.mix=Math.max(0,Math.min(1,y));else q.hz=Math.max(10,Math.min(22000,y));}
      const prev=g.getAttribute('pupitreCtl');g.setAttribute('pupitreCtl',(prev?prev+'!':'')+[ctl.id,p,tab?0:lo,tab?1:hi,ctl.d,tab?tableText(tab):''].join('|'));}
     continue;}
   }
@@ -221,13 +242,23 @@ export function staticDecent(text,{variant=null}={}){
   const MODP={ENV_ATTACK:'FENV_A',ENV_DECAY:'FENV_D',ENV_SUSTAIN:'FENV_S',ENV_RELEASE:'FENV_R',MOD_AMOUNT:'FENV_AMT'};
   // 3.29.26 : vibrato LFO de l'auteur sur la hauteur (Erhu, Pianobook) et glissando : non reproduits par ce lecteur ;
   // réglages ignorés avec leur valeur, plutôt que refuser le preset. Pupitre a son propre vibrato et son portamento.
-  if(type==='modulator'&&pitchLfo.has(Number(b.getAttribute('position')??b.getAttribute('modulatorIndex')??0))){const li=Number(b.getAttribute('position')??b.getAttribute('modulatorIndex')??0),L=lfoTargets.get(li),p={FREQUENCY:'VIB_FREQ',MOD_AMOUNT:'VIB_AMOUNT',MOD_DELAY_TIME:'VIB_DELAY',DELAY_TIME:'VIB_DELAY'}[param];
-   if(!L||!p||!control||!/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){ignored.push((control?.getAttribute('parameterName')||control?.getAttribute('label')||'LFO')+' (réglage de LFO non reproduit)');continue;}
-   const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?1:num(control.getAttribute('value')??control.getAttribute('defaultValue'),cmin),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1))),lo=num(b.getAttribute('translationOutputMin'),cmin),hi=num(b.getAttribute('translationOutputMax'),cmax),y=lo+(hi-lo)*x;
-   const key={VIB_FREQ:'frequency',VIB_AMOUNT:'amount',VIB_DELAY:'delay'}[p];L.vib[key]=key==='amount'?Math.max(0,Math.min(1,y)):Math.max(0,y);
-   let ctl=controls.find(c=>c.el===control);if(!ctl){const nm=control.getAttribute('parameterName')||control.getAttribute('label')||'Vibrato';ctl={el:control,id:'c'+controls.length,label:(p==='VIB_FREQ'?'Vitesse du vibrato':p==='VIB_AMOUNT'?'Vibrato':'Délai du vibrato')+(nm.length>2&&!/vibrato/i.test(nm)?' · '+nm:''),d:+x.toFixed(4),kind:'mix',lo,hi,...(p==='VIB_FREQ'?{unit:'Hz'}:p==='VIB_DELAY'?{unit:'s'}:{}),...(ccOf.get(control)!=null?{cc:ccOf.get(control)}:{})};ctl.label=ctl.label.slice(0,40);controls.push(ctl);}
-   for(const g of L.tg){const prev=g.getAttribute('pupitreCtl');g.setAttribute('pupitreCtl',(prev?prev+'!':'')+[ctl.id,p,lo,hi,ctl.d,''].join('|'));}
-   continue;}
+  if(type==='modulator'){const li=Number(b.getAttribute('position')??b.getAttribute('modulatorIndex')??0);
+   if(pitchLfo.has(li)){const L=lfoTargets.get(li),p={FREQUENCY:'VIB_FREQ',MOD_AMOUNT:'VIB_AMOUNT',MOD_DELAY_TIME:'VIB_DELAY',DELAY_TIME:'VIB_DELAY'}[param];
+    if(!L||!p||!control||!/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){ignored.push((control?.getAttribute('parameterName')||control?.getAttribute('label')||'LFO')+' (réglage de LFO non reproduit)');continue;}
+    const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?1:num(control.getAttribute('value')??control.getAttribute('defaultValue'),cmin),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1))),lo=num(b.getAttribute('translationOutputMin'),cmin),hi=num(b.getAttribute('translationOutputMax'),cmax),y=lo+(hi-lo)*x;
+    const key={VIB_FREQ:'frequency',VIB_AMOUNT:'amount',VIB_DELAY:'delay'}[p];L.vib[key]=key==='amount'?Math.max(0,Math.min(1,y)):Math.max(0,y);
+    let ctl=controls.find(c=>c.el===control);if(!ctl){const nm=control.getAttribute('parameterName')||control.getAttribute('label')||'Vibrato';ctl={el:control,id:'c'+controls.length,label:(p==='VIB_FREQ'?'Vitesse du vibrato':p==='VIB_AMOUNT'?'Vibrato':'Délai du vibrato')+(nm.length>2&&!/vibrato/i.test(nm)?' · '+nm:''),d:+x.toFixed(4),kind:'mix',lo,hi,...(p==='VIB_FREQ'?{unit:'Hz'}:p==='VIB_DELAY'?{unit:'s'}:{}),...(ccOf.get(control)!=null?{cc:ccOf.get(control)}:{})};ctl.label=ctl.label.slice(0,40);controls.push(ctl);}
+    for(const g of L.tg){const prev=g.getAttribute('pupitreCtl');g.setAttribute('pupitreCtl',(prev?prev+'!':'')+[ctl.id,p,lo,hi,ctl.d,''].join('|'));}
+    continue;}
+   if(filterLfoTargets.has(li)||ampLfoTargets.has(li)){const isF=filterLfoTargets.has(li),L=isF?filterLfoTargets.get(li):ampLfoTargets.get(li),pfx=isF?'FLFO_':'ALFO_',p={FREQUENCY:pfx+'FREQ',MOD_AMOUNT:pfx+'AMOUNT',MOD_DELAY_TIME:pfx+'DELAY',DELAY_TIME:pfx+'DELAY'}[param];
+    if(!p||!control||!/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){ignored.push((control?.getAttribute('parameterName')||control?.getAttribute('label')||'LFO')+' (réglage de LFO non reproduit)');continue;}
+    const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?1:num(control.getAttribute('value')??control.getAttribute('defaultValue'),cmin),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1))),lo=num(b.getAttribute('translationOutputMin'),cmin),hi=num(b.getAttribute('translationOutputMax'),cmax),y=lo+(hi-lo)*x;
+    const key={FREQ:'frequency',AMOUNT:'amount',DELAY:'delay'}[p.slice(5)];if(!cc)L.lfo[key]=key==='amount'?Math.max(0,Math.min(1,y)):Math.max(0,y);
+    const ccn=cc?Number(control.getAttribute('number')):ccOf.get(control);
+    let ctl=controls.find(c=>c.el===control);if(!ctl){ctl={el:control,id:'c'+controls.length,label:((isF?'LFO filtre':'LFO volume')+(cc?' · CC'+ccn:'')).slice(0,40),d:+x.toFixed(4),kind:'mix',lo,hi,...(key==='frequency'?{unit:'Hz'}:key==='delay'?{unit:'s'}:{}),...(Number.isInteger(ccn)&&ccn>=0&&ccn<=127?{cc:ccn}:{})};controls.push(ctl);}
+    for(const g of L.tg){const prev=g.getAttribute('pupitreCtl');g.setAttribute('pupitreCtl',(prev?prev+'!':'')+[ctl.id,p,lo,hi,ctl.d,''].join('|'));}
+    continue;}
+  }
   // 3.29.27 : glissement de l'auteur (Erhu « Glide ») : en jeu monophonique, la nouvelle note part de la hauteur de la
   // précédente et la rejoint en ce temps (secondes, réglage de piste GLIDE)
   if(param==='GLIDE_TIME'&&control&&/^(control|labeled-knob|knob|slider|labeled-slider|cc)$/i.test(control.nodeName)){const cmin=cc?0:num(control.getAttribute('minValue'),0),cmax=cc?1:num(control.getAttribute('maxValue'),1),raw=cc?0:num(control.getAttribute('value')??control.getAttribute('defaultValue'),cmin),x=Math.max(0,Math.min(1,(raw-cmin)/((cmax-cmin)||1))),lo=Math.max(0,num(b.getAttribute('translationOutputMin'),0)),hi=Math.min(10,Math.max(lo,num(b.getAttribute('translationOutputMax'),1)));
@@ -261,7 +292,10 @@ export function staticDecent(text,{variant=null}={}){
   if(!targets.length){ignored.push(label+' (aucune couche)');continue;}
   // filtre de couche : la position du bouton (0…1) passe par sa table ; l'enveloppe de filtre s'ajoute à cette position
   let p=param,kind=param==='AMP_VOLUME'?'volume':PARAMS[param],unit=null;
-  if(filterParam){if(param==='FX_FILTER_FREQUENCY'){p='FILTER_POS';kind='filter';unit='Hz';const tab=table||[[0,lo],[1,hi]];for(const g of targets){if(!lowpass.has(g))continue;filterTab.set(g,tab);filterX.set(g,x);}table=tab;lo=0;hi=1;}
+  if(filterParam){const effIdx=Number(b.getAttribute('effectIndex')??0);const extraTargets=targets.filter(g=>{const list=lowpassAll.get(g)||[];return list.findIndex(q=>q.index===effIdx)>0;});
+   if(extraTargets.length===targets.length){const firstList=lowpassAll.get(extraTargets[0])||[];const exIdx=Math.max(0,firstList.findIndex(q=>q.index===effIdx)-1);
+    p=(param==='FX_FILTER_FREQUENCY'?'EXTRA_HZ_':'EXTRA_Q_')+exIdx;kind=param==='FX_FILTER_FREQUENCY'?'filter':'res';unit=param==='FX_FILTER_FREQUENCY'?'Hz':'q';}
+   else if(param==='FX_FILTER_FREQUENCY'){p='FILTER_POS';kind='filter';unit='Hz';const tab=table||[[0,lo],[1,hi]];for(const g of targets){if(!lowpass.has(g))continue;filterTab.set(g,tab);filterX.set(g,x);}table=tab;lo=0;hi=1;}
    else{p='FILTER_RES';kind='res';unit='q';}}
   if(levelParam){p='AMP_DB';kind='volume';unit='dB';for(const g of targets)gainBound.add(g);}
   if(type==='modulator'){p=MODP[param];kind=p.toLowerCase();unit=p==='FENV_S'||p==='FENV_AMT'?'%':'s';for(const g of targets){const e=fenvOf.get(g),k={FENV_A:'a',FENV_D:'d',FENV_S:'s',FENV_R:'r',FENV_AMT:'amt'}[p];e[k]=v;}}
@@ -269,10 +303,38 @@ export function staticDecent(text,{variant=null}={}){
   const attr=PARAMS[param],isLive=(filterParam||levelParam||type==='modulator'||linear&&live.has(param)||tr==='table'&&param==='AMP_VOLUME')&&Math.abs(hi-lo)>1e-9&&(param!=='ENV_SUSTAIN'||lo>=0&&hi<=1)&&(param==='AMP_VOLUME'||filterParam||levelParam||lo>=0&&hi<=60);
   let ctl=null;
   if(isLive){ctl=controls.find(c=>c.el===control);if(!ctl){const ccn=ccOf.get(control)??(cc&&Number.isInteger(+control.getAttribute('number'))?+control.getAttribute('number'):undefined);ctl={el:control,id:'c'+controls.length,label,d:+x.toFixed(4),kind,lo,hi,...(unit?{unit}:{}),...(table&&unit==='Hz'?{t:table}:{}),...(ccn!=null?{cc:ccn}:{})};controls.push(ctl);}else if(ctl.kind!==kind)ctl.kind='mix';}
+  // 5.9.1 (Lot 4) : anti-double-atténuation pour AMP_VOLUME sur level==='instrument' (remet <groups globalVolume> à 1)
+  const instAmpVol=attr==='volume'&&param==='AMP_VOLUME'&&level==='instrument';
+  if(instAmpVol&&groupsEl){
+   if(!ampVolReset.has(groupsEl)){
+    groupsEl.setAttribute('volume',ctl?'1':String(v));
+    groupsEl.removeAttribute('globalVolume');
+    ampVolReset.add(groupsEl);
+   }else if(!ctl){
+    groupsEl.setAttribute('volume',String(lin(groupsEl.getAttribute('globalVolume')??groupsEl.getAttribute('volume'))*v));
+    groupsEl.removeAttribute('globalVolume');
+   }
+  }
   for(const g of targets){
    if(ctl){const prev=g.getAttribute('pupitreCtl');g.setAttribute('pupitreCtl',(prev?prev+'!':'')+[ctl.id,p,lo,hi,ctl.d,table&&p==='AMP_VOLUME'?tableText(table):''].join('|'));}
    if(filterParam||levelParam||type==='modulator')continue;
-   if(attr==='volume'){if(!ctl){g.setAttribute('volume',String(lin(g.getAttribute('groupVolume')??g.getAttribute('volume'))*v));g.removeAttribute('groupVolume');}}
+   if(attr==='volume'){
+    if(param==='AMP_VOLUME'&&level==='group'){
+     if(!ampVolReset.has(g)){
+      g.setAttribute('volume',ctl?'1':String(v));
+      g.removeAttribute('groupVolume');
+      ampVolReset.add(g);
+     }else if(!ctl){
+      g.setAttribute('volume',String(lin(g.getAttribute('groupVolume')??g.getAttribute('volume'))*v));
+      g.removeAttribute('groupVolume');
+     }
+    }else if(instAmpVol&&groupsEl){
+     // Déjà appliqué sur <groups> sans écraser les volumes relatifs entre groupes
+    }else if(!ctl){
+     g.setAttribute('volume',String(lin(g.getAttribute('groupVolume')??g.getAttribute('volume'))*v));
+     g.removeAttribute('groupVolume');
+    }
+   }
    else{const long={attack:'ampEnvAttack',decay:'ampEnvDecay',sustain:'ampEnvSustain',release:'ampEnvRelease',pan:'groupPan',tuning:'groupTuning'}[attr];g.removeAttribute(long);g.setAttribute(attr,String(v));
     if(['attack','decay','sustain','release'].includes(attr))for(const smp of g.querySelectorAll('sample')){smp.removeAttribute(attr);smp.removeAttribute(long);}}
   }
@@ -284,7 +346,10 @@ export function staticDecent(text,{variant=null}={}){
  for(const [g,{btn,on}] of switchable){if(!kept.has(g))continue;let ctl=controls.find(c=>c.el===btn);if(!ctl){ctl={el:btn,id:'c'+controls.length,label:('Couche · '+(g.getAttribute('name')||'sans nom')).slice(0,40),d:on?1:0,kind:'choice',options:['Coupée','Allumée'],lo:0,hi:1};controls.push(ctl);}
   const prev=g.getAttribute('pupitreCtl');g.setAttribute('pupitreCtl',(prev?prev+'!':'')+[ctl.id,'LAYER_ON',0,1,ctl.d,''].join('|'));}
  for(const {vib,tg} of lfoTargets.values())for(const g of tg)if(!g.hasAttribute('pupitreVibrato'))g.setAttribute('pupitreVibrato',JSON.stringify(vib));
- for(const [g,list] of groupFx){const live=list.filter(q=>q.type==='chorus'?q.mix>1e-4||/CHORUS_MIX/.test(g.getAttribute('pupitreCtl')||''):q.type==='highpass'?q.hz>35||/HP_FREQ/.test(g.getAttribute('pupitreCtl')||''):Math.abs(q.gain)>.05||q.type!=='peak');if(live.length)g.setAttribute('pupitreGroupFx',JSON.stringify(live.map(({index,...q})=>q)));}
+ for(const {lfo,tg} of filterLfoTargets.values())for(const g of tg)if(!g.hasAttribute('pupitreFilterLfo'))g.setAttribute('pupitreFilterLfo',JSON.stringify(lfo));
+ for(const {lfo,tg} of ampLfoTargets.values())for(const g of tg)if(!g.hasAttribute('pupitreAmpLfo'))g.setAttribute('pupitreAmpLfo',JSON.stringify(lfo));
+ for(const [g,fv] of filterVelOf)g.setAttribute('pupitreFilterVelocity',[fv.amount,fv.lo,fv.hi].join('|'));
+ for(const [g,list] of groupFx){const live=list.filter(q=>q.type==='chorus'?q.mix>1e-4||/CHORUS_MIX/.test(g.getAttribute('pupitreCtl')||''):/^highpass/.test(q.type)?q.hz>=20||/HP_FREQ/.test(g.getAttribute('pupitreCtl')||''):Math.abs(q.gain)>.05||q.type!=='peak');if(live.length)g.setAttribute('pupitreGroupFx',JSON.stringify(live.map(({index,...q})=>q)));}
  for(const [g,list] of lowpassAll)if(list.length>1)g.setAttribute('pupitreExtraFilters',JSON.stringify(list.slice(1).map(q=>({type:q.type,hz:q.hz,res:q.res,velocity:velFilter.get(g)?.effectIndex===q.index}))));
  for(const [g,vf] of velFilter)g.setAttribute('pupitreVf',[vf.full,+vf.x0.toFixed(4),vf.main?1:0,tableText(vf.tab)].join('|'));
  for(const [g,lp] of lowpass){const tab=filterTab.get(g);if(!tab)continue;g.setAttribute('pupitreFtab',tableText(tab));g.setAttribute('pupitreFx0',String(+(filterX.get(g)??invertTable(tab,lp.hz)).toFixed(4)));const e=fenvOf.get(g);if(e)g.setAttribute('pupitreFenv',[e.a,e.d,e.s,e.r,e.amt].join('|'));}
@@ -318,7 +383,7 @@ export function staticDecent(text,{variant=null}={}){
  else if(busImport?.buses?.length)rep.push('Bus de micros de l’auteur et leurs filtres');
  if(chain.some(e=>e.type==='conv'))approx.push('Réverbération à réponse impulsionnelle : niveau de la salle calibré par Pupitre');
  if(chain.some(e=>e.irOptions))rep.push('Menu de salles de l’auteur');
- const gfxTypes=[...new Set([...groupFx.values()].flat().map(q=>({highpass:'passe-haut',chorus:'chorus',peak:'égaliseur',notch:'coupe-bande',bandpass:'passe-bande'})[q.type]))];
+ const gfxTypes=[...new Set([...groupFx.values()].flat().map(q=>/^highpass/.test(q.type)?'passe-haut':({chorus:'chorus',peak:'égaliseur',lowshelf:'grave',highshelf:'aigu',notch:'coupe-bande',bandpass:'passe-bande'})[q.type]).filter(Boolean))];
  if(lowpass.size||gfxTypes.length)rep.push('Effets de couche : '+['passe-bas',...gfxTypes].filter((x,i)=>i||lowpass.size).join(', '));
  if(gfxTypes.includes('chorus'))approx.push('Chorus de couche : modèle de Pupitre (retard modulé de 7 ms)');
  if(lfoTargets.size)rep.push('Vibrato LFO de l’auteur, vitesse et quantité réglables');
@@ -345,9 +410,10 @@ export function staticDecent(text,{variant=null}={}){
   if(placed.length){ui={width:W,height:H,tabs:tabs.map(t=>(t.getAttribute('name')||'').slice(0,30)),controls:placed,labels};color(ui,'bgColor',uiRoot.getAttribute('bgColor'));const bgi=uiRoot.getAttribute('bgImage');if(bgi&&/\.(png|jpe?g|webp)$/i.test(bgi))ui.bgImage=bgi.slice(0,300);rep.push('Interface de l’auteur : '+placed.length+' bouton'+(placed.length>1?'s':'')+' à leur place');}
  }
  const fidelity={reproduced:rep.slice(0,20).map(x=>x.slice(0,160)),approximated:approx.slice(0,20).map(x=>x.slice(0,160)),ignored:[...new Set(ignored)].slice(0,20).map(x=>x.slice(0,160))};
- return {buses:busImport?.buses||null,fidelity,ui,polyphonic:!!busImport?.polyphonic,unsupportedCC,text:new XMLSerializer().serializeToString(doc),note,controls:controls.map(({el,...c})=>c),fx:busImport?chain:chain.some(e=>e.type==='conv'&&e.ir||e.type==='reverb'||e.type==='delay'||e.type==='lp'&&(e.hz<20000||controls.some(c=>c.fx?.k==='hz')))?chain:null,variant:busImport?.playingVariant||(chosen?{key:chosen.key,name:chosen.name,count:variants.length}:null)};
+ const hasFxHz=controls.some(c=>Array.isArray(c.fx)?c.fx.some(t=>t.k==='hz'):c.fx?.k==='hz');
+ return {buses:busImport?.buses||null,fidelity,ui,polyphonic:!!busImport?.polyphonic,unsupportedCC,text:new XMLSerializer().serializeToString(doc),note,controls:controls.map(({el,...c})=>c),fx:busImport?chain:chain.some(e=>e.type==='conv'&&e.ir||['reverb','delay','chorus','hp','ls','hs','peak'].includes(e.type)||e.type==='lp'&&(e.hz<20000||hasFxHz))?chain:null,variant:busImport?.playingVariant||(chosen?{key:chosen.key,name:chosen.name,count:variants.length}:null)};
 }
-export const CTL_PARAMS=['GLIDE','LAYER_ON','HP_FREQ','CHORUS_MIX','AMP_VOLUME','ENV_ATTACK','ENV_DECAY','ENV_SUSTAIN','ENV_RELEASE','FILTER_POS','FILTER_RES','FENV_A','FENV_D','FENV_S','FENV_R','FENV_AMT','FILTER_VEL','AMP_DB','AMP_VEL_TRACK','VIB_FREQ','VIB_DELAY','VIB_AMOUNT'];
+export const CTL_PARAMS=['GLIDE','LAYER_ON','HP_FREQ','CHORUS_MIX','AMP_VOLUME','ENV_ATTACK','ENV_DECAY','ENV_SUSTAIN','ENV_RELEASE','FILTER_POS','FILTER_RES','FENV_A','FENV_D','FENV_S','FENV_R','FENV_AMT','FILTER_VEL','AMP_DB','AMP_VEL_TRACK','VIB_FREQ','VIB_DELAY','VIB_AMOUNT','FLFO_FREQ','FLFO_DELAY','FLFO_AMOUNT','ALFO_FREQ','ALFO_DELAY','ALFO_AMOUNT','EXTRA_HZ_0','EXTRA_HZ_1','EXTRA_HZ_2','EXTRA_HZ_3','EXTRA_HZ_4','EXTRA_HZ_5','EXTRA_HZ_6','EXTRA_HZ_7','EXTRA_Q_0','EXTRA_Q_1','EXTRA_Q_2','EXTRA_Q_3','EXTRA_Q_4','EXTRA_Q_5','EXTRA_Q_6','EXTRA_Q_7'];
 export function parseDecent(text){
  if(text.length>4*1048576||/<!DOCTYPE|<!ENTITY/i.test(text))throw Error('Decent Sampler : XML trop volumineux ou déclarations externes refusées');
   const doc=parseDecentXml(text),root=doc.documentElement;
@@ -381,17 +447,20 @@ export function parseDecent(text){
    if(trigger==='release'){if(loop)throw Error('Decent Sampler : release bouclée non bornée non prise en charge');const text=String(a.releaseTriggerDecay??'0');if(/dB$/i.test(text)){r.releaseDecayDb=Math.abs(Number(text.slice(0,-2)));if(!Number.isFinite(r.releaseDecayDb)||r.releaseDecayDb>200)throw Error('Décroissance de release hors limites');}else{r.releaseDecayFactor=Number(text);if(!Number.isFinite(r.releaseDecayFactor)||r.releaseDecayFactor<0||r.releaseDecayFactor>1)throw Error('Décroissance de release hors limites');}if(r.releaseHoldHigh!==undefined&&r.releaseHoldHigh<=r.releaseHoldLow||r.releaseHoldLow<0||r.releaseHoldLow>3600||r.releaseHoldHigh>3600)throw Error('Durée de release hors limites');}
    if(['attackCurve','decayCurve','releaseCurve'].some(k=>a[k]!==undefined)){r.envelopeCurves=[['attackCurve',-100],['decayCurve',100],['releaseCurve',100]].map(([k,d])=>numeric(a,k,d)); /* 3.29.39 : défauts de Decent pour une courbe non écrite */if(r.envelopeCurves.some(x=>Math.abs(x)>100))throw Error('Decent : courbe d’enveloppe hors limites');}
    if(a.silencedByTags!==undefined){const split=x=>String(x||'').split(',').map(t=>t.trim()).filter(Boolean);r.decentChoke={tags:split(a.tags),by:split(a.silencedByTags),mode:a.silencingMode||'fast',...(a.silencingDecay!==undefined?{decay:Math.max(0,Math.min(10,numeric(a,'silencingDecay',0)))}:{})};if(!['fast','normal'].includes(r.decentChoke.mode)||[...r.decentChoke.tags,...r.decentChoke.by].some(t=>t.length>80)||r.decentChoke.by.length>64||r.decentChoke.tags.length>64)throw Error('Decent : étouffement par tags invalide');}
+   if(tagNames.length)r._allTags=tagNames;
    if(a.pupitreBus!==undefined){r.micBus=Number(a.pupitreBus);if(!Number.isInteger(r.micBus)||r.micBus< -1||r.micBus>15)throw Error('Decent : micro invalide');}
    // 3.29.27 : envois de la couche vers les bus d'effets de l'auteur (k:dosage)
    if(a.pupitreSends!==undefined){r.sends=String(a.pupitreSends).split(',').filter(Boolean).map(x=>{const [k,g]=x.split(':').map(Number);return[k,g];});if(r.sends.length>8||r.sends.some(([k,g])=>!Number.isInteger(k)||k<0||k>15||!(g>=0&&g<=4)))throw Error('Decent : envoi de couche invalide');}
    if(ga.pupitreVibrato){r.vibrato=JSON.parse(ga.pupitreVibrato);if(!['frequency','delay','amount','cents'].every(k=>Number.isFinite(r.vibrato[k]))||r.vibrato.frequency<0||r.vibrato.frequency>50||r.vibrato.delay<0||r.vibrato.delay>60||r.vibrato.amount<0||r.vibrato.amount>1||Math.abs(r.vibrato.cents)>1200)throw Error('Decent : vibrato invalide');}
+   if(ga.pupitreFilterLfo){r.filterLfo=JSON.parse(ga.pupitreFilterLfo);if(!r.filterLfo||!Number.isFinite(r.filterLfo.frequency)||r.filterLfo.frequency<0||r.filterLfo.frequency>50)throw Error('Decent : LFO de filtre invalide');}
+   if(ga.pupitreAmpLfo){r.ampLfo=JSON.parse(ga.pupitreAmpLfo);if(!r.ampLfo||!Number.isFinite(r.ampLfo.frequency)||r.ampLfo.frequency<0||r.ampLfo.frequency>50)throw Error('Decent : LFO d’amplitude invalide');}
    if(ga.pupitreFilterVelocity){const [amount,lo,hi]=ga.pupitreFilterVelocity.split('|').map(Number);r.filterVelocity={amount,lo,hi};if(![amount,lo,hi].every(Number.isFinite)||amount<0||amount>1||Math.abs(lo)>22000||Math.abs(hi)>22000)throw Error('Decent : vélocité du filtre invalide');}
    const links=[top.pupitreCtl,ga.pupitreCtl,sa.pupitreCtl].filter(Boolean).join('!');
    if(links){r.ctl=links.split('!').map(q=>{const [c,p,lo,hi,d,t]=q.split('|');return {c,p,lo:Number(lo),hi:Number(hi),d:Number(d),...(t?{t:parseTable(t)}:{})};});if(r.ctl.length>32||r.ctl.some(q=>!/^c\d{1,2}$/.test(q.c)||!CTL_PARAMS.includes(q.p)||!Number.isFinite(q.lo)||!Number.isFinite(q.hi)||!(q.d>=0&&q.d<=1)))throw Error('Decent Sampler : bouton de piste invalide');}
    if(ga.pupitreExtraFilters)r.extraFilters=JSON.parse(ga.pupitreExtraFilters);
    if(ga.pupitreOptional==='1'){r.optionalLayer=true;r.layerName=String(ga.name||'').slice(0,60);}
-   if(ga.pupitreGroupFx){r.groupFx=JSON.parse(ga.pupitreGroupFx);if(!Array.isArray(r.groupFx)||r.groupFx.length>8||r.groupFx.some(q=>!['highpass','peak','notch','bandpass','chorus'].includes(q?.type)))throw Error('Decent : effet de couche invalide');}
-   if(ga.pupitreFilter){const [hz,res]=ga.pupitreFilter.split('|').map(Number);if(Number.isFinite(hz)&&hz>0){r.filterLinearQ=res||.7;r.filterHz=Math.min(22000,hz);r.filterQ=Math.max(0,Math.min(24,20*Math.log10(Math.max(1e-3,res||.7))));}}
+   if(ga.pupitreGroupFx||sa.pupitreGroupFx){const merged=[...(ga.pupitreGroupFx?JSON.parse(ga.pupitreGroupFx):[]),...(sa.pupitreGroupFx?JSON.parse(sa.pupitreGroupFx):[])];if(!Array.isArray(merged)||merged.length>16||merged.some(q=>!q||!/^(?:highpass(?:_[1246]pl?)?|lowpass(?:_[1246]pl?)?|lowshelf|highshelf|peak|notch|bandpass|chorus|gain|tone)$/.test(q.type)))throw Error('Decent : effet de couche invalide');if(merged.length)r.groupFx=merged;}
+   if(ga.pupitreFilter){const [hz,res]=ga.pupitreFilter.split('|').map(Number);if(Number.isFinite(hz)&&hz>0){r.filterLinearQ=res||.7;r.filterHz=Math.min(22000,hz);r.filterQ=Math.max(0,Math.min(24,20*Math.log10(Math.max(1e-3,res||.7))));if(ga.pupitreFilterType)r.filterType=ga.pupitreFilterType;}}
    if(ga.pupitreFtab){r.ftab=parseTable(ga.pupitreFtab);r.fx0=Number(ga.pupitreFx0);if(!r.ftab.length||!Number.isFinite(r.fx0))throw Error('Decent Sampler : filtre de couche invalide');}
    if(ga.pupitreVf){const [amt,x0,main,...rest]=ga.pupitreVf.split('|');r.vf={amt:Number(amt),x0:Number(x0),main:main==='1',tab:parseTable(rest.join('|'))};if(!Number.isFinite(r.vf.amt)||!Number.isFinite(r.vf.x0)||!r.vf.tab.length)throw Error('Decent Sampler : filtre de vélocité invalide');}
    if(ga.pupitreFenv){const [fa,fd,fs,fr,amt]=ga.pupitreFenv.split('|').map(Number);r.fenv={a:fa,d:fd,s:fs,r:fr,amt};if(![fa,fd,fs,fr,amt].every(Number.isFinite))throw Error('Decent Sampler : enveloppe de filtre invalide');}
@@ -402,6 +471,9 @@ export function parseDecent(text){
   }
  }
  if(!out.length)throw Error('Decent Sampler : aucune zone active');
+ {const chokeBy=new Set();for(const r of out)if(r.decentChoke?.by?.length)for(const t of r.decentChoke.by)chokeBy.add(t);
+  if(chokeBy.size)for(const r of out)if(!r.decentChoke&&r._allTags?.some(t=>chokeBy.has(t)))r.decentChoke={tags:r._allTags.filter(t=>chokeBy.has(t)),by:[],mode:'fast'};
+  for(const r of out)delete r._allTags;}
  const sequences=new Map();for(const r of out)if(r.decentRR){const key=[...(r.rrMode?[r.rrMode,r.decentRRGroup]:[]),r.root,r.lokey,r.hikey,r.lovel,r.hivel,r.trigger||'attack'].join(':');if(!sequences.has(key))sequences.set(key,[]);sequences.get(key).push(r);}
  let rrCompacted=0;
  for(const [key,rs]of sequences){

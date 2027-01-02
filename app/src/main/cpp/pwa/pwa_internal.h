@@ -12,5 +12,7 @@ Garbage* buildConvolverKernels(const Buffer& b, bool normalize);  // fil des com
 void setConvolverKernels(Engine& e, Node* n, Garbage* kernels);   // fil temps réel
 extern bool gConvolverSync;
 void setConvolverNormalize(Node* n, bool on);
+float extraNodeReduction(Node* n);
+void prepareWaveShaperOversample(Node* n);
 
 }  // namespace pwa

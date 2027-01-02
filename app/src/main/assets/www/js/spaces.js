@@ -1,4 +1,5 @@
 import {performanceOn,strength} from './performance.js';
+import {faithfulPlayback} from './playback-fidelity.js';
 // 3.19.0 : salles des ambiances. Jusqu'en 3.18, toutes les ambiances envoyaient leur son dans la même salle (3,2 s)
 // et le même écho : « Horreur », « Rêve » et « Héroïque » jouaient dans la même pièce, seuls le dosage et
 // l'égaliseur changeaient. Chaque ambiance a maintenant sa salle, partagée par toutes les pistes qui l'utilisent
@@ -11,8 +12,10 @@ import {performanceOn,strength} from './performance.js';
 export const SPACES = {
   commune: { nom: 'Salle de concert', kind: 'commune', rt: 3.2 },
   chambre: { nom: 'Petite pièce boisée', rt: 0.7, tone: 0.42, er: 'room', pre: 3, level: 1.33 },
+  chambre_boisee: { nom: 'Chambre boisée', rt: 0.85, tone: 0.46, er: 'room', pre: 5, level: 1.32 },
   studio: { nom: 'Studio serré', rt: 1.4, tone: 0.85, er: 'room', pre: 6, level: 1.3 },
   cour: { nom: 'Cour intérieure', rt: 1.6, tone: 0.6, er: 'room', pre: 30, level: 1.26 },
+  scoring_stage: { nom: 'Scoring Stage', rt: 1.65, tone: 0.68, er: 'hall', pre: 18, level: 1.32 },
   cabine: { nom: 'Vieux cinéma', rt: 1.0, tone: 0.3, er: 'room', pre: 8, width: 0.15, level: 1.15 },
   canyon: { nom: 'Canyon', rt: 1.7, tone: 0.5, er: 'slap', pre: 8, level: 0.85 },
   pavillon: { nom: 'Pavillon de palais', rt: 2.2, tone: 0.74, er: 'hall', pre: 26, level: 1.36 },
@@ -23,6 +26,7 @@ export const SPACES = {
   grotte: { nom: 'Grotte', rt: 3.6, tone: 0.34, er: 'flutter', pre: 24, flutter: 0.047, level: 1.03 },
   caveau: { nom: 'Caveau', rt: 3.8, tone: 0.2, er: 'room', pre: 18, level: 1.1 },
   brume: { nom: 'Brume lointaine', rt: 4.0, tone: 0.26, er: 'none', pre: 72, level: 1.07 },
+  cathedrale_claire: { nom: 'Cathédrale claire', rt: 4.2, tone: 0.56, er: 'hall', pre: 30, level: 1.04 },
   tunnel: { nom: 'Tunnel', rt: 4.6, tone: 0.16, er: 'flutter', pre: 26, flutter: 0.031, level: 0.86 },
   cathedrale: { nom: 'Cathédrale', rt: 6.2, tone: 0.42, er: 'hall', pre: 34, level: 1.01 },
   halo: { nom: 'Halo scintillant', kind: 'shimmer', rt: 6, shimmer: 0.5, pre: 45, level: 0.94 },
@@ -44,7 +48,7 @@ export function spaceLabel(id) {
 // Profondeur de chaque famille (0 tout devant, 1 au fond) et zones de la scène (devant, milieu, fond : audio.js)
 export const STAGE_DEPTH = { cordes: 0.12, pincees: 0.3, claviers: 0.3, bois: 0.42, cuivres: 0.68, voix: 0.72, percu: 0.82, epique: 0.5, monde: 0.3, rares: 0.3, synthe: 0 };
 export function stageDepthFor(I) {
-  if (!I || I.hybrid || (I.pack&&!performanceOn())) return 0;
+  if (!I || I.hybrid || (I.pack && (faithfulPlayback() || !performanceOn()))) return 0;
   let d = STAGE_DEPTH[I.fam] ?? 0;
   if (I.id === 'cor') d = 0.6; // les cors sont devant les autres cuivres
   if (I.id === 'timp') d = 0.86;
@@ -75,14 +79,18 @@ export function keyToPan(midiNote, instrument = null, { isMonophonic = false } =
 // 3.29.41 (Lot 12) : envoi spatial par défaut de 16 % (-16 dB) vers la salle courte (Early Reflections / Studio Room)
 // pour les banques importées sèches sans bus ou effet de réverbération.
 export const DEFAULT_DRY_ROOM_SEND = 0.16;
+export function hasAuthorReverb(meta) {
+  if (!meta) return false;
+  if (meta.mark) return true;
+  const chain = meta.dfx?.chain || [];
+  if (chain.some(e => e.type === 'conv' || e.type === 'reverb')) return true;
+  const buses = meta.dfx?.buses || [];
+  if (buses.some(b => (b.effects || []).some(e => e.type === 'reverb' || e.type === 'convolution'))) return true;
+  return false;
+}
 export function shouldUseDefaultRoomSend(instrument, meta, reverbMode = 'bank') {
   if (!instrument?.pack || reverbMode === 'off') return false;
-  if (meta?.mark) return false;
-  const chain = meta?.dfx?.chain || [];
-  if (chain.some(e => e.type === 'conv' || e.type === 'reverb')) return false;
-  const buses = meta?.dfx?.buses || [];
-  if (buses.some(b => (b.effects || []).some(e => e.type === 'reverb' || e.type === 'convolution'))) return false;
-  return true;
+  return !hasAuthorReverb(meta);
 }
 
 

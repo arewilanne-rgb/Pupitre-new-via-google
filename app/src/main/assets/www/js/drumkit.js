@@ -15,9 +15,39 @@ function noise(ctx) {
   }
   return b;
 }
+const KIT_PAN = [0, 0, -0.22, -0.22, 0.28, -0.28, 0.34];
+const openHats = new WeakMap();
 export function kitSynth(ctx, v, midi, t, dur, vel) {
   const hit = WHITE_INDEX[((midi % 12) + 12) % 12], sources = [], cleanup = [], lvl = 0.55 * Math.pow(vel, 1.25);
-  const out = ctx.createGain(); out.connect(v.out); cleanup.push(out);
+  const out = ctx.createGain();
+  if (typeof ctx.createStereoPanner === 'function') {
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = KIT_PAN[hit] || 0;
+    out.connect(pan);
+    pan.connect(v.out);
+    cleanup.push(out, pan);
+  } else {
+    out.connect(v.out);
+    cleanup.push(out);
+  }
+  const busKey = v.busId || 'default';
+  if (hit === 2) {
+    const map = openHats.get(ctx);
+    const list = map?.get(busKey);
+    if (list) {
+      for (const h of list) {
+        if (h.end > t) {
+          try {
+            h.out.gain.cancelScheduledValues(t);
+            h.out.gain.setValueAtTime(1, t);
+            h.out.gain.linearRampToValueAtTime(0.0001, t + 0.015);
+            for (const s of h.sources) try { s.stop(t + 0.02); } catch (_) {}
+          } catch (_) {}
+        }
+      }
+      map.delete(busKey);
+    }
+  }
   const env = (g, peak, attack, decay, at = t) => { g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(peak, at + attack); g.gain.exponentialRampToValueAtTime(0.0001, at + attack + decay); return at + attack + decay; };
   const filt = (type, f, q = 0.7) => { const x = ctx.createBiquadFilter(); x.type = type; x.frequency.value = f; x.Q.value = q; cleanup.push(x); return x; };
   const nz = (dest, at = t) => { const s = ctx.createBufferSource(); s.buffer = noise(ctx); s.loop = true; s.connect(dest); s.start(at, Math.random()); sources.push(s); return s; };
@@ -35,6 +65,13 @@ export function kitSynth(ctx, v, midi, t, dur, vel) {
     const g = ctx.createGain(), hp = filt('highpass', 7000), pk = filt('peaking', 10000, 1); pk.gain.value = 6; cleanup.push(g);
     hp.connect(pk); pk.connect(g); g.connect(out); nz(hp);
     end = env(g, lvl * (hit === 2 ? 0.55 : 0.5), 0.001, hit === 2 ? 0.045 + 0.02 * vel : Math.min(0.9, Math.max(0.3, dur)));
+    if (hit === 3) {
+      let map = openHats.get(ctx);
+      if (!map) { map = new Map(); openHats.set(ctx, map); }
+      const prev = (map.get(busKey) || []).filter(h => h.end > t);
+      prev.push({ out, sources, end });
+      map.set(busKey, prev);
+    }
   } else if (hit === 4 || hit === 5) { // toms
     const f = hit === 4 ? 98 : 150, g = ctx.createGain(); cleanup.push(g); g.connect(out);
     osc('sine', f * 1.5, f, 0.08, g); end = env(g, lvl * 1.2, 0.002, hit === 4 ? 0.5 : 0.36);

@@ -173,48 +173,77 @@ JNIEXPORT jstring JNICALL Java_fr_pupitre_atelier_NativeEngine_state(JNIEnv* env
   apiMode=int(st->getAudioApi());
   residual=lat?std::max(0.,lat.value()-1000.*buffer/e.sampleRate):0;
   const auto frames=e.stats.frames.load();const auto clockNs=nowNs();
-  std::ostringstream o;o.precision(17);o<<"{\"ok\":true,\"sampleRate\":"<<int(e.sampleRate)<<",\"frames\":"<<frames
-  <<",\"monotonicMs\":"<<double(clockNs)/1000000.
-  <<",\"burst\":"<<burst<<",\"buffer\":"<<buffer<<",\"latency\":"<<residual
-  <<",\"bufferRequested\":"<<s->bufferRequested<<",\"bufferCapacity\":"<<cap
-  <<",\"bufferLimit\":"<<s->bufferPlan.limitFrames(int(e.sampleRate),burst,cap)
-  <<",\"bufferAdjustments\":"<<s->bufferRecovery.adjustments<<",\"bufferRecovering\":"<<(s->bufferRecovery.recovering(controlNs)?"true":"false")
-  <<",\"bufferTuneError\":"<<s->bufferRecovery.lastError<<",\"initialBufferError\":"<<s->initialBufferError
-  <<",\"reconnects\":"<<s->reconnects.load(std::memory_order_relaxed)
-  <<",\"outputProfile\":\""<<(s->bufferPlan.stable()?"stable":"interactive")<<"\",\"performanceMode\":"<<perfMode
-  <<",\"sharingMode\":"<<shareMode<<",\"audioApi\":"<<apiMode
-  <<",\"callbackOverruns\":"<<s->callbackOverruns.load()<<",\"callbackPeakLoad\":"<<double(s->callbackPeakPermille.load())/1000.
-  <<",\"xruns\":"<<xrunVal<<",\"load\":"<<(period?std::to_string(double(work)/period):"null")
-  <<",\"nodes\":"<<e.stats.nodes.load()<<",\"convolutionLate\":"<<e.stats.convolutionLate.load()
-  <<",\"garbageOverflows\":"<<e.leaked_.load()
-  <<",\"diskMisses\":{";
- bool firstMiss=true,stalled=false;
- for(auto it=s->watches.begin();it!=s->watches.end();){
-  auto stream=it->stream.lock();
-  if(!stream){it=s->watches.erase(it);continue;}
-  const auto misses=stream->cacheMisses();
-  if(misses>it->misses){
-   if(!firstMiss)o<<',';
-   o<<'"'<<it->id<<"\":"<<(misses-it->misses);
-   firstMiss=false;stalled=true;it->misses=misses;
+  char loadBuf[32];
+  if(period)std::snprintf(loadBuf,sizeof(loadBuf),"%.6f",double(work)/period);
+  else std::snprintf(loadBuf,sizeof(loadBuf),"null");
+  char head[1536];
+  const int headLen=std::snprintf(
+   head,sizeof(head),
+   "{\"ok\":true,\"sampleRate\":%d,\"frames\":%lld,\"monotonicMs\":%.6f,"
+   "\"burst\":%d,\"buffer\":%d,\"latency\":%.6f,"
+   "\"bufferRequested\":%d,\"bufferCapacity\":%d,\"bufferLimit\":%d,"
+   "\"bufferAdjustments\":%d,\"bufferRecovering\":%s,\"bufferTuneError\":%d,\"initialBufferError\":%d,"
+   "\"reconnects\":%d,\"outputProfile\":\"%s\",\"performanceMode\":%d,\"sharingMode\":%d,\"audioApi\":%d,"
+   "\"callbackOverruns\":%llu,\"callbackPeakLoad\":%.3f,\"xruns\":%d,\"load\":%s,"
+   "\"nodes\":%d,\"convolutionLate\":%d,\"garbageOverflows\":%d,\"diskMisses\":{",
+   int(e.sampleRate),(long long)frames,double(clockNs)/1000000.,
+   burst,buffer,residual,
+   s->bufferRequested,cap,s->bufferPlan.limitFrames(int(e.sampleRate),burst,cap),
+   s->bufferRecovery.adjustments,s->bufferRecovery.recovering(controlNs)?"true":"false",s->bufferRecovery.lastError,s->initialBufferError,
+   s->reconnects.load(std::memory_order_relaxed),s->bufferPlan.stable()?"stable":"interactive",perfMode,shareMode,apiMode,
+   (unsigned long long)s->callbackOverruns.load(),double(s->callbackPeakPermille.load())/1000.,xrunVal,loadBuf,
+   e.stats.nodes.load(),e.stats.convolutionLate.load(),e.leaked_.load());
+  std::string out;
+  out.reserve(size_t(std::max(0,headLen))+256);
+  if(headLen>0)out.append(head,size_t(std::min<int>(headLen,sizeof(head)-1)));
+  bool firstMiss=true,stalled=false;
+  char item[64];
+  for(auto it=s->watches.begin();it!=s->watches.end();){
+   auto stream=it->stream.lock();
+   if(!stream){it=s->watches.erase(it);continue;}
+   const auto misses=stream->cacheMisses();
+   if(misses>it->misses){
+    const int n=std::snprintf(item,sizeof(item),"%s\"%u\":%llu",firstMiss?"":",",it->id,(unsigned long long)(misses-it->misses));
+    if(n>0)out.append(item,size_t(std::min<int>(n,sizeof(item)-1)));
+    firstMiss=false;stalled=true;it->misses=misses;
+   }
+   ++it;
   }
-  ++it;
- }
- const auto overruns=s->callbackOverruns.load();
- const double load=period?double(work)/period:0;
- if(stalled||overruns>s->previousOverruns||load>.85){s->preloadMs=150;s->elevatedUntil=controlNs+12000000000LL;}
- else if(controlNs>=s->elevatedUntil){
-  s->preloadMs=load>.60?100:55;
-  if(s->preloadMs>55)s->elevatedUntil=controlNs+4000000000LL;
- }
- s->previousOverruns=overruns;
- o<<"},\"diskPreloadMs\":"<<s->preloadMs
- <<",\"caps\":\"voice,meters,sleep,neon,dfd,dfd55,dfdAdaptive,studio45,transient,wav,flac,tplimiter,mt,seq,offline24,poles,fft,fastclock\",\"voiceNodes\":"<<pwa::gVoiceStats.active.load()<<",\"voicesCulled\":"<<pwa::gVoiceStats.culled.load()
- <<",\"sleepingCompressors\":"<<pwa::gVoiceStats.sleeping.load()<<",\"failed\":"<<(s->failed.load()?"true":"false")<<",\"error\":"<<s->error.load()<<",\"ended\":[";
- uint32_t id;bool first=true;while(e.ended.pop(id)){if(!first)o<<',';o<<id;first=false;}
- o<<"],\"comp\":{";first=true;
- for(auto* n:e.compressors){if(!first)o<<',';o<<'\"'<<n->id<<"\":"<<pwa::compressorReduction(n);first=false;}
- o<<"}}";return js(env,o.str());
+  const auto overruns=s->callbackOverruns.load();
+  const double load=period?double(work)/period:0;
+  if(stalled||overruns>s->previousOverruns||load>.85){s->preloadMs=150;s->elevatedUntil=controlNs+12000000000LL;}
+  else if(controlNs>=s->elevatedUntil){
+   s->preloadMs=load>.60?100:55;
+   if(s->preloadMs>55)s->elevatedUntil=controlNs+4000000000LL;
+  }
+  s->previousOverruns=overruns;
+  char tail[384];
+  const int tailLen=std::snprintf(
+   tail,sizeof(tail),
+   "},\"diskPreloadMs\":%d,"
+   "\"caps\":\"voice,meters,sleep,neon,dfd,dfd55,dfdAdaptive,studio45,transient,wav,flac,tplimiter,mt,seq,seqbatch,offline24,offline32,poles,fft,fastclock\","
+   "\"voiceNodes\":%d,\"voicesCulled\":%llu,\"sleepingCompressors\":%llu,"
+   "\"failed\":%s,\"error\":%d,\"ended\":[",
+   s->preloadMs,
+   pwa::gVoiceStats.active.load(),(unsigned long long)pwa::gVoiceStats.culled.load(),(unsigned long long)pwa::gVoiceStats.sleeping.load(),
+   s->failed.load()?"true":"false",s->error.load());
+  if(tailLen>0)out.append(tail,size_t(std::min<int>(tailLen,sizeof(tail)-1)));
+  uint32_t id;bool first=true;
+  while(e.ended.pop(id)){
+   const int n=std::snprintf(item,sizeof(item),"%s%u",first?"":",",id);
+   if(n>0)out.append(item,size_t(std::min<int>(n,sizeof(item)-1)));
+   first=false;
+  }
+  out.append("],\"comp\":{");
+  first=true;
+  for(auto* nd:e.compressors){
+   const float gr=pwa::compressorReduction(nd);
+   const int n=std::snprintf(item,sizeof(item),"%s\"%u\":%.3f",first?"":",",nd->id,gr);
+   if(n>0)out.append(item,size_t(std::min<int>(n,sizeof(item)-1)));
+   first=false;
+  }
+  out.append("}}");
+  return js(env,out);
 }
 JNIEXPORT jbyteArray JNICALL Java_fr_pupitre_atelier_NativeEngine_spectrum(JNIEnv* env,jclass,jlong p,jint id,jint bins){
  const int n=std::clamp(int(bins),8,256);
@@ -296,11 +325,30 @@ JNIEXPORT jbyteArray JNICALL Java_fr_pupitre_atelier_NativeEngine_renderOfflineW
  std::vector<uint8_t> data(static_cast<size_t>(n),0);
  if(n>0)env->GetByteArrayRegion(cmdBytes,0,n,reinterpret_cast<jbyte*>(data.data()));
  auto offlineEng=std::make_unique<pwa::Engine>(static_cast<double>(sr));
+ offlineEng->studioOffline=true;
+ offlineEng->setMultithreading(true);
  std::string err;
  if(n>0&&!pwa::decodeAndSubmit(*offlineEng,data.data(),data.size(),err))return env->NewByteArray(0);
  auto wav=offlineEng->renderOfflineWav24(durationSec,tpdfDither==JNI_TRUE);
  auto out=env->NewByteArray(jsize(wav.size()));
  if(out&&!wav.empty())env->SetByteArrayRegion(out,0,jsize(wav.size()),reinterpret_cast<const jbyte*>(wav.data()));
+ return out;
+}
+// 5.9.2 : rendu hors-ligne Float32 entrelacé sans écrêtage ni quantification 24 bits.
+JNIEXPORT jbyteArray JNICALL Java_fr_pupitre_atelier_NativeEngine_renderOfflineFloat32(JNIEnv* env,jclass,jint sr,jdouble durationSec,jbyteArray cmdBytes){
+ if(sr<8000||sr>192000||durationSec<=0.0||durationSec>600.0||!cmdBytes)return env->NewByteArray(0);
+ const jsize n=env->GetArrayLength(cmdBytes);
+ std::vector<uint8_t> data(static_cast<size_t>(n),0);
+ if(n>0)env->GetByteArrayRegion(cmdBytes,0,n,reinterpret_cast<jbyte*>(data.data()));
+ auto offlineEng=std::make_unique<pwa::Engine>(static_cast<double>(sr));
+ offlineEng->studioOffline=true;
+ offlineEng->setMultithreading(true);
+ std::string err;
+ if(n>0&&!pwa::decodeAndSubmit(*offlineEng,data.data(),data.size(),err))return env->NewByteArray(0);
+ auto pcm=offlineEng->renderOfflineFloat32(durationSec);
+ const jsize bytes=jsize(pcm.size()*sizeof(float));
+ auto out=env->NewByteArray(bytes);
+ if(out&&bytes>0)env->SetByteArrayRegion(out,0,bytes,reinterpret_cast<const jbyte*>(pcm.data()));
  return out;
 }
 }

@@ -9,7 +9,8 @@ import { bankProgram } from './bank-program.js';
 import { renderOffline, setBusParams, refreshBankFx, transport } from './audio.js';
 import { analyzeBuffer } from './daw/automaster.js';
 import { previewInstrument } from './sons.js';
-import { CONFIG_FAMS, REVERB_MODES, DB_RANGE, MAKEUP_MAX_DB, autoMakeupGainDb, setBankConf, setBankNames, bankConfOf, withBankConf, classifySuggestions, withClassification, guessFor, originalFamily, isUnclassified, familyName, probableDuplicates, bankInstruments, bankKey } from './bank-config.js';
+import { CONFIG_FAMS, REVERB_MODES, DB_RANGE, MAKEUP_MAX_DB, MAKEUP_TARGET_DB, autoMakeupGainDb, setBankConf, setBankNames, bankConfOf, withBankConf, classifySuggestions, withClassification, guessFor, originalFamily, isUnclassified, familyName, probableDuplicates, bankInstruments, bankKey } from './bank-config.js';
+import { velocityGainDb } from './bank-expression.js';
 
 const mib = n => (n / 1048576).toFixed(n >= 100 * 1048576 ? 0 : 1) + ' Mio';
 const packName = id => installedPacks().find(p => p.id === id)?.nom || '';
@@ -88,10 +89,10 @@ async function suggestLevelNow(I, { allowBoost = true } = {}) {
   // (compression douce + limiteur) est proposé et le gain recalculé à travers lui, jusqu'au niveau de l'orchestre.
   const target = await orchestraTarget();
   const measureWith = async patch => { setBankConf(withBankConf(state.settings.bankConf, I, { db: null, boost: null, amakeup: null, ...patch })); try { return await measure(I); } finally { setBankConf(state.settings.bankConf); } };
-  const m0 = await measureWith({}), own = m0.lufs, meta0 = sampleMeta(I.sample), fmt0 = meta0 ? bankProgram(meta0)?.format : null, regs0 = meta0?.regions || [];
-  const quadVel = !!meta0?.mapped && (fmt0 === 'sfz' || fmt0 === 'sf2' || !regs0.some(r => r.velocityMode === 'linear'));
+  const m0 = await measureWith({}), own = m0.lufs, meta0 = sampleMeta(I.sample), regs0 = meta0?.regions || [];
+  const isMultiLayer = regs0.some(r => (Number.isFinite(r.lovel) && r.lovel > 0) || (Number.isFinite(r.hivel) && r.hivel < 127));
   const tMax = regs0.length ? Math.max(0, ...regs0.map(r => r.ampVelTrack ?? 1)) : 1;
-  const velMarginDb = meta0?.mapped ? 20 * Math.log10(1 / Math.max(0.1, 1 - tMax + tMax * (quadVel ? 0.56 : 0.72))) : 20 * Math.log10(1 / 0.72);
+  const velMarginDb = meta0?.mapped ? Math.max(0, -velocityGainDb(0.7, { ampVelTrack: tMax, multiLayer: isMultiLayer })) : 20 * Math.log10(1 / 0.72);
   const peakAtMax = m0.peakDb + velMarginDb;
   const want = Math.max(-DB_RANGE, Math.min(DB_RANGE, Math.round((target - own) * 2) / 2));
   const room = Math.floor((-2.5 - peakAtMax) * 2) / 2;
@@ -100,10 +101,12 @@ async function suggestLevelNow(I, { allowBoost = true } = {}) {
   for (let k = 0; k < 3; k++) { const m = await measureWith({ db, boost: true }); level = m.lufs; const step = target - level; if (Math.abs(step) < 0.5) break; db = Math.max(-DB_RANGE, Math.min(DB_RANGE, Math.round((db + step) * 2) / 2)); }
   return withMakeup({ db, boost: true, ref: 'l’orchestre de Pupitre', own, target, capped: Math.abs(target - level) > 1.5, peakAtMax, result: level }, level, db, peakAtMax);
 }
-// Cahier « niveau, dynamique et relief » (lot 1) : rattrapage automatique résiduel vers −16 dBFS RMS, borné à +14 dB et
-// plafonné par les crêtes (pics sous −1 dBFS après volume et rattrapage).
+// Cahier « niveau, dynamique et relief » (lot 1) + 5.9.1 (Lot 3) : rattrapage automatique résiduel vers −16 dBFS RMS,
+// borné à +14 dB hors renfort (plafonné par les crêtes sous −1 dBFS) et jusqu'à +6 dB sous renfort protégé.
 function withMakeup(result, achievedLufs, db, peakAtMax) {
-  const makeup = result.boost ? 0 : autoMakeupGainDb(achievedLufs, peakAtMax + Math.max(0, db));
+  const makeup = result.boost
+    ? Math.max(0, Math.min(6, MAKEUP_TARGET_DB - achievedLufs))
+    : autoMakeupGainDb(achievedLufs, peakAtMax + Math.max(0, db));
   return { ...result, amakeup: makeup >= 0.05 ? Math.round(makeup * 10) / 10 : 0 };
 }
 // 3.29.26 : chaque instrument d'une banque ajoutée est mis au niveau de l'orchestre dès l'import (réglable ensuite)

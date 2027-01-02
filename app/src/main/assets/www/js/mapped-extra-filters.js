@@ -4,13 +4,14 @@ import {evalTable} from './ctl-table.js';
 export const BUTTERWORTH_LP_Q_DB = -3.010299956639812; // 20*log10(SQRT1_2) : passe-bas 12 dB/oct sans pic de résonance
 // 3.29.41 (Lot 3) : couplage vélocité -> fréquence de coupure passe-bas 12 dB/oct
 // cutoffHz = fMin * (fMax / fMin) ^ (v ^ 1.2)
-export function velocityFilterCutoff(velNorm,{explicitHz=null,fMin=2400,fMax=18000,lockedLow=false,filVelTrack=1}={}){
+export function velocityFilterCutoff(velNorm,opts={}){
+ const {explicitHz=null,fMin=2400,fMax=18000,lockedLow=false,filVelTrack=1}=opts;
  if(lockedLow||filVelTrack===0)return explicitHz;
  const v=Math.max(0,Math.min(1,Number.isFinite(velNorm)?velNorm:0.75));
  let lo=fMin,hi=fMax;
  if(Number.isFinite(explicitHz)&&explicitHz>0){
   hi=explicitHz;
-  lo=Math.max(450,explicitHz*0.12);
+  lo=opts.fMin!==undefined?Math.min(explicitHz,Math.max(20,fMin)):Math.max(900,explicitHz*0.30);
   if(hi<=lo)return hi;
  }
  const track=Math.max(0,Math.min(1,Number.isFinite(filVelTrack)?filVelTrack:1));

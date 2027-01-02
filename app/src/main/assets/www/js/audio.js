@@ -57,12 +57,12 @@ import { createChain, normalizeFx, makeIR, makeSpaceIR, irSeconds,prepareSpaceIR
 import { chooseLatencyHint, isAndroidAgent, isStableHint, bufferLookAhead, transportStartLead, ANDROID_BUFFER_S } from './output-buffer.js';
 import {prepareStudioReverb} from './fx-studio.js';
 import { createEffect, defaultParams, scheduleSet } from './fxrack.js';
-import { SPACES, MAX_SPACES, MAX_SPACES_LIVE, stageDepthFor, stageZoneWeights, keyToPan, DEFAULT_DRY_ROOM_SEND, shouldUseDefaultRoomSend } from './spaces.js';
+import { SPACES, MAX_SPACES, MAX_SPACES_LIVE, stageDepthFor, stageZoneWeights, keyToPan, DEFAULT_DRY_ROOM_SEND, shouldUseDefaultRoomSend, hasAuthorReverb } from './spaces.js';
 import { altKey, sampleName, nearestKey, getSample, layerPartner, loadSample, preloadEvents, isDecaying, loadManifest, manifestReady, layerName, isFixed, hitShift, sampleMeta, levelTable, selectRegion, selectRegions, regionPool, setSampleKeyswitch, cacheInfo, resetRoundRobin, captureSamplePlaybackState, restoreSamplePlaybackState, releaseFullSamples, releaseExportPins } from './samples.js';
 import { prepareAssets, getBuffer } from './daw/assets.js';
 
 let ctx = null;
-let nativeGraph=false,nativeGraphFailed=false,nativeFallbackPending=false,nativeGraphError='';
+let nativeGraph=false,nativeGraphFailed=false,nativeFallbackPending=false,nativeGraphError='',recoverableRetries=0;
 const nativeFailureKey='pupitre.native-failures';
 let nativeFailures=[];
 try{const saved=JSON.parse(localStorage.getItem(nativeFailureKey)||'[]');if(Array.isArray(saved))nativeFailures=saved.filter(e=>e&&typeof e.error==='string').slice(-8);}catch(_){}
@@ -75,13 +75,17 @@ function rememberNativeFailure(detail){
 }
 export function setNativeGraph(on){
   const value=!!on;if(value===nativeGraph&&!nativeGraphFailed)return;
-  nativeGraph=value;nativeGraphFailed=false;nativeGraphError='';
+  nativeGraph=value;nativeGraphFailed=false;nativeGraphError='';recoverableRetries=0;
   if(ctx&&!offline&&!rec)resetContext();
 }
 export function nativeGraphInfo(){return {requested:nativeGraph,available:nativeEngineAvailable(),active:!!ctx?.__native,failed:nativeGraphFailed,error:nativeGraphError,lastFailure:nativeFailures.at(-1)||null,failures:nativeFailures.map(e=>({...e,snapshot:{...e.snapshot}}))};}
 function graphFailure(c,detail){
   if(ctx!==c||offline||nativeGraphFailed)return;
-  if(!detail?.recoverable)nativeGraphFailed=true;
+  if(detail?.recoverable){
+    if(++recoverableRetries>3)nativeGraphFailed=true;
+  }else{
+    nativeGraphFailed=true;
+  }
   nativeGraphError=String(detail?.error||'Le flux natif a été interrompu.');
   const failure=rememberNativeFailure(detail);
   const resumeSnap=!rec&&transport.playing&&transport.lastPlayArgs?{beat:transport.absolutePosition(),args:transport.lastPlayArgs}:null;
@@ -146,19 +150,15 @@ export function setTrackExternal(id,instId,settings={}){const meta=sampleMeta(in
 // 3.29.32 : renfort d'une banque très basse : compression douce puis limiteur, entre ses voix (ou ses effets) et la piste.
 // Le gain de la banque peut alors monter au niveau de l'orchestre sans que les attaques ne saturent.
 let boostCurveCache=null;
-function boostCurve(){if(boostCurveCache)return boostCurveCache;const n=2049,c=new Float32Array(n);for(let i=0;i<n;i++){const x=2*(i/(n-1)*2-1),a=Math.abs(x),y=a<.8?a:.8+.18*Math.tanh((a-.8)/.18);c[i]=Math.sign(x)*y;}return boostCurveCache=c;}
-// A small even component with a bounded curve. Its DC term is removed below.
-function acousticDensity(c){
- const shaper=c.createWaveShaper(),dc=c.createBiquadFilter(),pad=c.createGain(),restore=c.createGain();
-
- dc.type='highpass';dc.frequency.value=12;dc.Q.value=BUTTERWORTH_LP_Q_DB;
- // Extend the input domain to ±4 without losing the low-level colour.
- const curve=Float32Array.from({length:4097},(_,i)=>{
-   const x=(i/2048-1)*4;
-   return (x+(Math.abs(x)<1?.03*x*x*(1-x*x):0))*.25;
- });
- pad.gain.value=.25;restore.gain.value=4;shaper.curve=curve;shaper.oversample='2x';
- return [pad,shaper,restore,dc];
+function boostCurve(){
+ if(boostCurveCache)return boostCurveCache;
+ const n=2049,c=new Float32Array(n);
+ for(let i=0;i<n;i++){
+  const x=i/(n-1)*2-1,a=Math.abs(x);
+  const y=a<=0.9?a:0.9+0.044*Math.tanh((a-0.9)/0.044);
+  c[i]=Math.sign(x)*y;
+ }
+ return boostCurveCache=c;
 }
 function bankDestination(busId,sample,instrument=null){
  const b=busFor(busId);
@@ -166,7 +166,7 @@ function bankDestination(busId,sample,instrument=null){
  if(imported&&!b.guard&&ctx.supports?.('tplimiter')){
    const guard=ctx.createTruePeakLimiter();
    const input=ctx.createGain();
-   guard.ceiling.value=-2.5;guard.release.value=.18;input.connect(guard);guard.connect(b);b.guard=input;b.peakGuard=guard;
+   guard.ceiling.value=-1.0;guard.release.value=.18;input.connect(guard);guard.connect(b);b.guard=input;b.peakGuard=guard;
    if(!offline){watch(ctx,busId,'beforeBankLimiter',input);watch(ctx,busId,'afterBankLimiter',guard);}
  }
  let target=imported&&b.guard?b.guard:b;
@@ -175,7 +175,6 @@ function bankDestination(busId,sample,instrument=null){
   if(prof?.length){
    if(!b.presenceEq){
     const nodes=prof.map(band=>{const f=ctx.createBiquadFilter();f.type=band.type||'peaking';f.frequency.value=band.frequency;f.Q.value=band.Q;f.gain.value=band.gain;return f;});
-    if(!lightActive()&&ctx.createWaveShaper&&!sampleMeta(sample)?.mark)nodes.push(...acousticDensity(ctx));
     for(let i=0;i<nodes.length-1;i++)nodes[i].connect(nodes[i+1]);
     nodes[nodes.length-1].connect(target);
     b.presenceEq={input:nodes[0],nodes,prof};
@@ -188,18 +187,18 @@ function bankDestination(busId,sample,instrument=null){
  if(imported&&ctx.supports?.('studio45')){
   // Smooth expressive reinforcement before the per-track True-Peak Limiter so quiet banks bloom cleanly.
   const input=ctx.createGain(),comp=ctx.studioProcessor('pro'),pre=ctx.createGain();
-  comp.threshold.value=-18;comp.ratio.value=2.2;comp.hpf.value=90;
-  comp.attackMs.value=18;comp.releaseMs.value=220;
-  pre.gain.value=10**(3.5/20);
+  comp.threshold.value=-12;comp.ratio.value=2.0;comp.hpf.value=90;
+  comp.attackMs.value=20;comp.releaseMs.value=140;
+  pre.gain.value=10**(2/20);
   input.connect(comp);comp.connect(pre);pre.connect(target);
   b.boost={input,comp,pre};stats.bankBoosts=(stats.bankBoosts||0)+1;
   return input;
  }
  const input=ctx.createGain(),comp=ctx.createDynamicsCompressor(),lim=ctx.createDynamicsCompressor();
- comp.threshold.value=-18;comp.knee.value=12;comp.ratio.value=2.4;comp.attack.value=.018;comp.release.value=.22;
- lim.threshold.value=-2.5;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.1;
- // écrêtage doux final : compense seulement l'auto-makeup interne (~+2,5 dB) sans étouffer le renfort
- const pre=ctx.createGain(),clip=ctx.createWaveShaper();pre.gain.value=ctx.__native?.85:.72;clip.curve=boostCurve();try{clip.oversample='2x';}catch(_){}
+ comp.threshold.value=-12;comp.knee.value=10;comp.ratio.value=2.0;comp.attack.value=.020;comp.release.value=.14;
+ lim.threshold.value=-1.5;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.06;
+ // écrêtage doux transparent au-dessus de -0,9 dBFS, plafonné asymptotiquement à -0,5 dBFS
+ const pre=ctx.createGain(),clip=ctx.createWaveShaper();pre.gain.value=1.0;clip.curve=boostCurve();try{clip.oversample='2x';}catch(_){}
  input.connect(comp);comp.connect(lim);lim.connect(pre);pre.connect(clip);clip.connect(target);b.boost={input,comp,lim,pre,clip};stats.bankBoosts=(stats.bankBoosts||0)+1;return input;
 }
 let presenceProfileOn=true;
@@ -252,7 +251,7 @@ function updateBankSend(b,instrument=null){
  let send=b.dfx?b.dfx.roomSend():0;
  // 3.29.41 (Lot 12) : envoi spatial par défaut de 16 % (-16 dB) vers la salle commune pour les banques importées sèches
  if(send<=1e-4&&instrument&&!roomRecorded(sampleMeta(instrument.sample))&&!faithfulPlayback()&&!b.sends&&shouldUseDefaultRoomSend(instrument,sampleMeta(instrument.sample),bankReverbMode(instrument.sample))){
-  send=DEFAULT_DRY_ROOM_SEND;
+  send=DEFAULT_DRY_ROOM_SEND*(b.stage||b.cinema?.45:1);
  }
  if(send>1e-4){if(!b.bankSend){b.bankSend=ctx.createGain();b.bankSend.gain.value=offline?send:0;b.out.connect(b.bankSend);b.bankSend.connect(sendRev);}loadSendIR();if(offline)b.bankSend.gain.value=send;else b.bankSend.gain.setTargetAtTime(send,ctx.currentTime,.05);}
  else if(b.bankSend){if(offline)b.bankSend.gain.value=0;else b.bankSend.gain.setTargetAtTime(0,ctx.currentTime,.05);}
@@ -369,7 +368,7 @@ export function hallInfo() { return { mode: stageMode, ready: !!(ctx && hallRead
 function resetStageZones() {
   const set = ctx && stageZoneSets.get(ctx);
   if (set) { set.forEach(z => {z?.width?.stop();z?.nodes.forEach(n => { try { n.disconnect(); } catch (_) { /* déjà */ } });}); stageZoneSets.delete(ctx); }
-  Object.entries(buses).forEach(([id, b]) => { if (b.stage) { Object.values(b.stage.sends).forEach(g => { try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } }); b.stage.sends = {}; b.stage.key = ''; } wireStage(b, id); });
+  Object.entries(buses).forEach(([id, b]) => { if (b.stage) { const sendSrc = b.stage.distDelay || b.tap; Object.values(b.stage.sends).forEach(g => { try { sendSrc.disconnect(g); } catch (_) { /* rien */ } try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } }); b.stage.sends = {}; b.stage.key = ''; } wireStage(b, id); });
 }
 // 3.17.8 : pupitres de cordes. Les échantillons de violons (Ensemble comme Chambre) sont des pupitres entiers,
 // enregistrés en mono. Un vibrato commun ajouté à tout le son (3.17.7) les faisait sonner comme un seul violoniste
@@ -421,11 +420,18 @@ function wireSection(b, id) {
 }
 export function setTrackStage(id, instId, depth = null) {
   // 3.19.0 : une ambiance peut avancer ou reculer la piste (Intime tout devant, Lointain au fond) : depth
+  const I = instId ? inst(instId) : null;
+  const meta = I?.sample ? sampleMeta(I.sample) : null;
+  const isImp = !!I?.pack;
+  const authorRev = !!(meta && hasAuthorReverb(meta) && bankReverbMode(I.sample) === 'bank');
   const d = depth === null || depth === undefined ? stageDepthOf(instId) : Math.max(0, Math.min(1, depth));
   const explicit = depth !== null && depth !== undefined;
-  if ((busStage[id] || 0) === d && explicitStage.has(id) === explicit) return;
+  const b = ctx && buses[id];
+  const flagsChanged = b && (!!b.importedBank !== isImp || !!b.hasAuthorReverb !== authorRev);
+  if (b) { b.importedBank = isImp; b.hasAuthorReverb = authorRev; }
+  if (!flagsChanged && (busStage[id] || 0) === d && explicitStage.has(id) === explicit) return;
   if (explicit) explicitStage.add(id); else explicitStage.delete(id);
-  if (d) busStage[id] = d; else delete busStage[id];delete busSection[id];
+  if (d) busStage[id] = d; else { delete busStage[id]; delete busSection[id]; }
   if (ctx && buses[id]) wireStage(buses[id], id);
 }
 // 3.18.1 : premières réflexions de la salle selon la place de chaque pupitre. Calculées par sources images dans une
@@ -449,16 +455,8 @@ function stageZone(i) {
   if (!set) { set = []; stageZoneSets.set(ctx, set); }
   if (set[i]) return set[i];
   const Z = STAGE_ZONES[i], input = ctx.createGain(), nodes = [input];
-  // 3.30.3 : retard physique de propagation acoustique (0 ms devant, 5 ms milieu, 11 ms fond) partagé par zone (2 délais au total)
-  let stageSrc = input;
-  const distDt = STAGE_DIST_DELAY[i] || 0;
-  if (distDt > 0) {
-    const dist = ctx.createDelay(0.03);
-    dist.delayTime.value = distDt;
-    input.connect(dist);
-    nodes.push(dist);
-    stageSrc = dist;
-  }
+  // Propagation delay is now applied on the direct path in wireStage() so ERs & Z.pre keep physical timing.
+  const stageSrc = input;
   const H = stageMode === 'measured' && stageEr ? hallReady(ctx.sampleRate) : null;
   if (H) {
     // 3.29.25 : premières réflexions mesurées pour cette place sur la scène (2,5 à 120 ms après le son direct), au niveau
@@ -507,17 +505,30 @@ function stageZone(i) {
 // part de chaque zone pour une profondeur (entre deux zones voisines)
 const stageWeights = stageZoneWeights;
 export const stageWeightsOf = stageWeights; // tests
+function stageAirHz(depth, scale, id) {
+  const maxHz = Math.min(20000, ctx.sampleRate * 0.46);
+  if (depth <= 0.15 || (faithfulPlayback() && !explicitStage.has(id))) return maxHz;
+  const t = Math.min(1, (depth - 0.15) / 0.85) * scale;
+  return Math.min(maxHz, 20000 * Math.pow(7500 / 20000, t));
+}
+function stageDirectGain(depth, scale, id) {
+  if (faithfulPlayback() && !explicitStage.has(id)) return 1;
+  return Math.pow(10, (-2.5 * depth * scale) / 20);
+}
 function wireStage(b, id) {
   if (!b.pan || b.ret) return;
-  const d = stageOn && (stageMode === 'measured' || !faithfulPlayback() || explicitStage.has(id)) ? busStage[id] || 0 : 0;
+  const bypassFaithfulImport = faithfulPlayback() && (b.hasAuthorReverb || (b.importedBank && !explicitStage.has(id)));
+  const d = stageOn && !bypassFaithfulImport && (stageMode === 'measured' || !faithfulPlayback() || explicitStage.has(id)) ? busStage[id] || 0 : 0;
   if (d > 0.02) {
     if (!b.stage) {
-      const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 5000; shelf.gain.value = -3 * d;
       const distDelay = ctx.createDelay(0.03);
-      distDelay.delayTime.value = stageWeights(d).reduce((s, [z, w]) => s + (STAGE_DIST_DELAY[z] || 0) * w, 0);
+      distDelay.delayTime.value = Math.min(0.014, d * 0.012);
+      const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 5000; shelf.gain.value = -3 * d;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = BUTTERWORTH_LP_Q_DB; lp.frequency.value = stageAirHz(d, 1, id);
+      const distGain = ctx.createGain(); distGain.gain.value = stageDirectGain(d, 1, id);
       try { b.tap.disconnect(b.strip); } catch (_) { /* déjà débranché */ }
-      b.tap.connect(distDelay); distDelay.connect(shelf); shelf.connect(b.strip);
-      b.stage = { shelf, distDelay, sends: {}, key: '' };
+      b.tap.connect(distDelay); distDelay.connect(shelf); shelf.connect(lp); lp.connect(distGain); distGain.connect(b.strip);
+      b.stage = { distDelay, shelf, lp, distGain, sends: {}, key: '' };
       if (b.section?.outs) b.section.outs.forEach(o => { try { o.disconnect(); o.connect(distDelay); } catch (_) {} });
     }
     // zones de la scène reliées : celles de la profondeur actuelle et celles des autres sections du morceau (3.19.0)
@@ -536,31 +547,41 @@ function wireStage(b, id) {
     const sendSrc = b.stage.distDelay || b.tap;
     try { b.tap.disconnect(b.stage.distDelay || b.stage.shelf); } catch (_) { /* rien */ }
     Object.values(b.stage.sends).forEach(g => { try { sendSrc.disconnect(g); } catch (_) { /* rien */ } try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } });
-    try { b.stage.distDelay?.disconnect(); } catch (_) { /* rien */ }
-    try { b.stage.shelf.disconnect(); } catch (_) { /* rien */ }
+    [b.stage.distDelay, b.stage.shelf, b.stage.lp, b.stage.distGain].forEach(n => { try { n?.disconnect(); } catch (_) { /* rien */ } });
     b.stage = null;
     b.tap.connect(b.strip);
     if (b.section?.outs) b.section.outs.forEach(o => { try { o.disconnect(); o.connect(b.strip); } catch (_) {} });
   }
 }
-// Parts de chaque zone et plateau d'aigus pour une profondeur (direct, ou programmé pour une section)
+// Parts de chaque zone, plateau d'aigus, absorption de l'air et atténuation directe pour une profondeur
 function stageParams(b, id, d, at, touched, immediate = false) {
   if (!b.stage) return;
   const depth = d === null || d === undefined ? busStage[id] || 0 : d;
-  const roomScale=b.recordedSpace&&!faithfulPlayback()&&!explicitStage.has(id) ? .4 : 1;
+  const roomScale = (b.recordedSpace || b.hasAuthorReverb) && !faithfulPlayback() && !explicitStage.has(id) ? 0.25 : 1;
+  // Subtle azimuth-aware ER weighting when a track is panned off-center.
+  const panBias = Math.abs(busParams[id]?.pan || 0) * 0.12;
+  const erBoost = 1 + 0.15 * depth + panBias;
   const W = new Map(stageWeights(depth));
-  Object.entries(b.stage.sends).forEach(([z, g]) => { const v = (W.get(+z) || 0)*roomScale; if (immediate) g.gain.value = v; else setParam(g.gain, v, at, touched); });
-  if (immediate) b.stage.shelf.gain.value = -3 * depth*roomScale; else setParam(b.stage.shelf.gain, -3 * depth*roomScale, at, touched);
-  if (b.stage.distDelay) {
-    const dt = stageWeights(depth).reduce((s, [z, w]) => s + (STAGE_DIST_DELAY[z] || 0) * w, 0);
-    if (immediate) b.stage.distDelay.delayTime.value = dt; else setParam(b.stage.distDelay.delayTime, dt, at, touched);
+  Object.entries(b.stage.sends).forEach(([z, g]) => { const v = Math.min(1, (W.get(+z) || 0) * roomScale * erBoost); if (immediate) g.gain.value = v; else setParam(g.gain, v, at, touched); });
+  const sh = -3 * depth * roomScale, air = stageAirHz(depth, roomScale, id), dg = stageDirectGain(depth, roomScale, id);
+  const dt = Math.min(0.014, Math.max(0, depth) * 0.012 * roomScale);
+  if (immediate) {
+    if (b.stage.distDelay) b.stage.distDelay.delayTime.value = dt;
+    b.stage.shelf.gain.value = sh;
+    if (b.stage.lp) b.stage.lp.frequency.value = air;
+    if (b.stage.distGain) b.stage.distGain.gain.value = dg;
+  } else {
+    if (b.stage.distDelay) setParam(b.stage.distDelay.delayTime, dt, at, touched);
+    setParam(b.stage.shelf.gain, sh, at, touched);
+    if (b.stage.lp) setParam(b.stage.lp.frequency, air, at, touched);
+    if (b.stage.distGain) setParam(b.stage.distGain.gain, dg, at, touched);
   }
 }
 function returnBus(b,id){
  if(b.ret)return b.ret;
  const nodes=Array.from({length:5},()=>ctx.createGain()),pan=ctx.createStereoPanner();
  nodes[0].gain.value=gainOf(id);pan.pan.value=busParams[id]?.pan||0;
- for(let i=1;i<nodes.length;i++)nodes[i-1].connect(nodes[i]);nodes[4].connect(pan);pan.connect(master);
+ for(let i=1;i<nodes.length;i++)nodes[i-1].connect(nodes[i]);nodes[4].connect(pan);pan.connect(sendMixBus || master);
  b.ret={input:nodes[0],av:nodes[1],ae:nodes[2],ce:nodes[3],me:nodes[4],pan,nodes:[...nodes,pan]};return b.ret;
 }
 // 3.30.0 : Bus de groupes (Sous-mixages / VCA) de console studio (Cordes, Cuivres, Bois, Percu, Claviers, Voix)
@@ -576,11 +597,11 @@ const trackGroup = {};
 const groupParams = {};
 const stripSettings=new Map();
 const emotions=new Map();
-export function setEmotionTrack(t,live=false){
+export function setEmotionTrack(t,live=false,globalAmount=0){
  const id=t.id,instObj=inst(t.inst),meta=instObj?.sample?sampleMeta(instObj.sample):null;
  const hasBankReverb=!!(meta?.dfx?.chain?.some(e=>e.type==='reverb'||e.type==='conv')&&dfxMode(instObj.sample)==='bank');
  const hasAuthorVibrato=!!(meta?.regions?.some(r=>r.vibrato&&((r.vibrato.depthCents||0)>2||(r.vibrato.amount||0)>.05)));
- const cfg=emotionConfig(t,instObj?.fam,{hasBankReverb,hasAuthorVibrato}),before=emotions.get(id);
+ const cfg=emotionConfig(t,instObj?.fam,{hasBankReverb,hasAuthorVibrato,globalAmount}),before=emotions.get(id);
  if(!cfg&&!before)return;
  if(cfg)emotions.set(id,cfg);else emotions.delete(id);
  if(!ctx||offline||!buses[id])return;
@@ -729,7 +750,7 @@ export function retainTrackBuses(ids) {
       if (bus.mod) bus.mod.stop();
       bus.mark?.dispose();bus.dfx?.dispose();bus.dfx=null;bus.dfxAlt?.forEach(g=>{try{g.dispose();}catch(_){}});bus.dfxAlt=null;
     }
-    if (bus && bus.stage) [bus.stage.distDelay, bus.stage.shelf, ...Object.values(bus.stage.sends)].forEach(n => { try { n?.disconnect(); } catch (_) { /* déjà */ } });
+    if (bus && bus.stage) [bus.stage.distDelay, bus.stage.shelf, bus.stage.lp, bus.stage.distGain, ...Object.values(bus.stage.sends)].forEach(n => { try { n?.disconnect(); } catch (_) { /* déjà */ } });
     if (bus) [bus.xr, ...Object.values(bus.spaceSends || {}), bus.resoSend].forEach(n => { try { n?.disconnect(); } catch (_) { /* déjà */ } });
     delete busStage[id];delete busSection[id];
     delete trackExternal[id];delete buses[id]; delete busParams[id]; delete trackTone[id]; delete toneSig[id]; delete trackRack[id]; delete rackSig[id]; delete busMod[id]; delete trackAmb[id]; delete ambSig[id];
@@ -862,7 +883,7 @@ function spaceIn(id) {
     // la salle commune (même dosage, même volume de réverbération)
     out.gain.value = Math.sqrt(irSeconds(3.2) / irSeconds(S.rt)) * (S.level || 1);
   }
-  out.connect(master);
+  out.connect(sendMixBus || master);
   m.set(id, { input, out, fx, nodes: [input, hp, lp, pre, out, ...(conv ? [conv] : [])] });
   stats.spaces = (stats.spaces || 0) + 1;
   return input;
@@ -896,7 +917,7 @@ function resoIn() {
   const input = ctx.createGain(), hp = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter(), out = ctx.createGain();
   hp.type = 'highpass'; hp.frequency.value = 160; lp.type = 'lowpass'; lp.frequency.value = 7000;
   const node = new AudioWorkletNode(ctx, 'pupitre-resonator', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { freqs: resoFreqs } });
-  input.connect(hp); hp.connect(node); node.connect(lp); lp.connect(out); out.gain.value = RESO_RET; out.connect(master);
+  input.connect(hp); hp.connect(node); node.connect(lp); lp.connect(out); out.gain.value = RESO_RET; out.connect(sendMixBus || master);
   R = { input, node, nodes: [input, hp, node, lp, out] };
   resoSets.set(ctx, R);
   stats.resonance = (stats.resonance || 0) + 1;
@@ -1014,38 +1035,55 @@ function loadSendIR(change = false) {
 // 3.26.26 : salle partagée du morceau. Les envois de réverbération des pistes (réglages fins, Ambiances sans salle
 // propre) arrivent dans UNE salle : par défaut la salle d'origine, ou une réverbération Studio choisie (préréglage), calculée
 // une seule fois pour toutes les pistes au lieu d'une réverbération d'insert par piste.
-let sendRoomParams = null, sendRoomFx = null, sendRoomGen = 0;
+let sendRoomParams = null, sendRoomFx = null, sendRoomGen = 0, sendRoomBypass = false;
 export const sendRoomActive = () => !!sendRoomParams;
+export const sendRoomBypassed = () => sendRoomBypass;
+export function setSendRoomBypass(on) { sendRoomBypass = !!on; if (ctx && !offline) wireSendRoom(); }
 let sendRevClean = null;
 function wireSendRoom() {
   if (!sendRev || !sendConv) return;
-  const src = sendRevClean || sendRev;
-  try { src.disconnect(); } catch (_) { /* rien */ }
+  try { sendRev.disconnect(); } catch (_) { /* rien */ }
+  try { sendRevClean?.out?.disconnect(); } catch (_) { /* rien */ }
   if (sendRoomFx) { try { sendRoomFx.output.disconnect(); } catch (_) { /* rien */ } sendRoomFx.stop(); sendRoomFx = null; }
+  if (sendRoomBypass && !offline) return;
   const room = sendRoomParams || (!offline ? lightRoomParams : null);
-  if (room) { sendRoomFx = createEffect(ctx, 'spaceverb', { ...room, mix: 1 }, { ...fxEnv, id: 'salle-partagee' }); src.connect(sendRoomFx.input); sendRoomFx.output.connect(master); }
-  else src.connect(sendConv);
+  if (room) {
+    // Feed spaceverb directly so its own lowcut/highcut controls span 20 Hz .. 20 kHz unclipped.
+    sendRoomFx = createEffect(ctx, 'spaceverb', { ...room, mix: 1 }, { ...fxEnv, id: 'salle-partagee' });
+    sendRev.connect(sendRoomFx.input);
+    sendRoomFx.output.connect(sendMixBus || master);
+  } else {
+    // Keep Abbey Road 180 Hz / 8.8 kHz shaping only on the fallback procedural convolver.
+    if (sendRevClean) { sendRev.connect(sendRevClean.in); sendRevClean.out.connect(sendConv); }
+    else sendRev.connect(sendConv);
+  }
 }
 export function setSendRoom(params) {
   const next = params && typeof params === 'object' ? { ...defaultParams('spaceverb'), ...params, mix: 1 } : null;
   if (JSON.stringify(next) === JSON.stringify(sendRoomParams)) return Promise.resolve();
   const gen = ++sendRoomGen;
   if (!next) { sendRoomParams = null; if (ctx && !offline) wireSendRoom(); return Promise.resolve(); }
+  // Réglages directs fluides (pré-délai, filtres, largeur, ducking) sans couper la réverbération active.
+  if (ctx && !offline && sendRoomFx && sendRoomParams && !sendRoomBypass) {
+    sendRoomParams = next;
+    sendRoomFx.set(next);
+    return Promise.resolve();
+  }
   // salle Studio calculée d'avance (fil de calcul séparé) : pas d'à-coup pendant le jeu
   const c = ctx;
-  return (c ? prepareStudioReverb(c, next).catch(() => null) : Promise.resolve()).then(() => { if (gen !== sendRoomGen) return; sendRoomParams = next; if (ctx && !offline) wireSendRoom(); });
+  return (c ? prepareStudioReverb(c, next, fxEnv).catch(() => null) : Promise.resolve()).then(() => { if (gen !== sendRoomGen) return; sendRoomParams = next; if (ctx && !offline) wireSendRoom(); });
 }
 function buildSends() {
   sendRev = ctx.createGain();
-  // 3.30.3 : Abbey Road Reverb Trick sur la salle partagée (passe-haut 160 Hz + passe-bas doux 7,4 kHz)
+  // Abbey Road Reverb Trick sur la salle partagée de secours (passe-haut 180 Hz + passe-bas doux 8,8 kHz)
   const revHp = ctx.createBiquadFilter(), revLp = ctx.createBiquadFilter();
-  revHp.type = 'highpass'; revHp.frequency.value = 160; revHp.Q.value = BUTTERWORTH_LP_Q_DB;
-  revLp.type = 'lowpass'; revLp.frequency.value = 7400; revLp.Q.value = BUTTERWORTH_LP_Q_DB;
-  sendRev.connect(revHp); revHp.connect(revLp); sendRevClean = revLp;
+  revHp.type = 'highpass'; revHp.frequency.value = 180; revHp.Q.value = BUTTERWORTH_LP_Q_DB;
+  revLp.type = 'lowpass'; revLp.frequency.value = 8800; revLp.Q.value = BUTTERWORTH_LP_Q_DB;
+  revHp.connect(revLp); sendRevClean = { in: revHp, out: revLp };
   // la salle partagée n'est calculée qu'au premier envoi d'une piste (démarrage plus rapide)
   const conv = ctx.createConvolver(); sendConv = conv;
   const revOut = ctx.createGain(); revOut.gain.value = 1;
-  conv.connect(revOut); revOut.connect(master);
+  conv.connect(revOut); revOut.connect(sendMixBus || master);
   sendRoomFx = null; wireSendRoom();
   sendDly = ctx.createGain();
   dlyNode = ctx.createDelay(3); dlyNode.delayTime.value = 0.75 * 60 / currentBpm;
@@ -1058,7 +1096,7 @@ function buildSends() {
   const toRev = ctx.createGain(); toRev.gain.value = 0.35; dOut.connect(toRev);
   // l'écho partagé (boucle de réinjection, calculée en permanence une fois branchée) n'est relié
   // au master qu'au premier envoi d'une piste
-  sendDlyOn = () => { if (sendDlyLive) return; sendDlyLive = true; dOut.connect(master); toRev.connect(sendRev); };
+  sendDlyOn = () => { if (sendDlyLive) return; sendDlyLive = true; dOut.connect(sendMixBus || master); toRev.connect(sendRev); };
   sendDlyLive = false;
 }
 let sendDlyOn = () => {}, sendDlyLive = false;
@@ -1101,7 +1139,7 @@ function pruneSidechainFeeds(){
  for(const list of lists)for(const f of list||[])if(f.on!==false&&f.type==='studiocomp'&&f.params?.source&&f.params.source!=='interne')wanted.add(f.params.source);
  for(const [id,node]of feeds)if(!wanted.has(id)){try{node.disconnect();}catch(_){}feeds.delete(id);}
 }
-const fxEnv = { sidechain:id=>sidechainFeed(id), bpm: () => currentBpm, origin: () => (offline ? 0.05 : transport.playing ? transport.start : ctx.currentTime) };
+const fxEnv = { sidechain:id=>sidechainFeed(id), bpm: () => currentBpm, origin: () => (offline ? 0.05 : transport.playing ? transport.start : ctx.currentTime), resolveHallIR: (c = ctx) => hallFetch('room.flac').then(ab => c.decodeAudioData(ab.slice(0))) };
 const structSig = list => (list || []).filter(f => f.on !== false).map(f => f.type).join('>');
 export function setTrackFx(id, list) {
   const clean = (list || []).filter(f => f && f.type);
@@ -1135,7 +1173,7 @@ function acquireSharedReverb(c,type,params){
   let entry=pool.get(key);
   if(!entry){
     const wetFx=createEffect(c,type,{...(params||{}),mix:1},{...fxEnv,id:'aux-rev-'+key.slice(0,24)});
-    wetFx.output.connect(master);
+    wetFx.output.connect(sendMixBus || master);
     entry={key,fx:wetFx,refs:0};
     pool.set(key,entry);
   }
@@ -1169,6 +1207,7 @@ function createSharedReverbWrapper(c,type,params){
     input,output,
     sharedAux:true,
     set(next){
+      if(!entry)return;
       const np={...(next||{})};
       const nextKey=reverbAuxKey(type,np);
       if(nextKey!==entry.key){
@@ -1180,13 +1219,15 @@ function createSharedReverbWrapper(c,type,params){
       curParams=np;
       applyMix(np.mix);
     },
+    retime(){
+      entry?.fx?.retime?.();
+    },
     stop(){
       try{input.disconnect();}catch(_){}
       try{dry.disconnect();}catch(_){}
       try{send.disconnect();}catch(_){}
       try{output.disconnect();}catch(_){}
-      releaseSharedReverb(c,entry);
-      entry=null;
+      if(entry){releaseSharedReverb(c,entry);entry=null;}
     }
   };
 }
@@ -1275,16 +1316,17 @@ function wireMasterRack() {
   if(!offline)watch(ctx,'@master','beforeRack',masterIn);
 }
 function retimeRacks() {
-  Object.values(buses).forEach(b => { (b.rack || []).forEach(fx => fx.retime()); (b.ambRack || []).forEach(fx => fx.retime()); });
-  masterRack.forEach(fx => fx.retime());
-  masteringRack.forEach(fx => fx.retime());
+  Object.values(buses).forEach(b => { (b.rack || []).forEach(fx => fx?.retime?.()); (b.ambRack || []).forEach(fx => fx?.retime?.()); });
+  masterRack.forEach(fx => fx?.retime?.());
+  masteringRack.forEach(fx => fx?.retime?.());
+  sendRoomFx?.retime?.();
 }
 
 // ---------- Mastering ----------
 // Chaîne placée tout au bout : pistes → effets du master → console d'effets → MASTERING → volume → sécurité.
 // song.mastering = { on, fx: [{ id, type, on, params }] }. Avec un limiteur de mastering, le limiteur
 // de sécurité ne garde qu'un rôle de garde-fou à 0 dBFS (sinon il écraserait le volume visé).
-let masteringRack = [], masteringSig = '', masteringIn = null, masteringFx = [], masteringOverride = null;
+let masteringRack = [], masteringSig = '', masteringIn = null, sendMixBus = null, masteringFx = [], masteringOverride = null;
 let safety = null, outBus = null, spk = null, heavyOut = false;
 const activeMastering = () => masteringOverride || masteringFx;
 // Finition automatique (3.8) : sans mastering, le morceau passe quand même par un égaliseur doux (moins de boue,
@@ -1312,7 +1354,7 @@ const FINISH_LEVEL = { get target(){return performanceOn()?-18:-14;}, get maxBoo
 let finishExport = false;
 const FINISH = () => [
   { type: 'meq', on: true, params: { ...defaultParams('meq'), cut: 28, mud: -1, presence: 0.5, air: 1 } },
-  { type: 'glue', on: true, params: { ...defaultParams('glue'), threshold: -14, ratio: '1,8:1', attack: '28 ms', release: '0,12 s', makeup: 0, mix: 1 } },
+  { type: 'glue', on: true, params: { ...defaultParams('glue'), threshold: -10, ratio: '1,5:1', attack: '30 ms', release: '0,6 s', makeup: 0, mix: 0.6 } },
   ...(finishExport ? [] : [{ type: 'level', on: true, params: { target: FINISH_LEVEL.target, maxBoost: performanceOn()?1.5:4, maxCut: FINISH_LEVEL.maxCut, fallbackGain: performanceOn()?0:3 } }]),
 ];
 // Volume intégré d'un rendu (BS.1770 : pondération K, blocs de 400 ms recouverts à 75 %, seuils −70 LUFS et −10 LU)
@@ -1472,7 +1514,7 @@ function makeSafety() {
         if(ctx.supports?.('studio45'))lim._attr(17,air);
         lim.crossfeed = !offline && hpCrossfeed && outRoute !== 'speaker';
         lim.monoCheck = !offline && monitorMono;
-        lim.ceiling.setValueAtTime(-1.0, t);
+        lim.ceiling.setValueAtTime(mastered ? -0.1 : -1.0, t);
         lim.release.setValueAtTime(mastered ? 0.08 : 0.16, t);
         lim.makeup.setValueAtTime(activeMonitorMakeupDb(mastered), t);
       },
@@ -1481,7 +1523,7 @@ function makeSafety() {
   if (ctx.__dspReady && typeof AudioWorkletNode !== 'undefined') {
     const lim = new AudioWorkletNode(ctx, 'pupitre-limiter', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
     if (!offline) { const c = ctx; lim.port.onmessage = e => { if (e.data && e.data.type === 'load') { noteRenderLoad(c, e.data); if (c === ctx && typeof e.data.gr === 'number') headroomWindow(-20 * Math.log10(Math.max(1e-4, e.data.gr))); } }; }
-    return { input: lim, output: lim, worklet: true, port: lim.port, stop(){disposeDspNode(lim);}, apply(mastered) { const t = ctx.currentTime; lim.parameters.get('ceiling').setValueAtTime(dbLinA(mastered ? -0.1 : -1), t); lim.parameters.get('release').setValueAtTime(mastered ? 0.1 : 0.25, t); if (headNode && !offline) headNode.gain.setTargetAtTime(dbLinA(headDb + activeMonitorMakeupDb(mastered)), t, 0.04); } };
+    return { input: lim, output: lim, worklet: true, port: lim.port, stop(){disposeDspNode(lim);}, apply(mastered) { const t = ctx.currentTime; lim.parameters.get('ceiling').setValueAtTime(dbLinA(mastered ? -0.1 : -1), t); lim.parameters.get('release').setValueAtTime(mastered ? 0.1 : 0.25, t); lim.parameters.get('isp')?.setValueAtTime(1, t); if (headNode && !offline) headNode.gain.setTargetAtTime(dbLinA(headDb + activeMonitorMakeupDb(mastered)), t, 0.04); } };
   }
   // Le compresseur WebAudio ajoute un gain automatique d'environ +1,7 dB à ce réglage : on le retire.
   // Un écrêtage doux final garantit que les crêtes très rapides (6 voix à vel=127) ne dépassent jamais 0 dBFS.
@@ -1542,10 +1584,14 @@ function pollHeadroom() {
   if (safety.comp) {
     headWorst = Math.max(headWorst, -(safety.comp.reduction || 0));
   } else if (safety.nativeTp && (transport.playing || active.size > 0)) {
-    const mastered = activeMastering().some(f => f.on !== false && f.type === 'mlimit');
-    const effPeak = masterLevel() * dbLinA(headDb + activeMonitorMakeupDb(mastered));
-    const thresh = mastered ? 0.92 : 0.82;
-    if (effPeak > thresh) headWorst = Math.max(headWorst, 20 * Math.log10(effPeak / thresh));
+    if (typeof safety.input?.reduction === 'number') {
+      headWorst = Math.max(headWorst, -(safety.input.reduction || 0));
+    } else {
+      const mastered = activeMastering().some(f => f.on !== false && f.type === 'mlimit');
+      const effPeak = masterLevel() * dbLinA(headDb + activeMonitorMakeupDb(mastered));
+      const thresh = mastered ? 0.92 : 0.82;
+      if (effPeak > thresh) headWorst = Math.max(headWorst, 20 * Math.log10(effPeak / thresh));
+    }
   } else {
     return; // garde-fou en worklet : mesure envoyée avec la charge
   }
@@ -1561,7 +1607,7 @@ function pollRenderLoad() {
 }
 // { now, avg, peak } en fraction du temps réel (null tant que rien n'a été mesuré)
 export function renderLoad() {
-  if(ctx?.__native&&!offline){const s=ctx.engineStats();return {now:s.load??null,avg:s.load??null,peak:null,estimated:false,contextId:contextId(ctx),source:'native',xruns:s.xruns??null};}
+  if(ctx?.__native&&!offline){const s=ctx.engineStats();return {now:s.load??null,avg:s.load??null,peak:null,estimated:false,contextId:contextId(ctx),source:'native',xruns:s.xruns??null,reconnects:s.reconnects??0};}
   const r = x => x == null ? null : Math.round(x * 1000) / 1000;
   return { now: r(loadState.now), avg: r(loadState.avg), peak: r(loadState.peak), polls: loadState.polls, contextId: loadState.contextId, estimated: true };
 }
@@ -1805,6 +1851,39 @@ export function setBusPressure(id,v){if(ctx&&!offline){const b=busFor(id),value=
 export function setNotePressure(id,midi,v){if(ctx&&!offline){const value=Math.max(0,Math.min(1,v)),at=ctx.currentTime;
  for(const voice of active)if(voice.busId===id&&voice.midi===midi)voice.pressureTimbre?.(value,at);
 }}
+export function setBusPitch(id, value, rangeSemitones = 2) {
+  if (!ctx || offline) return;
+  const b = busFor(id);
+  let created = false;
+  if (!b.bend) {
+    b.bend = ctx.createConstantSource();
+    b.bend.offset.value = 0;
+    b.bend.start();
+    created = true;
+  }
+  if (created) {
+    for (const voice of active) {
+      if (voice.busId !== id || !voice.nodes) continue;
+      for (const n of voice.nodes) {
+        if (n && n.detune) {
+          try {
+            b.bend.connect(n.detune);
+            (voice.cleanup ??= []).push({ disconnect: () => { try { b.bend.disconnect(n.detune); } catch (_) { /* ok */ } } });
+          } catch (_) { /* ok */ }
+        }
+      }
+    }
+  }
+  const norm = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0.5));
+  const cents = (norm - 0.5) * 2 * (rangeSemitones || 2) * 100;
+  const now = ctx.currentTime;
+  try {
+    b.bend.offset.cancelScheduledValues(now);
+    b.bend.offset.setTargetAtTime(cents, now, 0.008);
+  } catch (_) {
+    b.bend.offset.value = cents;
+  }
+}
 // Valeur de la roue jouée en direct (0 à 1)
 export function setBusMod(id, value, mode) {
   if(ctx&&!offline&&(trackExternal[id]||buses[id]?.mark)){const b=busFor(id);busMod[id]={mode:'nuance',value:Math.max(0,Math.min(1,value))};b.mark?.liveMix(value);if(trackExternal[id])trackExternal[id].settings.mix=value;return;}
@@ -2280,17 +2359,19 @@ export function ensureAudio() {
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = null;
     ctxHint = wantedHint();
-    const options={latencyHint:ctxHint,...(tabletProfile?{sampleRate:48000}:{})};
+    const nativeOpts={latencyHint:ctxHint};
+    const webOpts={latencyHint:ctxHint,...(tabletProfile?{sampleRate:48000}:{})};
     if(nativeGraph&&!nativeGraphFailed&&nativeEngineAvailable()){
-      try{ctx=new NativeAudioContext(options);}catch(e){nativeGraphFailed=true;nativeGraphError=String(e.message||e);}
+      try{ctx=new NativeAudioContext(nativeOpts);}catch(e){nativeGraphFailed=true;nativeGraphError=String(e.message||e);}
     }
-    if(!ctx){try{ctx=new AC(options);}catch(_){ctx=new AC();}}
+    if(!ctx){try{ctx=new AC(webOpts);}catch(_){ctx=new AC();}}
     const native=ctx;
     if(native.__native)native.addEventListener('enginefailure',e=>queueMicrotask(()=>graphFailure(native,e.detail)));
     clockHealth.reset(contextId(ctx));
     try{build();}catch(e){
       if(!ctx.__native)throw e;const broken=ctx;ctx=null;nativeGraphFailed=true;nativeGraphError=String(e.message||e);safeCloseContext(broken);return ensureAudio();
     }
+    if(ctx.__native)recoverableRetries=0;
     const c = ctx;
     loadDsp(c).then(ok => { if (ok && ctx === c && c.state !== 'closed' && !offline) upgradeOutput(); });
   }
@@ -2315,6 +2396,8 @@ function build({ bypassConsole = false } = {}) {
   if (bypassConsole) masterIn.connect(master);
   else masterRack = buildRack(masterFx, masterIn, chain.input);
   masteringIn = ctx.createGain();
+  sendMixBus = ctx.createGain();
+  sendMixBus.connect(masteringIn);
   hfNode = makeHfComp(ctx, hfAmount());
   chain.output.connect(hfNode); hfNode.connect(masteringIn);
   masteringRack = buildRack(rackList(), masteringIn, master);
@@ -3370,9 +3453,23 @@ function voiceBankGain(name,v){
 }
 function playRecordedTransition(v,s,name,midi,t,dur,vel,opts){
  const r=s.region,tail=getSample(name,r.tailId,true);if(!tail)throw Error('Tenue du legato non préchargée');
- const sh=opts.shape||{},rate=2**(((midi-r.root)*100+(r.tune||0))/1200),tr=tail.region,tailRate=2**(((midi-tr.root)*100+(tr.tune||0))/1200),a=ctx.createGain(),b=ctx.createGain(),source=ctx.createBufferSource(),target=ctx.createBufferSource();source.buffer=s.buf;source.playbackRate.value=rate;target.buffer=tail.buf;target.playbackRate.value=tailRate;source.connect(a);target.connect(b);a.connect(v.out);b.connect(v.out);
- const clip=s.buf.duration/rate,fade=Math.min(.04,clip*.18),join=Math.max(.02,clip-fade-.02),offset=Math.min(tail.buf.duration*.25,.15),use=dur>join&&Math.abs(midi-tr.root)<=3,tailEnd=join+(tail.buf.duration-offset)/tailRate;
- a.gain.setValueAtTime(1,t);b.gain.setValueAtTime(0,t);if(use){a.gain.setValueAtTime(1,t+join);a.gain.linearRampToValueAtTime(0,t+join+fade);b.gain.setValueAtTime(0,t+join);b.gain.linearRampToValueAtTime(r.tailGain||1,t+join+fade);target.start(t+join,offset);}
+ const sh=opts.shape||{},rate=2**(((midi-r.root)*100+(r.tune||0))/1200),tr=tail.region,tailRate=2**(((midi-tr.root)*100+(tr.tune||0))/1200),a=ctx.createGain(),b=ctx.createGain(),source=ctx.createBufferSource(),target=ctx.createBufferSource();source.buffer=s.buf;source.playbackRate.value=rate;target.buffer=tail.buf;target.playbackRate.value=tailRate;
+ if(tr.loopStart!=null&&tr.loopEnd>tr.loopStart&&tr.loopMode!=='one_shot'){target.loop=true;target.loopStart=tr.loopStart/tail.buf.sampleRate;target.loopEnd=Math.min(tail.buf.duration,tr.loopEnd/tail.buf.sampleRate);}
+ source.connect(a);target.connect(b);a.connect(v.out);b.connect(v.out);
+ const clip=s.buf.duration/rate,fade=Math.min(.04,clip*.18),join=Math.max(.02,clip-fade-.02),offset=Math.min(tail.buf.duration*.25,.15),use=dur>join&&Math.abs(midi-tr.root)<=3,tailEnd=target.loop?Infinity:join+(tail.buf.duration-offset)/tailRate;
+ a.gain.setValueAtTime(1,t);b.gain.setValueAtTime(0,t);
+ if(use){
+  const tg=r.tailGain||1;
+  if(fade>.001){
+   const cOut=new Float32Array(33),cIn=new Float32Array(33);
+   for(let i=0;i<=32;i++){const u=i/32;cOut[i]=Math.cos(u*Math.PI/2);cIn[i]=tg*Math.sin(u*Math.PI/2);}
+   try{a.gain.setValueCurveAtTime(cOut,t+join,fade);b.gain.setValueCurveAtTime(cIn,t+join,fade);}
+   catch(_){a.gain.setValueAtTime(1,t+join);a.gain.linearRampToValueAtTime(0,t+join+fade);b.gain.setValueAtTime(0,t+join);b.gain.linearRampToValueAtTime(tg,t+join+fade);}
+  }else{
+   a.gain.setValueAtTime(1,t+join);a.gain.linearRampToValueAtTime(0,t+join+fade);b.gain.setValueAtTime(0,t+join);b.gain.linearRampToValueAtTime(tg,t+join+fade);
+  }
+  target.start(t+join,offset);
+ }
  const peak=.75*velocityGain(vel,{ampVelTrack:r.ampVelTrack??100})*10**((r.volume||0)/20)*(sh.gain||1)*voiceBankGain(name,v)*(opts.importTrim??1),release=Math.max(.008,(r.release||.08)*(sh.rel||1)),off=t+dur,g=v.out.gain,valueAt=when=>when<t?0:peak*Math.min(1,(when-t)/.008);v.envelopeAt=valueAt;g.value=0;g.setValueAtTime(0,t);g.linearRampToValueAtTime(peak,t+.008);g.setValueAtTime(valueAt(off),off);g.setTargetAtTime(0,off,release/3);source.start(t);const end=Math.min(t+(use?tailEnd:clip),off+release*1.8);fadeVoiceEnd(g,t,end,when=>when<off?valueAt(when):valueAt(off)*Math.exp(-(when-off)/(release/3)));v.cleanup=[a,b];
  v.liveRelease=now=>{if(g.cancelAndHoldAtTime)g.cancelAndHoldAtTime(now);else{g.cancelScheduledValues(now);g.setValueAtTime(valueAt(now),now);}g.setTargetAtTime(0,now,release/3);fadeVoiceEnd(g,now,Math.min(v.end,now+release*1.8),when=>valueAt(now)*Math.exp(-(when-now)/(release/3)));for(const n of use?[source,target]:[source])try{n.stop(now+release*1.8);}catch(_){}v.end=Math.min(v.end,now+release*1.8);};
  if(!use){target.disconnect();b.disconnect();}finish(v,use?[source,target]:[source],end+.005);source.stop(Math.min(end,use?t+join+fade:t+clip));if(use)target.stop(end);
@@ -3589,17 +3686,20 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
   }
  }
  else if(!authoredFilter&&!faithfulPlayback()&&!opts._releaseSample&&r.art!=='__ir'&&!isPerc&&!r.extraFilters?.length&&!r.filterHz&&!r.filterCc&&!r.filterLfo&&!r.fenv&&r.filVelTrack===undefined){
-  // 3.29.41 (Lot 3) + 5.5.5 : filtre passe-bas doux à la vélocité ; sur une banque multi-couches déjà enregistrée
-  // par nuances (pp/mp/mf/ff), garder un plancher ouvert (6,2 kHz) pour ne pas ternir deux fois les nuances moyennes.
+  // 5.9.1 (Lot 2) : pas de passe-bas synthétique sur les banques multi-vélocités (pp/mp/mf/ff déjà enregistrées) ;
+  // animation douce réservée aux zones strictement monocouches sous vel < 0.95.
   const velLayers=mappedVelocityLayers(sampleMeta(name),r);
-  const fMin=velLayers>1?Math.max(voicing?.minHz??2400,6200):(voicing?.minHz??2400);
-  const fc=Math.max(200,Math.min(ctx.sampleRate*.49,velocityFilterCutoff(vel,{fMin})));
-  const needDiscreteFilter=!!r.filterLfo||!!r.filterCc||wantSustainLfo;
-  if(fc<16000||needDiscreteFilter){
-   if(!needDiscreteFilter&&output===v.out&&!!v.out.isPupitreVoice&&!r.vibrato&&!r.ampLfo&&!v.out.sourceUsed){
-    fusedVelCutoff=fc;
-   }else{
-    const f=voiceLowpass(fc);f.connect(output);output=f;primaryFilterNode=f;cleanup.push(f);
+  const isMultiVel=velLayers>1||(Number.isFinite(r.lovel)&&r.lovel>0)||(Number.isFinite(r.hivel)&&r.hivel<127);
+  if(!isMultiVel&&vel<0.95){
+   const fMin=Math.max(voicing?.minHz??5500,5500);
+   const fc=Math.max(200,Math.min(ctx.sampleRate*.49,velocityFilterCutoff(vel,{fMin,fMax:18000,filVelTrack:0.45})));
+   const needDiscreteFilter=!!r.filterLfo||!!r.filterCc||wantSustainLfo;
+   if(fc<16000||needDiscreteFilter){
+    if(!needDiscreteFilter&&output===v.out&&!!v.out.isPupitreVoice&&!r.vibrato&&!r.ampLfo&&!v.out.sourceUsed){
+     fusedVelCutoff=fc;
+    }else{
+     const f=voiceLowpass(fc);f.connect(output);output=f;primaryFilterNode=f;cleanup.push(f);
+    }
    }
   }
  }
@@ -3630,12 +3730,12 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
    else{src.detune.setValueAtTime(peg.depth,start);src.detune.linearRampToValueAtTime(0,start+pDec);}
   }
   if(!oneShot&&start>=off){dropVoice(v);return;}
-  // 3.29.41 (Lot 2) + 5.5.5 : courbe de vélocité musicale adaptée au nombre de couches ; Decent Sampler met
-  // ampVelTrack=1 par défaut sur toutes les régions, ne pas écraser la courbe adaptative (-16 dB multi-couches / -24 dB mono)
+  // 5.9.1 (Lot 3) : courbe de vélocité musicale adaptée au nombre de couches (12 dB multi-couches / 22 dB monocouche,
+  // gamma 0.65) appliquée en mode fidèle comme en mode créatif pour éviter la double atténuation -34 dB par défaut.
   const velTrack=ctlv?.ampVelTrack??r.ampVelTrack;
   const layers=mappedVelocityLayers(sampleMeta(name),r);
-  const adaptiveVelocity=layers>1?{dynamicRangeDb:16,gamma:.65}:{dynamicRangeDb:24,gamma:.7};
-  const velOpts=faithfulPlayback()?{ampVelTrack:velTrack}:(velTrack!==undefined?{...adaptiveVelocity,ampVelTrack:velTrack}:adaptiveVelocity);
+  const isMultiLayer=layers>1||(Number.isFinite(r.lovel)&&r.lovel>0)||(Number.isFinite(r.hivel)&&r.hivel<127);
+  const velOpts={multiLayer:isMultiLayer,...(velTrack!==undefined?{ampVelTrack:velTrack}:{})};
   let velocity=r.velocityMode==='linear'&&r.ctl?.some(q=>q.p==='AMP_VEL_TRACK')?1:velocityGain(vel,velOpts);
   if(r.velCurve){
    const pts=Object.entries(r.velCurve).map(([k,val])=>[+k,val]).filter(([k,val])=>Number.isFinite(k)&&Number.isFinite(val)).sort((a,b)=>a[0]-b[0]);
@@ -3658,7 +3758,9 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
    sameBusNotes=Math.max(1,seen.size);
   }
   const polyTrim=faithfulPlayback()?1:polyDensityGain(sameBusNotes,importedBank);
-  const peak=.75*velocity*(gesture?.gain??1)*10**((r.volume||0)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1)*polyTrim;
+  const ampKtDb=r.ampKeytrack?(midi-(r.ampKeycenter??60))*r.ampKeytrack:0;
+  const ampRandDb=r.ampRandom?(Math.random()*2-1)*0.5*r.ampRandom:0;
+  const peak=.75*velocity*(gesture?.gain??1)*10**(((r.volume||0)+ampKtDb+ampRandDb)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1)*polyTrim;
   const wasAutoTrimmed=keepTrim&&!!(r.autoTrimmed||s.autoTrimmed||autoTrimSec>0);
   const vClamped=Math.max(0,Math.min(1,vel));
   const velAttackOffset=((r.vel2?.attack??r.vel2attack)||0)*vClamped;
@@ -4729,7 +4831,11 @@ function trySample(v, instId, midi, t, dur, vel, opts, fallback = null) {
   if(sampleMeta(name)?.mapped)attachReleaseEvent(v,name,instId,midi,t,dur,vel,opts);
   if(!v.selection&&sampleMeta(name)?.mapped){
     if(!opts.trigger&&setSampleKeyswitch(name,midi)){dropVoice(v);return true;}
-    const selected=selectRegions(name,midi,vel/(opts.velK||1),{...opts,bankControls:trackControls[opts.bus]});
+    let prevVoice=null;
+    const busList=busVoices.get(v.busId)||active;
+    for(const x of busList){if(x!==v&&!x.cancelled&&x.busId===v.busId&&x.instId===instId&&Number.isFinite(x.midi)&&x.midi!==midi&&(x.scheduledStart??Infinity)<t&&(x.releasedAt!=null?x.releasedAt>=t-.03:(x.noteOff??x.end)>=t-.06)&&(!prevVoice||x.scheduledStart>prevVoice.scheduledStart))prevVoice=x;}
+    const isLegato=!!(opts.legato||opts.art==='leg'||prevVoice),fromMidi=prevVoice?.midi;
+    const selected=selectRegions(name,midi,vel/(opts.velK||1),{...opts,isLegato,fromMidi,bankControls:trackControls[opts.bus]});
     if(selected.length&&!faithfulPlayback()&&performanceOn()&&!opts.trigger&&!opts.reverse&&!opts.stac&&!opts.pizz&&!opts.trem&&!opts._releaseSample&&
        !pe.recordedLegato&&!selected.some(r=>r.decentChoke||r.recordedInterval||r.loopMode==='one_shot')&&
        ['sustain','choir','wind','organ'].includes(pe.importRole)){
@@ -4763,7 +4869,7 @@ function trySample(v, instId, midi, t, dur, vel, opts, fallback = null) {
       }
       if(kept.length===1){v.selection=kept[0].r;}
       else{
-        const group=[];dropVoice(v);for(const {r} of kept){const child=voiceOut(inst(instId),t,opts.bus||null,null,group,{midi,vel});child.joinParent=v;child.noteRelease=v.noteRelease;child.scheduledStart=t;child.noteOff=t+dur;child.instId=instId;child.selection=r;child.decentEvent=event;trySample(child,instId,midi,t,dur,vel,opts,fallback);group.push(child);}v.group=group;return true;
+        const group=[];dropVoice(v);for(const {r} of kept){const child=voiceOut(inst(instId),t,opts.bus||null,null,group,{midi,vel});child.joinParent=v;child.noteGroup=group;child.liveHeld=!!opts.liveHeld;child.noteRelease=v.noteRelease;child.scheduledStart=t;child.noteOff=t+dur;child.instId=instId;child.selection=r;child.decentEvent=event;trySample(child,instId,midi,t,dur,vel,opts,fallback);group.push(child);}v.group=group;return true;
       }
     }
     if(!selected.length){if(!offline&&dur>=119){const rs=sampleMeta(name).regions.filter(r=>!r.recordedInterval);document.dispatchEvent(new CustomEvent('sample-note-unmapped',{detail:'Note MIDI '+midi+' · vélocité '+Math.round(vel*127)+' sans zone dans cette banque'+(rs.length?' (notes '+Math.min(...rs.map(r=>r.lokey))+'–'+Math.max(...rs.map(r=>r.hikey))+')':'')}));}dropVoice(v);return true;}if(!v.selection)v.selection=selected[0];
@@ -4901,7 +5007,7 @@ export async function preloadInstrument(instId, variant = null, opts = {}) {
 export async function preload(events, limitMs = 3000, priority=0,options={}) {
   ensureAudio();
   const c=ctx,reverbs=[...Object.values(trackRack).flat(),...masterFx,...rackList(),...(sendRoomParams?[{type:'spaceverb',params:sendRoomParams}]:[])].filter(f=>f.on!==false&&f.type==='spaceverb');
-  await Promise.all([prepareAssets([...new Set(events.filter(e=>e.audio).map(e=>e.audio.assetId))],c),...reverbs.map(f=>prepareStudioReverb(c,f.params))]);
+  await Promise.all([prepareAssets([...new Set(events.filter(e=>e.audio).map(e=>e.audio.assetId))],c),...reverbs.map(f=>prepareStudioReverb(c,f.params,fxEnv))]);
   await prepareTempo(events,c);
   if (engine === 'hd') await preloadEvents(ctx, expandStacks(events.filter(e=>!e.audio&&!e.auto&&!e.click)), variants, limitMs,false,priority,options);
   // 3.19.0 : copies inversées du souffle avant la note préparées avant la lecture (pas de calcul pendant le jeu)
@@ -5501,7 +5607,8 @@ function shouldSkipNativeBounce(options, lengthBeats, bpm, sampleRate, map) {
   // never run synchronous blocking JNI NativeBounce there.
   if (typeof options.yieldWhile === 'function') return true;
   const sec = map ? map.bt(lengthBeats) : lengthBeats * 60 / bpm;
-  if (Number.isFinite(sec) && sec * sampleRate > 48000 * 90) return true;
+  const maxFrames = globalThis.window?.PupitreEngine?.engineRenderOfflineFloat32 ? 48000 * 180 : 48000 * 90;
+  if (Number.isFinite(sec) && sec * sampleRate > maxFrames) return true;
   return false;
 }
 export function renderOffline(...args){
@@ -5509,7 +5616,7 @@ export function renderOffline(...args){
  const job=offlineQueue.then(async()=>{const state=captureSamplePlaybackState(),previous=performanceSettings();configurePerformance(requested);resetRoundRobin();try{
    const options=args[5]||{},bridge=globalThis.window?.PupitreEngine;
    const sr=args[3]??44100,map=args[4]??null;
-   if((options.native24||options.freeze)&&bridge?.engineRenderOfflineWav24&&nativeEngineAvailable()&&!shouldSkipNativeBounce(options,args[2],args[1],sr,map)){
+   if((options.native24||options.freeze||options.exporting)&&(bridge?.engineRenderOfflineFloat32||bridge?.engineRenderOfflineWav24)&&nativeEngineAvailable()&&!shouldSkipNativeBounce(options,args[2],args[1],sr,map)){
      try{
        const params=[args[0],args[1],args[2],sr,map];
        const run=pair=>performOffline(...params,{...options,nativeBridge:bridge,pair});
@@ -5540,7 +5647,7 @@ export function renderOffline(...args){
    return await performOffline(...args);
  }finally{configurePerformance(previous);releaseExportPins();releaseFullSamples();restoreSamplePlaybackState(state);}});offlineQueue=job.catch(()=>{});return job;
 }
-async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map = null, { mastering = null, raw = false, console: useConsole = true, tailSeconds = null, unityBus = null, freeze = false, prepared = false, yieldWhile = null, onProgress = null, exporting = false,nativeBridge=null,pair=0,streamJob=null } = {}) {
+async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map = null, { mastering = null, raw = false, console: useConsole = true, tailSeconds = null, unityBus = null, freeze = false, prepared = false, yieldWhile = null, onProgress = null, exporting = false, finish = null, nativeBridge = null, pair = 0, streamJob = null } = {}) {
   // 3.29.33 : étapes et avancement du rendu (export WAV : barre de progression)
   const report = x => { try { onProgress?.(x); } catch (_) {} };
   const sec = map ? b => map.bt(b) : b => b * 60 / bpm;
@@ -5570,19 +5677,23 @@ async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map 
   Object.values(trackAmb).forEach(A=>{trackTail=Math.max(trackTail,fxTail((A.shape.fx||[]).map((type,i)=>({type,params:A.fx[i]||{}}))));});
   const room=currentFx.reverb.on?currentFx.reverb.size:0;
   const echo=currentFx.delay.on?1.5+currentFx.delay.feedback*12:0;
-  const sends=Object.values(trackTone).some(t=>t.rev>0||t.dly>0)?4:0;
+  const hasSendFeed=Object.values(trackTone).some(t=>t.rev>0||t.dly>0)||Object.values(busStage).some(d=>d>0.02)||Object.keys(trackAmb).length>0;
+  const sendRoomTail=sendRoomParams?(sendRoomParams.irSource==='custom'?12:(sendRoomParams.irSource==='stpauls'?3.8:Math.max(2.5,fxTail([{type:'spaceverb',params:sendRoomParams}])))):4;
+  const sends=hasSendFeed?Math.min(12,sendRoomTail):0;
+  const emotionTail=emotions.size?2.8:0;
   // 3.19.0 : queue des salles d'ambiance (la scintillante se prolonge par sa réinjection) et de la résonance
   const spaceTail=Object.values(trackAmb).reduce((m,A)=>Math.max(m,...A.shape.spaces.map(id=>{const S=SPACES[id];return !S?0:S.kind==='shimmer'?Math.min(10,S.rt*(1+3*(S.shimmer||.5))):S.rt+(S.pre||0)/1000;}),A.shape.reso?2.4:0),0);
   const markTail=expanded.reduce((n,e)=>{const m=sampleMeta(inst(e.inst)?.sample),ir=m?.mark&&getSample(inst(e.inst).sample,m.mark.irId,true);let t=ir?ir.buf.duration+2:0;if(m?.dfx)t=Math.max(t,effectParams(m.dfx.chain,inst(e.inst)?.controls||[],trackControls[e.opts?.bus]||{}).reduce((a,x)=>a+(x.type==='conv'?(getSample(inst(e.inst).sample,x.irId,true)?.buf.duration||3):x.type==='reverb'?.5+x.room*4.5:x.type==='delay'?x.time*8:0),1));return Math.max(n,t);},0);
   const sectionTail=Math.max(0,...Object.values(groupParams).map(g=>g.room>0?([0,.45,1,2.4][g.roomModel]||0)*1.6:0));
-  const tail=releaseTail+Math.max(room,echo,sends,spaceTail,markTail,sectionTail)+trackTail+fxTail(masterFx)+fxTail(mastering||[])+.6;
+  const tail=releaseTail+Math.max(room,echo,sends,spaceTail,markTail,sectionTail,emotionTail)+trackTail+fxTail(masterFx)+fxTail(mastering||[])+.6;
   const seconds=sec(lengthBeats)+(tailSeconds==null?tail:Math.max(0,tailSeconds));
   // 3.26.4 : Préparer rend le morceau entier en un seul mixage stéréo (2 canaux, plafond 384 Mio ≈ 17 min à 48 kHz)
   const memCap=freeze||prepared||exporting?384:128;
   const stream=!!(streamJob&&nativeBridge?.engineStreamBegin&&globalThis.AndroidBridge?.beginExport);
   if(!stream&&seconds*sampleRate*(freeze?4:2)*4>memCap*1024*1024)throw Error('Rendu trop long pour la limite mémoire de '+memCap+' Mio. Réduis sa durée.');
   const OAC=window.OfflineAudioContext||window.webkitOfflineAudioContext;
-  if(nativeBridge&&!stream&&seconds*sampleRate>48000*90)throw Error('Durée excessive pour un lot Android');
+  const maxNativeFrames = nativeBridge?.engineRenderOfflineFloat32 ? 48000 * 180 : 48000 * 90;
+  if(nativeBridge&&!stream&&seconds*sampleRate>maxNativeFrames)throw Error('Durée excessive pour un lot Android');
   const off=nativeBridge?new NativeBounce(Math.ceil(seconds*sampleRate),sampleRate,nativeBridge):new OAC(freeze?4:2,Math.ceil(seconds*sampleRate),sampleRate);
   await prepareAssets([...new Set(events.filter(e=>e.audio).map(e=>e.audio.assetId))],off);
   await prepareTempo(events,off);
@@ -5590,10 +5701,25 @@ async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map 
   for(const e of expanded){const I=inst(e.inst),name=I?.sample,m=sampleMeta(name);if(m?.dfx)for(const x of effectParams(m.dfx.chain,I.controls||[],trackControls[e.opts?.bus]||{}))if(x.type==='conv'){const s=getSample(name,x.irId,true)||await loadSample(off,name,x.irId,true);if(s)await prepareMarkIR(off,s.buf);}}
   await loadDsp(off);resetRoundRobin();
   if(stageMode==='measured')await prepareHall(off); // 3.29.25 : même salle mesurée à l'export (décodée à sa fréquence)
-  const saved = { ctx, busParams, trackRack, dryBus, chain, master, waves: { ...waves }, noiseBuf, currentBpm, buses, busVoices, masterMeter, sendRev, sendRevClean, sendDly, sendConv, dlyNode, masterIn, masterRack, masteringIn, masteringRack, safety, outBus, spk, loud, sendDlyOn, sendDlyLive, sendRoomFx, headNode, hfNode };
+  // Preload St Paul's and custom user IRs for every active spaceverb onto the offline context.
+  {
+    const svList=[];
+    if(sendRoomParams)svList.push(sendRoomParams);
+    Object.values(trackRack).forEach(list=>(list||[]).forEach(f=>{if(f?.on!==false&&f.type==='spaceverb')svList.push(f.params);}));
+    (masterFx||[]).forEach(f=>{if(f?.on!==false&&f.type==='spaceverb')svList.push(f.params);});
+    (mastering||[]).forEach(f=>{if(f?.on!==false&&f.type==='spaceverb')svList.push(f.params);});
+    Object.values(trackAmb).forEach(A=>(A.shape?.fx||[]).forEach((t,i)=>{if(t==='spaceverb')svList.push(A.fx[i]||{});}));
+    for(const sv of svList){
+      if(sv&&(sv.irSource==='stpauls'||(sv.irSource==='custom'&&sv.customIrId))){
+        try{await prepareStudioReverb(off,sv,fxEnv);}catch(_){/* fallback handled by fx-studio */}
+      }
+    }
+  }
+  const saved = { ctx, busParams, trackRack, dryBus, chain, master, waves: { ...waves }, noiseBuf, currentBpm, buses, busVoices, masterMeter, sendRev, sendRevClean, sendDly, sendConv, dlyNode, masterIn, masterRack, masteringIn, sendMixBus, masteringRack, safety, outBus, spk, loud, sendDlyOn, sendDlyLive, sendRoomFx, headNode, hfNode };
   const savedFinish = rackIsFinish;
   // 3.18.1 : finition automatique de l'export en deux temps (volume du morceau entier, gain constant) : voir FINISH
-  const twoPass = !stream && useConsole && !raw && !freeze && !mastering && finishOn && !faithfulPlayback() && !masteringFx.some(f => f.on !== false);
+  const wantFinish = finish === true || (finish === null && finishOn && !faithfulPlayback());
+  const twoPass = !stream && useConsole && !raw && !freeze && !mastering && wantFinish && !masteringFx.some(f => f.on !== false);
   offline = true;
   lifeQueue = [];
   try {
@@ -5615,12 +5741,14 @@ async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map 
     if (raw || twoPass) { master.disconnect(); master.gain.value = 1; master.connect(ctx.destination); }
     if(freeze&&nativeBridge){
       masterIn.disconnect();chain.output.disconnect();master.disconnect();master.gain.value=1;
-      (pair?master:masterIn).connect(ctx.destination);
+      try{sendMixBus?.disconnect(masteringIn);}catch(_){}
+      (pair?(sendMixBus||master):masterIn).connect(ctx.destination);
     }else if(freeze){
-      // Dry stem before the global console; shared track-send returns bypass it as in live playback.
+      // Dry stem before the global console; shared track-send returns isolated on channels 2-3.
       masterIn.disconnect();chain.output.disconnect();master.disconnect();master.gain.value=1;
+      try{sendMixBus?.disconnect(masteringIn);}catch(_){}
       const dry=ctx.createChannelSplitter(2),wet=ctx.createChannelSplitter(2),merge=ctx.createChannelMerger(4);
-      masterIn.connect(dry);master.connect(wet);dry.connect(merge,0,0);dry.connect(merge,1,1);wet.connect(merge,0,2);wet.connect(merge,1,3);merge.connect(ctx.destination);
+      masterIn.connect(dry);(sendMixBus||master).connect(wet);dry.connect(merge,0,0);dry.connect(merge,1,1);wet.connect(merge,0,2);wet.connect(merge,1,3);merge.connect(ctx.destination);
     }
     for(const e of expanded){const I=inst(e.inst);if(sampleMeta(I?.sample)?.mark)markGraphFor(I,e.opts?.bus||I.id,e.opts?.external||{});}
     events.slice().sort((a, b) => a.beat - b.beat || (b.set ? 1 : 0) - (a.set ? 1 : 0)).forEach(ev => {
@@ -5631,7 +5759,7 @@ async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map 
     });
     flushLife();
   } catch(e) {disposeMarkContext(off);throw e;} finally {
-    ({ ctx, busParams, trackRack, dryBus, chain, master, noiseBuf, currentBpm, buses, busVoices, masterMeter, sendRev, sendRevClean, sendDly, sendConv, dlyNode, masterIn, masterRack, masteringIn, masteringRack, safety, outBus, spk, loud, sendDlyOn, sendDlyLive, sendRoomFx, headNode, hfNode } = saved);
+    ({ ctx, busParams, trackRack, dryBus, chain, master, noiseBuf, currentBpm, buses, busVoices, masterMeter, sendRev, sendRevClean, sendDly, sendConv, dlyNode, masterIn, masterRack, masteringIn, sendMixBus, masteringRack, safety, outBus, spk, loud, sendDlyOn, sendDlyLive, sendRoomFx, headNode, hfNode } = saved);
     Object.assign(waves, saved.waves);
     masteringOverride = null;
     rackIsFinish = savedFinish;
@@ -5647,6 +5775,21 @@ async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map 
 // Passe un rendu (sans mastering) dans une chaîne de mastering, hors ligne : bien plus rapide que de
 // rejouer tout l'orchestre. Le résultat correspond à l'export du morceau avec cette chaîne.
 export async function masterBuffer(buffer, list, bpm = currentBpm) {
+  const bridge = globalThis.window?.PupitreEngine;
+  if (nativeEngineAvailable() && bridge?.engineRenderOfflineFloat32 && buffer.length <= buffer.sampleRate * 180) {
+    try {
+      const off = new NativeBounce(buffer.length, buffer.sampleRate, bridge);
+      const src = off.createBufferSource(); src.buffer = buffer;
+      let node = src;
+      (list || []).filter(f => f.on !== false).forEach(f => { const fx = createEffect(off, f.type, f.params, { bpm: () => bpm }); node.connect(fx.input); node = fx.output; });
+      const saved = ctx; ctx = off;
+      let guard;
+      try { guard = makeSafety(); guard.apply(true); } finally { ctx = saved; }
+      node.connect(guard.input); guard.output.connect(off.destination);
+      src.start(0);
+      return await off.startRendering();
+    } catch (_) { /* repli WebAudio */ }
+  }
   const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   const off = new OAC(2, buffer.length, buffer.sampleRate);
   await loadDsp(off);

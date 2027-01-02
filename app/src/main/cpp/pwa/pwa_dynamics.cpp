@@ -267,8 +267,10 @@ struct CompressorNode : Node {
 Node* createCompressor(Engine& e) { return new CompressorNode(e); }
 
 float compressorReduction(Node* n) {
-    if (!n || n->type != NodeType::Compressor) return 0;
-    return static_cast<CompressorNode*>(n)->reduction.load(std::memory_order_relaxed);
+    if (!n) return 0;
+    if (n->type == NodeType::Compressor)
+        return static_cast<CompressorNode*>(n)->reduction.load(std::memory_order_relaxed);
+    return extraNodeReduction(n);
 }
 
 }  // namespace pwa

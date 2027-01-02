@@ -36,6 +36,7 @@ export async function loadCarnet(){try{const c=await kvGet('carnet');carnetReadO
 // Copie du projet en cours dans la base, à chaque sauvegarde : si localStorage est plein, rien n'est perdu
 export async function mirrorProject(raw,at){await kvSet('project',{at,raw});}
 export async function loadMirror(){try{const m=await kvGet('project');return m&&Number.isFinite(m.at)&&typeof m.raw==='string'?m:null;}catch(_){return null;}}
+const MAX_SYNC_SNAPSHOT_CHARS = 2 * 1024 * 1024;
 export function readSavedState(storage=typeof localStorage!=='undefined'?localStorage:null) {
   try {
     if(!storage)return {data:null,recovered:false,unavailable:true};
@@ -45,6 +46,24 @@ export function readSavedState(storage=typeof localStorage!=='undefined'?localSt
     if(copy)return {data:withCarnet(copy.data,storage),recovered:true,at:copy.at};
     return {data:null,recovered:false,corrupt:!!raw};
   }catch(_){return {data:null,recovered:false,unavailable:true};}
+}
+export async function readBestSavedState(storage=typeof localStorage!=='undefined'?localStorage:null) {
+  const ls=readSavedState(storage);
+  const mirror=await loadMirror();
+  if(mirror&&typeof mirror.raw==='string') {
+    const data=parse(mirror.raw);
+    if(data) {
+      const lsAt=ls.data?(Number.isFinite(ls.data.savedAt)?ls.data.savedAt:(Number.isFinite(ls.at)?ls.at:0)):-Infinity;
+      const mirrorAt=Number.isFinite(data.savedAt)?Math.max(mirror.at,data.savedAt):mirror.at;
+      if(!ls.data||mirrorAt>lsAt) {
+        if(!Array.isArray(data.carnet)) {
+          try { if(storage)withCarnet(data,storage); else data.carnet=[]; } catch(_) { data.carnet=[]; }
+        }
+        return {data,recovered:true,source:'indexeddb',at:mirror.at};
+      }
+    }
+  }
+  return ls;
 }
 let lastRaw=null,quotaFailedAt=Infinity; // dernière version écrite, gardée en mémoire (évite de relire et d'analyser le stockage)
 export function writeSavedState(data,storage=typeof localStorage!=='undefined'?localStorage:null,now=Date.now(),raw=null) {
@@ -57,9 +76,12 @@ export function writeSavedState(data,storage=typeof localStorage!=='undefined'?l
   if(lastRaw===null){lastRaw=storage.getItem(STORE);if(lastRaw&&!parse(lastRaw))lastRaw=null;}
   if(raw===lastRaw)return;
   const old=lastRaw;
+  // Au-delà de 2 Mo, on évite les réécritures synchrones LATEST/PREVIOUS dans localStorage :
+  // le projet principal y reste écrit s'il tient sous le quota, et IndexedDB (mirrorProject) assure les sauvegardes complètes sans figer l'interface.
+  const writeSnapshots=raw.length<=MAX_SYNC_SNAPSHOT_CHARS;
   // La copie précédente est écrite AVANT le remplacement du projet courant.
   // Une erreur/quota laisse le projet courant ou une copie valide récupérable.
-  if(old&&now-lastSnapshot>=30000) {
+  if(writeSnapshots&&old&&old.length<=MAX_SYNC_SNAPSHOT_CHARS&&now-lastSnapshot>=30000) {
     // copies de secours : utiles, mais jamais au prix du projet en cours (stockage plein → on les abandonne)
     try{
       const latest=storage.getItem(LATEST);
@@ -75,7 +97,5 @@ export function writeSavedState(data,storage=typeof localStorage!=='undefined'?l
     try{storage.setItem(STORE,raw);}catch(e2){quotaFailedAt=Math.min(quotaFailedAt,raw.length);throw e2;}
   }
   lastRaw=raw;
-  if(!old) {try{storage.setItem(LATEST,'{"at":'+now+',"data":'+raw+'}');lastSnapshot=now;}catch(_){/* projet principal déjà sauvegardé */}}
+  if(writeSnapshots&&!old) {try{storage.setItem(LATEST,'{"at":'+now+',"data":'+raw+'}');lastSnapshot=now;}catch(_){/* projet principal déjà sauvegardé */}}
 }
-
-

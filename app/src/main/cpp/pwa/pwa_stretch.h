@@ -19,22 +19,26 @@ inline std::vector<float> stretch(const float* in,int n,int ch,int sr,double spe
   float e=0;for(int i=begin*ch;i<end*ch;i++)e+=in[i]*in[i];
   return e/((end-begin)*ch);
  };
- for(int pos=h;pos<m;pos+=h){
-   int center=std::min(n-h,int(std::round(pos*speed))),best=center;
+  const int maxStart=std::max(0,n-2*h);
+  const int searchRad=std::min(h,std::max(h/2,int(std::lround(sr*0.022))));
+  for(int pos=h;pos<m;pos+=h){
+   int center=std::min(maxStart,std::max(0,int(std::round(pos*speed)))),best=center;
    double high=-2;
    const int count=std::min(h,m-pos);
-   auto score=[&](int k){
+   auto score=[&](int k,int stride){
      double xy=0,xx=1e-14,yy=1e-14;
-     for(int i=0;i<count;i+=4)for(int c=0;c<ch;c++){
+     for(int i=0;i<count;i+=stride)for(int c=0;c<ch;c++){
        float x=out[(pos+i)*ch+c],y=in[(k+i)*ch+c];
        xy+=x*y;xx+=x*x;yy+=y*y;
      }
-     double s=xy/std::sqrt(xx*yy)-.02*std::abs(center-k)/h;
+     double s=xy/std::sqrt(xx*yy)-.02*std::abs(center-k)/std::max(1,h);
      if(s>high){high=s;best=k;}
    };
-   const int lo=std::max(0,center-h/2),hi=std::min(n-h,center+h/2);
-   score(center);for(int k=lo;k<=hi;k+=6)score(k);
-   const int coarse=best;for(int k=std::max(lo,coarse-5);k<=std::min(hi,coarse+5);k++)score(k);
+   const int lo=std::max(0,center-searchRad),hi=std::min(maxStart,center+searchRad);
+   score(center,4);for(int k=lo;k<=hi;k+=4)score(k,4);
+   const int coarse=best;
+   high=-2;
+   for(int k=std::max(lo,coarse-5);k<=std::min(hi,coarse+5);k++)score(k,1);
    const int natural=previous+h;
    if(pos>=protectUntil){
     for(int k=std::max(natural,10*window);k<std::min(n-window,natural+h);k+=window){
@@ -43,16 +47,16 @@ inline std::vector<float> stretch(const float* in,int n,int ch,int sr,double spe
      }
     }
    }
-   if(pos<protectUntil && natural+2*h<=n)best=natural;
+   if(pos<protectUntil && natural<=maxStart)best=natural;
    previous=best;
    for(int i=0;i<2*h&&pos+i<m;i++){
      float a=std::min(1.f,float(i)/(h-1));a=a*a*(3-2*a);
-     int src=best+i;if(src>=n)src-=h;
+     const int src=std::min(n-1,best+i);
      for(int c=0;c<ch;c++){
        float& y=out[(pos+i)*ch+c];y+=a*(in[src*ch+c]-y);
      }
    }
+  }
+  return out;
  }
- return out;
-}
 }

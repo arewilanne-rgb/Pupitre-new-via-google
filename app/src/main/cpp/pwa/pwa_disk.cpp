@@ -12,6 +12,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <mutex>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
@@ -135,6 +136,10 @@ bool parseWavHeaderGeneric(int64_t totalSize, ReadFn&& readFn, WavHeader& out) {
 
 class DiskPrefetchPool {
 public:
+    static constexpr int kWorkers = 2;
+    static constexpr size_t kDirtyCap = 1024;
+    static constexpr size_t kDirtyMask = kDirtyCap - 1;
+
     static DiskPrefetchPool& instance() {
         static DiskPrefetchPool pool;
         return pool;
@@ -142,16 +147,54 @@ public:
 
     void add(const std::shared_ptr<DiskStream>& s) {
         std::lock_guard<std::mutex> lk(mu_);
-        streams_.push_back(s);
+        int slot = -1;
+        for (size_t i = 0; i < streams_.size(); ++i) {
+            if (streams_[i].expired()) {
+                streams_[i] = s;
+                slot = int(i);
+                break;
+            }
+        }
+        if (slot < 0) {
+            slot = int(streams_.size());
+            streams_.push_back(s);
+        }
+        s->setStreamSlot(slot);
         if (!started_) {
             started_ = true;
-            worker_ = std::thread([this]() { run(); });
+            for (auto& w : workers_) w = std::thread([this]() { run(); });
         }
     }
 
+    void notifySlot(int slot) {
+        if (slot >= 0) {
+            const uint64_t h = dirtyHead_.fetch_add(1, std::memory_order_acq_rel);
+            const uint64_t t = dirtyTail_.load(std::memory_order_acquire);
+            if (h - t < kDirtyCap) {
+                dirtyRing_[h & kDirtyMask].store(slot + 1, std::memory_order_release);
+            } else {
+                dirtyOverflow_.store(true, std::memory_order_release);
+            }
+        } else {
+            dirtyOverflow_.store(true, std::memory_order_release);
+        }
+        notifyWakeOnly();
+    }
+
     void notify() {
-        // A posted wake-up survives the gap between checking and sleeping.
-        if (!dirty_.exchange(true, std::memory_order_acq_rel)) sem_post(&wake_);
+        dirtyOverflow_.store(true, std::memory_order_release);
+        notifyWakeOnly();
+    }
+
+    void notifyWakeOnly() {
+        // Allow up to kWorkers pending wake-ups so both I/O threads can decode different streams in parallel.
+        int w = pendingWakes_.load(std::memory_order_relaxed);
+        while (w < kWorkers) {
+            if (pendingWakes_.compare_exchange_weak(w, w + 1, std::memory_order_acq_rel)) {
+                sem_post(&wake_);
+                return;
+            }
+        }
     }
 
 private:
@@ -161,26 +204,55 @@ private:
             std::lock_guard<std::mutex> lk(mu_);
             stop_ = true;
         }
-        sem_post(&wake_);
-        if (worker_.joinable()) worker_.join();
+        for (int i = 0; i < kWorkers; ++i) sem_post(&wake_);
+        for (auto& w : workers_) {
+            if (w.joinable()) w.join();
+        }
         sem_destroy(&wake_);
     }
 
     void run() {
+        setpriority(PRIO_PROCESS, 0, -4);
         std::vector<std::shared_ptr<DiskStream>> live;
+        std::vector<int> slots;
         for (;;) {
             live.clear();
+            slots.clear();
             while (sem_wait(&wake_) != 0) { if (errno != EINTR) return; }
-            dirty_.exchange(false, std::memory_order_acq_rel);
+            pendingWakes_.fetch_sub(1, std::memory_order_acq_rel);
             {
                 std::unique_lock<std::mutex> lk(mu_);
                 if (stop_) return;
-                streams_.erase(std::remove_if(streams_.begin(), streams_.end(),
-                                              [](const std::weak_ptr<DiskStream>& w) { return w.expired(); }),
-                               streams_.end());
-                live.reserve(streams_.size());
-                for (const auto& w : streams_) {
-                    if (auto sp = w.lock()) live.push_back(std::move(sp));
+                const bool overflow = dirtyOverflow_.exchange(false, std::memory_order_acq_rel);
+                const uint64_t h = dirtyHead_.load(std::memory_order_acquire);
+                uint64_t t = dirtyTail_.load(std::memory_order_relaxed);
+                while (t < h && slots.size() < kDirtyCap) {
+                    const int val = dirtyRing_[t & kDirtyMask].exchange(0, std::memory_order_acq_rel);
+                    if (val == 0) {
+                        // Producer claimed index t but hasn't stored slot yet; mark overflow so nothing is missed.
+                        dirtyOverflow_.store(true, std::memory_order_release);
+                        break;
+                    }
+                    ++t;
+                    slots.push_back(val - 1);
+                }
+                dirtyTail_.store(t, std::memory_order_release);
+                if (overflow) {
+                    live.reserve(streams_.size());
+                    for (const auto& w : streams_) {
+                        if (auto sp = w.lock()) {
+                            if (sp->hasPending()) live.push_back(std::move(sp));
+                        }
+                    }
+                } else {
+                    live.reserve(slots.size());
+                    for (int slot : slots) {
+                        if (slot >= 0 && size_t(slot) < streams_.size()) {
+                            if (auto sp = streams_[size_t(slot)].lock()) {
+                                if (sp->hasPending()) live.push_back(std::move(sp));
+                            }
+                        }
+                    }
                 }
             }
             for (auto& s : live) s->servicePrefetch();
@@ -190,23 +262,43 @@ private:
     std::mutex mu_;
     sem_t wake_;
     std::vector<std::weak_ptr<DiskStream>> streams_;
-    std::atomic<bool> dirty_{false};
+    std::atomic<int> dirtyRing_[kDirtyCap]{};
+    std::atomic<uint64_t> dirtyHead_{0};
+    std::atomic<uint64_t> dirtyTail_{0};
+    std::atomic<bool> dirtyOverflow_{false};
+    std::atomic<int> pendingWakes_{0};
     bool started_ = false;
     bool stop_ = false;
-    std::thread worker_;
+    std::thread workers_[kWorkers];
 };
 
-int decodeFlacChunk(drflac* flac, int channels, int64_t startFrame, int frameCount, float* const* dstChannels) {
+int decodeFlacChunk(drflac* flac, int channels, int64_t startFrame, int frameCount,
+                    float* const* dstChannels, std::vector<float>& scratch) {
     if (!flac || startFrame < 0 || frameCount <= 0) return 0;
-    if (!drflac_seek_to_pcm_frame(flac, drflac_uint64(startFrame))) return 0;
-    std::vector<float> tmp(size_t(frameCount) * size_t(channels));
-    const drflac_uint64 got = drflac_read_pcm_frames_f32(flac, drflac_uint64(frameCount), tmp.data());
+    if (flac->currentPCMFrame != drflac_uint64(startFrame)) {
+        if (!drflac_seek_to_pcm_frame(flac, drflac_uint64(startFrame))) return 0;
+    }
+    const size_t needed = size_t(frameCount) * size_t(channels);
+    if (scratch.size() < needed) scratch.resize(needed);
+    const drflac_uint64 got = drflac_read_pcm_frames_f32(flac, drflac_uint64(frameCount), scratch.data());
     const int n = int(got);
     for (int i = 0; i < n; ++i) {
-        const float* f = tmp.data() + size_t(i) * size_t(channels);
+        const float* f = scratch.data() + size_t(i) * size_t(channels);
         for (int c = 0; c < channels; ++c) dstChannels[c][i] = f[c];
     }
     return n;
+}
+
+int decodeWavChunkFromFdScratch(int fd, const WavHeader& hdr, int64_t startFrame, int frameCount,
+                                float* const* dstChannels, std::vector<uint8_t>& scratch) {
+    if (fd < 0 || startFrame < 0 || frameCount <= 0 || startFrame >= hdr.totalFrames) return 0;
+    const int avail = int(std::min<int64_t>(frameCount, hdr.totalFrames - startFrame));
+    const size_t bytes = size_t(avail) * size_t(hdr.blockAlign);
+    if (scratch.size() < bytes) scratch.resize(bytes);
+    if (!readAt(fd, hdr.dataOffset + startFrame * hdr.blockAlign, scratch.data(), bytes)) return 0;
+    WavHeader sub = hdr;
+    sub.totalFrames = avail;
+    return decodeWavChunkFromBytes(scratch.data(), bytes, sub, 0, avail, dstChannels);
 }
 
 }  // namespace
@@ -275,6 +367,8 @@ void DiskStream::initPages() {
     for (int i = 0; i < kNumPages; ++i) {
         pages_[i].ch.assign(size_t(hdr_.channels), std::vector<float>(size_t(kPageFrames), 0.f));
     }
+    if (flac_) flacScratch_.resize(size_t(kPageFrames) * size_t(hdr_.channels));
+    else if (fd_ >= 0) wavScratch_.resize(size_t(kPageFrames) * size_t(hdr_.blockAlign));
     if (preloadFrames_ < hdr_.totalFrames) loadPageSync(0);
 }
 
@@ -304,10 +398,15 @@ void DiskStream::requestPage(int pageIdx) const {
     for (auto& slot : requests_) {
         int free = 0;
         if (slot.compare_exchange_strong(free, key, std::memory_order_acq_rel)) {
-            notifyDiskPrefetch();
+            pendingHint_.store(true, std::memory_order_release);
+            DiskPrefetchPool::instance().notifySlot(streamSlot());
             return;
         }
-        if (free == key) return;
+        if (free == key) {
+            pendingHint_.store(true, std::memory_order_release);
+            DiskPrefetchPool::instance().notifySlot(streamSlot());
+            return;
+        }
     }
 }
 
@@ -318,8 +417,8 @@ bool DiskStream::readWindow(Window& window, int start, int frames) {
     float* dst[kMaxCh] = {};
     for (int c = 0; c < hdr_.channels; ++c) dst[c] = window.channels[size_t(c)].data();
     const int read = flac_
-        ? decodeFlacChunk(static_cast<drflac*>(flac_), hdr_.channels, start, frames, dst)
-        : decodeWavChunkFromFd(fd_, hdr_, start, frames, dst);
+        ? decodeFlacChunk(static_cast<drflac*>(flac_), hdr_.channels, start, frames, dst, flacScratch_)
+        : decodeWavChunkFromFdScratch(fd_, hdr_, start, frames, dst, wavScratch_);
     if (read != frames) return false;
     window.start = start;
     window.frames = frames;
@@ -427,6 +526,103 @@ float DiskStream::sampleAt(int ch, int frame) const {
     return 0.f;
 }
 
+void DiskStream::readSpan(int ch, int startFrame, int count, float* dst, const float* ramData, int ramSize) const {
+    if (count <= 0) return;
+    if (ch < 0 || ch >= hdr_.channels) {
+        std::memset(dst, 0, sizeof(float) * size_t(count));
+        return;
+    }
+    const int total = int(hdr_.totalFrames);
+    int pos = 0;
+    while (pos < count) {
+        const int frame = startFrame + pos;
+        if (frame < 0) {
+            const int n = std::min(count - pos, -frame);
+            std::memset(dst + pos, 0, sizeof(float) * size_t(n));
+            pos += n;
+            continue;
+        }
+        if (frame >= total) {
+            std::memset(dst + pos, 0, sizeof(float) * size_t(count - pos));
+            break;
+        }
+        int remain = std::min(count - pos, total - frame);
+        if (seam_.contains(frame)) {
+            const int off = frame - seam_.start;
+            const int n = std::min(remain, seam_.frames - off);
+            std::memcpy(dst + pos, seam_.channels[size_t(ch)].data() + off, sizeof(float) * size_t(n));
+            if (frame + n - 1 >= seam_.start + seam_.frames / 2 && loopHead_.frames > 0) {
+                const int next = loopHead_.start + loopHead_.frames - preloadFrames_;
+                if (next >= 0) requestPage(next / kPageFrames);
+            }
+            pos += n;
+            continue;
+        }
+        if (seam_.frames > 0 && seam_.start > frame) {
+            remain = std::min(remain, seam_.start - frame);
+        }
+        if (ramData && frame < ramSize) {
+            const int n = std::min(remain, ramSize - frame);
+            std::memcpy(dst + pos, ramData + frame, sizeof(float) * size_t(n));
+            if (ch == 0 && frame + n - 1 >= preloadFrames_ / 4) requestPage(0);
+            pos += n;
+            continue;
+        }
+        bool matchedHead = false;
+        for (const Window* head : {&offsetHead_, &loopHead_}) {
+            if (head->contains(frame)) {
+                const int off = frame - head->start;
+                const int n = std::min(remain, head->frames - off);
+                std::memcpy(dst + pos, head->channels[size_t(ch)].data() + off, sizeof(float) * size_t(n));
+                if (frame + n - 1 >= head->start + head->frames / 3) {
+                    const int next = head->start + head->frames - preloadFrames_;
+                    if (next >= 0) requestPage(next / kPageFrames);
+                }
+                pos += n;
+                matchedHead = true;
+                break;
+            }
+            if (head->frames > 0 && head->start > frame) {
+                remain = std::min(remain, head->start - frame);
+            }
+        }
+        if (matchedHead) continue;
+        const int relative = frame - preloadFrames_;
+        if (relative < 0) {
+            const int n = std::min(remain, -relative);
+            std::memset(dst + pos, 0, sizeof(float) * size_t(n));
+            pos += n;
+            continue;
+        }
+        const int pageIdx = relative / kPageFrames;
+        const int offset = relative % kPageFrames;
+        const int n = std::min(remain, kPageFrames - offset);
+        bool hit = false;
+        for (auto& page : pages_) {
+            if (page.pageIndex.load(std::memory_order_acquire) != pageIdx) continue;
+            int readers = page.readers.load(std::memory_order_relaxed);
+            if (readers < 0 || !page.readers.compare_exchange_strong(readers, readers + 1, std::memory_order_acquire)) continue;
+            const bool matches = page.pageIndex.load(std::memory_order_relaxed) == pageIdx;
+            if (matches) {
+                std::memcpy(dst + pos, page.ch[size_t(ch)].data() + offset, sizeof(float) * size_t(n));
+                page.stamp.store(clock_.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
+            }
+            page.readers.fetch_sub(1, std::memory_order_release);
+            if (!matches) continue;
+            hits_.fetch_add(1, std::memory_order_relaxed);
+            if (offset + n - 1 > kPageFrames / 3) requestPage(pageIdx + 1);
+            hit = true;
+            break;
+        }
+        if (!hit) {
+            std::memset(dst + pos, 0, sizeof(float) * size_t(n));
+            misses_.fetch_add(1, std::memory_order_relaxed);
+            requestPage(pageIdx);
+        }
+        pos += n;
+    }
+}
+
 void DiskStream::loadPageSync(int pageIdx) {
     if ((fd_ < 0 && !flac_) || pageIdx < 0 || int64_t(preloadFrames_) + int64_t(pageIdx) * kPageFrames >= hdr_.totalFrames) return;
     for (int i = 0; i < kNumPages; ++i) {
@@ -459,8 +655,8 @@ void DiskStream::loadPageSync(int pageIdx) {
     }
     const int64_t startFrame = int64_t(preloadFrames_) + int64_t(pageIdx) * kPageFrames;
     const int expected = int(std::min<int64_t>(kPageFrames, hdr_.totalFrames - startFrame));
-    const int got = flac_ ? decodeFlacChunk(static_cast<drflac*>(flac_), hdr_.channels, startFrame, expected, ptrs)
-                          : decodeWavChunkFromFd(fd_, hdr_, startFrame, expected, ptrs);
+    const int got = flac_ ? decodeFlacChunk(static_cast<drflac*>(flac_), hdr_.channels, startFrame, expected, ptrs, flacScratch_)
+                          : decodeWavChunkFromFdScratch(fd_, hdr_, startFrame, expected, ptrs, wavScratch_);
     if (got != expected) {
         pages_[victim].readers.store(0, std::memory_order_release);
         return; // Never publish a failed read as a valid silence-filled page.
@@ -471,9 +667,25 @@ void DiskStream::loadPageSync(int pageIdx) {
 }
 
 void DiskStream::servicePrefetch() {
-    for (auto& slot : requests_) {
-        const int request = slot.exchange(0, std::memory_order_acq_rel);
-        if (request) loadPageSync(request - 1);
+    if (servicing_.exchange(true, std::memory_order_seq_cst)) return;
+    struct ServicingGuard {
+        std::atomic<bool>& flag;
+        ~ServicingGuard() { flag.store(false, std::memory_order_seq_cst); }
+    };
+    {
+        ServicingGuard guard{servicing_};
+        pendingHint_.store(false, std::memory_order_seq_cst);
+        for (auto& slot : requests_) {
+            const int request = slot.exchange(0, std::memory_order_acq_rel);
+            if (request) loadPageSync(request - 1);
+        }
+    }
+    for (const auto& slot : requests_) {
+        if (slot.load(std::memory_order_seq_cst) != 0) {
+            pendingHint_.store(true, std::memory_order_release);
+            DiskPrefetchPool::instance().notifySlot(streamSlot());
+            break;
+        }
     }
 }
 

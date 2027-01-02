@@ -145,9 +145,12 @@ export function computeAutoMakeupGainDb(measurements, targetRmsDb = -15.0, allow
  const valid = (measurements || []).filter(m => m && Number.isFinite(m.rmsDb) && Number.isFinite(m.peakDb));
  if (!valid.length) return 0;
  const avgRmsDb = valid.reduce((a, m) => a + m.rmsDb, 0) / valid.length;
- const maxPeakDb = Math.max(...valid.map(m => m.peakDb));
+ const peaks = valid.map(m => m.peakDb).sort((a, b) => a - b);
+ const maxPeakDb = peaks[peaks.length - 1];
+ const peak90Db = peaks[Math.min(peaks.length - 1, Math.floor((peaks.length - 1) * 0.9))];
+ const effectivePeakDb = valid.length >= 4 ? Math.min(maxPeakDb, peak90Db + 3) : maxPeakDb;
  const rawGainDb = targetRmsDb - avgRmsDb;
- const peakCeilingDb = -1.0 - maxPeakDb;
+ const peakCeilingDb = -1.0 - effectivePeakDb;
  const clamped = Math.max(allowAttenuation ? -12 : 0, Math.min(12, rawGainDb, peakCeilingDb));
  return Math.round(clamped * 10) / 10;
 }

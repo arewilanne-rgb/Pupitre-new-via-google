@@ -277,7 +277,7 @@ function phraseStarts(t) {
   phrasesOf(t).forEach(ph => { const g = ph[0]; g.items.forEach(x => out.set(x.n, Math.min(4, g.b - prevEnd))); prevEnd = Math.max(...ph.map(q => q.e)); });
   return out;
 }
-export function songEvents(song, { from = 0, to = Infinity } = {}) {
+export function songEvents(song, { from = 0, to = Infinity, bpm = null, map = null } = {}) {
   const ev = [];
   // les pistes coupées restent dans la partition : leur bus est à zéro, ce qui rend mute et solo instantanés
   song.tracks.forEach(t => {
@@ -348,7 +348,7 @@ export function songEvents(song, { from = 0, to = Infinity } = {}) {
       });
     });
   });
-  return scoreEmotion(ev,song,inst,autoValue);
+  return scoreEmotion(ev,song,inst,autoValue,bpm,map);
 }
 
 // Articulations jouées par le moteur (enveloppe, trille, glissé) : valables pour tous les instruments

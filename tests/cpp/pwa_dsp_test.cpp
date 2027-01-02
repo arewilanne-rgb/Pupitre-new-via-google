@@ -12,8 +12,10 @@
 
 #include "../../app/src/main/cpp/pwa/pwa.h"
 #include "../../app/src/main/cpp/pwa/pwa_disk.h"
+#include "../../app/src/main/cpp/pwa/pwa_fft.h"
 #include "../../app/src/main/cpp/pwa/pwa_protocol.h"
 #include "../../app/src/main/cpp/pwa/pwa_simd.h"
+#include "../../app/src/main/cpp/pwa/pwa_stretch.h"
 
 namespace {
 
@@ -22,6 +24,7 @@ struct Enc {
     void u8(uint8_t v) { b.push_back(v); }
     void u16(uint16_t v) { u8(v & 255); u8((v >> 8) & 255); }
     void u32(uint32_t v) { for (int i = 0; i < 4; ++i) u8((v >> (8 * i)) & 255); }
+    void i64(int64_t v) { uint64_t x = uint64_t(v); for (int i = 0; i < 8; ++i) u8((x >> (8 * i)) & 255); }
     void f32(float v) { uint32_t x; std::memcpy(&x, &v, 4); u32(x); }
     void f64(double v) { uint64_t x; std::memcpy(&x, &v, 8); for (int i = 0; i < 8; ++i) u8((x >> (8 * i)) & 255); }
     void createNode(uint32_t id, uint8_t type, std::initializer_list<double> opts = {}) {
@@ -33,11 +36,21 @@ struct Enc {
     }
     void setAttr(uint32_t id, uint8_t attr, double val) { u8(7); u32(id); u8(attr); f64(val); }
     void setBuf(uint32_t id, uint32_t bid) { u8(8); u32(id); u32(bid); u8(0); }
+    void setCurve(uint32_t id, const std::vector<float>& c) {
+        u8(9); u32(id); u32(uint32_t(c.size()));
+        for (float v : c) f32(v);
+    }
     void start(uint32_t id, double when, double off = 0, double dur = -1) {
         u8(10); u32(id); f64(when); f64(off); f64(dur);
     }
+    void seqStart(uint32_t id, int64_t atFrame, double off = 0, double dur = -1) {
+        u8(18); u32(id); i64(atFrame); f64(off); f64(dur);
+    }
     void setParam(uint32_t id, uint8_t pi, float val) {
         u8(6); u32(id); u8(pi); u8(0); f32(val); f64(0);
+    }
+    void setParamAt(uint32_t id, uint8_t pi, uint8_t kind, float val, double when) {
+        u8(6); u32(id); u8(pi); u8(kind); f32(val); f64(when);
     }
     void createBuf(uint32_t id, uint16_t ch, uint32_t len, double sr, const std::vector<std::vector<float>>& data) {
         u8(13); u32(id); u16(ch); u32(len); f64(sr); u8(1);
@@ -892,6 +905,201 @@ int main() {
         // Linear interp at 6 kHz (fs/8) drops to cos(pi/8) = 0.9239; Hermite4 preserves > 0.97!
         std::printf("[C++ Test 21b] DelayNode Hermite4 6 kHz @ 10.5 samples amplitude ratio=%.4f\n", ratio);
         assert(ratio > 0.965 && ratio < 1.01);
+    }
+
+    // 22. Test 5.9.2 (Wave A/B/C)
+    {
+        // 22a: RealFFT radix-4 roundtrip for n = 256, 512, 2048, 8192
+        for (int n : {256, 512, 2048, 8192}) {
+            pwa::RealFFT fft(n);
+            std::vector<float> x(n), y(n);
+            for (int i = 0; i < n; ++i) x[i] = std::sin(2.0f * 3.14159265f * 7.f * i / n) + 0.35f * std::cos(2.0f * 3.14159265f * 23.f * i / n);
+            std::vector<pwa::cfloat> X(fft.bins());
+            fft.forward(x.data(), X.data());
+            fft.inverse(X.data(), y.data());
+            float maxErr = 0.f;
+            for (int i = 0; i < n; ++i) maxErr = std::max(maxErr, std::fabs(x[i] - y[i]));
+            assert(maxErr < 1e-5f);
+        }
+        std::printf("[C++ Test 22a] RealFFT radix-4 roundtrip (256,512,2048,8192): OK\n");
+
+        // 22b: WaveShaperNode lazy oversampler + 2x/4x output
+        for (int os : {1, 2}) {
+            pwa::Engine eng(48000.0);
+            std::vector<float> tone(2048);
+            for (int i = 0; i < 2048; ++i) tone[i] = 0.6f * std::sin(2.0f * 3.14159265f * 440.f * i / 48000.f);
+            Enc e;
+            e.createBuf(1, 1, 2048, 48000.0, {tone});
+            e.createNode(10, 2); e.setBuf(10, 1);
+            e.createNode(11, 9); // WaveShaper
+            e.setCurve(11, {-0.8f, -0.4f, 0.f, 0.4f, 0.8f});
+            e.setAttr(11, 6, os); // 2x / 4x
+            e.connect(10, 11); e.connect(11, 1);
+            e.start(10, 0.0);
+            std::string err;
+            assert(pwa::decodeAndSubmit(eng, e.b.data(), e.b.size(), err));
+            auto pcm = eng.renderOfflineFloat32(0.04);
+            float pk = 0.f;
+            for (float v : pcm) { assert(std::isfinite(v)); pk = std::max(pk, std::fabs(v)); }
+            assert(pk > 0.1f);
+        }
+        std::printf("[C++ Test 22b] WaveShaperNode lazy oversample 2x/4x: OK\n");
+
+        // 22c: Opcode 18 SEQ_START triggers source at exact target frame
+        {
+            pwa::Engine eng(48000.0);
+            std::vector<float> pulse(256, 0.5f);
+            Enc e;
+            e.createBuf(1, 1, 256, 48000.0, {pulse});
+            e.createNode(10, 2); e.setBuf(10, 1);
+            e.connect(10, 1);
+            e.seqStart(10, 512, 0.0, -1.0);
+            std::string err;
+            assert(pwa::decodeAndSubmit(eng, e.b.data(), e.b.size(), err));
+            auto pcm = eng.renderOfflineFloat32(0.02);
+            assert(std::fabs(pcm[500 * 2]) < 1e-6f);
+            assert(std::fabs(pcm[512 * 2] - 0.5f) < 1e-4f);
+            std::printf("[C++ Test 22c] Opcode 18 SEQ_START @ frame 512: OK\n");
+        }
+
+        // 22d: Engine::renderOfflineFloat32 preserves +3 dBFS (~1.414) unclipped
+        {
+            pwa::Engine eng(48000.0);
+            std::vector<float> hot(1024, 1.414f);
+            Enc e;
+            e.createBuf(1, 1, 1024, 48000.0, {hot});
+            e.createNode(10, 2); e.setBuf(10, 1);
+            e.connect(10, 1);
+            e.start(10, 0.0);
+            std::string err;
+            assert(pwa::decodeAndSubmit(eng, e.b.data(), e.b.size(), err));
+            auto pcm = eng.renderOfflineFloat32(0.01);
+            assert(std::fabs(pcm[100 * 2] - 1.414f) < 1e-3f);
+            std::printf("[C++ Test 22d] renderOfflineFloat32 +3 dBFS peak=%.3f: OK\n", pcm[100 * 2]);
+        }
+
+        // 22e: TruePeakLimiterNode and StudioDynamics (Pro soft-knee/peakBlend & Dynamic) GR metering + silence reset
+        {
+            for (int nodeType : {17, 19, 20}) {
+                pwa::Engine eng(48000.0);
+                std::vector<float> hot(4800, 0.f);
+                for (int i = 0; i < 4800; ++i) hot[i] = 1.6f * std::sin(2.0f * 3.14159265f * 440.f * i / 48000.f);
+                Enc e;
+                e.createBuf(1, 2, 4800, 48000.0, {hot, hot});
+                e.createNode(10, 2); e.setBuf(10, 1);
+                e.createNode(11, uint8_t(nodeType));
+                if (nodeType == 19 || nodeType == 20) {
+                    e.setParam(11, 0, -24.f); // threshold
+                    e.setParam(11, 1, 6.f);   // ratio
+                    e.setParam(11, 2, 2.f);   // attackMs
+                    e.setParam(11, 3, 50.f);  // releaseMs
+                    e.setParam(11, 8, 12.f);  // depth
+                    e.setAttr(11, 19, 9.0);   // soft knee dB
+                    e.setAttr(11, 20, 0.8);   // peakBlend
+                }
+                e.connect(10, 11); e.connect(11, 1);
+                e.start(10, 0.0);
+                std::string err;
+                assert(pwa::decodeAndSubmit(eng, e.b.data(), e.b.size(), err));
+                std::vector<float> out(128 * 2, 0.f);
+                float minGr = 0.f;
+                for (int q = 0; q < 30; ++q) {
+                    eng.renderQuanta(out.data(), 1);
+                    for (auto* nd : eng.compressors) minGr = std::min(minGr, pwa::compressorReduction(nd));
+                }
+                assert(minGr < -1.0f);
+                // Render ~1.5 s of silence to allow settle & GR reset to 0
+                for (int q = 0; q < 560; ++q) eng.renderQuanta(out.data(), 1);
+                float endGr = 0.f;
+                for (auto* nd : eng.compressors) endGr = std::min(endGr, pwa::compressorReduction(nd));
+                assert(std::fabs(endGr) < 0.01f);
+                std::printf("[C++ Test 22e] nodeType=%d minGr=%.2f dB endGr=%.2f dB: OK\n", nodeType, minGr, endGr);
+            }
+        }
+
+        // 22f: TransientNode 2 ms lookahead impulse boost & ~0 dB steady state
+        {
+            auto runTransient = [](float atkDb) {
+                pwa::Engine eng(48000.0);
+                const int len = 12000;
+                std::vector<float> sig(len, 0.f);
+                // Steady low tone for first 8000 samples (~167 ms > 6*25 ms), then sharp impulse burst
+                for (int i = 0; i < 8000; ++i) sig[i] = 0.25f * std::sin(2.0f * 3.14159265f * 440.f * i / 48000.f);
+                for (int i = 8000; i < 8600; ++i) sig[i] = 0.7f * std::sin(2.0f * 3.14159265f * 1000.f * i / 48000.f);
+                Enc e;
+                e.createBuf(1, 2, len, 48000.0, {sig, sig});
+                e.createNode(10, 2); e.setBuf(10, 1);
+                e.createNode(11, 18); // Transient
+                e.setParam(11, 0, atkDb);
+                e.setParam(11, 1, 0.f);
+                e.connect(10, 11); e.connect(11, 1);
+                e.start(10, 0.0);
+                std::string err;
+                assert(pwa::decodeAndSubmit(eng, e.b.data(), e.b.size(), err));
+                return eng.renderOfflineFloat32(0.22);
+            };
+            auto base = runTransient(0.f);
+            auto boost = runTransient(12.f);
+            float baseSteady = 0.f, boostSteady = 0.f, baseImp = 0.f, boostImp = 0.f;
+            for (int i = 6000; i < 7500; ++i) {
+                baseSteady += base[2 * i] * base[2 * i];
+                boostSteady += boost[2 * i] * boost[2 * i];
+            }
+            for (int i = 8096; i < 8350; ++i) {
+                baseImp = std::max(baseImp, std::fabs(base[2 * i]));
+                boostImp = std::max(boostImp, std::fabs(boost[2 * i]));
+            }
+            const float steadyRatio = std::sqrt(boostSteady / std::max(1e-12f, baseSteady));
+            const float impRatio = boostImp / std::max(1e-6f, baseImp);
+            std::printf("[C++ Test 22f] TransientNode lookahead steadyRatio=%.3f impulseBoost=%.2fx\n", steadyRatio, impRatio);
+            assert(std::fabs(steadyRatio - 1.f) < 0.05f);
+            assert(impRatio > 1.15f);
+        }
+
+        // 22g: VoiceNode modulated detune produces smooth finite ramp differing from unmodulated
+        {
+            auto runVoice = [](bool mod) {
+                pwa::Engine eng(48000.0);
+                std::vector<float> s(4800);
+                for (int i = 0; i < 4800; ++i) s[i] = 0.5f * std::sin(2.0f * 3.14159265f * 440.f * i / 48000.f);
+                Enc e;
+                e.createBuf(1, 1, 4800, 48000.0, {s});
+                e.createNode(10, 16); // Voice
+                e.setBuf(10, 1);
+                if (mod) {
+                    e.setParamAt(10, 2, 0, 0.f, 0.0);
+                    e.setParamAt(10, 2, 1, 700.f, 0.05);
+                }
+                e.connect(10, 1);
+                e.start(10, 0.0);
+                std::string err;
+                assert(pwa::decodeAndSubmit(eng, e.b.data(), e.b.size(), err));
+                return eng.renderOfflineFloat32(0.06);
+            };
+            auto plain = runVoice(false);
+            auto modded = runVoice(true);
+            float diff = 0.f;
+            for (size_t i = 0; i < plain.size(); ++i) {
+                assert(std::isfinite(modded[i]));
+                diff = std::max(diff, std::fabs(modded[i] - plain[i]));
+            }
+            assert(diff > 0.2f);
+            std::printf("[C++ Test 22g] VoiceNode detune mod diff=%.3f: OK\n", diff);
+        }
+
+        // 22h: pwa::stretch tail stability (no NaN, non-zero tail)
+        {
+            const int sr = 48000, n = sr / 2;
+            std::vector<float> in(n);
+            for (int i = 0; i < n; ++i) in[i] = 0.5f * std::sin(2.0f * 3.14159265f * 440.f * i / sr);
+            auto out = pwa::stretch(in.data(), n, 1, sr, 0.75);
+            assert(!out.empty());
+            float tailPk = 0.f;
+            for (size_t i = 0; i < out.size(); ++i) assert(std::isfinite(out[i]));
+            for (size_t i = out.size() - 2048; i < out.size(); ++i) tailPk = std::max(tailPk, std::fabs(out[i]));
+            assert(tailPk > 0.1f);
+            std::printf("[C++ Test 22h] pwa::stretch tailPeak=%.3f: OK\n", tailPk);
+        }
     }
 
     std::printf("ALL C++ 3.32.0 SOUND QUALITY, BASS TRANSPARENCY & DSP TESTS PASSED\n");
