@@ -1,4 +1,5 @@
 import {performanceOn,strength} from './performance.js';
+import {faithfulPlayback} from './playback-fidelity.js';
 // 3.19.0 : salles des ambiances. Jusqu'en 3.18, toutes les ambiances envoyaient leur son dans la même salle (3,2 s)
 // et le même écho : « Horreur », « Rêve » et « Héroïque » jouaient dans la même pièce, seuls le dosage et
 // l'égaliseur changeaient. Chaque ambiance a maintenant sa salle, partagée par toutes les pistes qui l'utilisent
@@ -44,7 +45,7 @@ export function spaceLabel(id) {
 // Profondeur de chaque famille (0 tout devant, 1 au fond) et zones de la scène (devant, milieu, fond : audio.js)
 export const STAGE_DEPTH = { cordes: 0.12, pincees: 0.3, claviers: 0.3, bois: 0.42, cuivres: 0.68, voix: 0.72, percu: 0.82, epique: 0.5, monde: 0.3, rares: 0.3, synthe: 0 };
 export function stageDepthFor(I) {
-  if (!I || I.hybrid || (I.pack&&!performanceOn())) return 0;
+  if (!I || I.hybrid || (I.pack && (faithfulPlayback() || !performanceOn()))) return 0;
   let d = STAGE_DEPTH[I.fam] ?? 0;
   if (I.id === 'cor') d = 0.6; // les cors sont devant les autres cuivres
   if (I.id === 'timp') d = 0.86;
@@ -75,14 +76,18 @@ export function keyToPan(midiNote, instrument = null, { isMonophonic = false } =
 // 3.29.41 (Lot 12) : envoi spatial par défaut de 16 % (-16 dB) vers la salle courte (Early Reflections / Studio Room)
 // pour les banques importées sèches sans bus ou effet de réverbération.
 export const DEFAULT_DRY_ROOM_SEND = 0.16;
+export function hasAuthorReverb(meta) {
+  if (!meta) return false;
+  if (meta.mark) return true;
+  const chain = meta.dfx?.chain || [];
+  if (chain.some(e => e.type === 'conv' || e.type === 'reverb')) return true;
+  const buses = meta.dfx?.buses || [];
+  if (buses.some(b => (b.effects || []).some(e => e.type === 'reverb' || e.type === 'convolution'))) return true;
+  return false;
+}
 export function shouldUseDefaultRoomSend(instrument, meta, reverbMode = 'bank') {
   if (!instrument?.pack || reverbMode === 'off') return false;
-  if (meta?.mark) return false;
-  const chain = meta?.dfx?.chain || [];
-  if (chain.some(e => e.type === 'conv' || e.type === 'reverb')) return false;
-  const buses = meta?.dfx?.buses || [];
-  if (buses.some(b => (b.effects || []).some(e => e.type === 'reverb' || e.type === 'convolution'))) return false;
-  return true;
+  return !hasAuthorReverb(meta);
 }
 
 

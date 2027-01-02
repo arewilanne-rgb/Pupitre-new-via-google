@@ -11,9 +11,9 @@ export function curveShape(u,c,fastWhenPositive){u=Math.max(0,Math.min(1,u));if(
 export function velocityAttackSeconds(baseAttackSec,velNorm,{isPercussion=false,autoTrimmed=false,semitoneDelta=0}={}){
  const v=Math.max(0,Math.min(1,Number.isFinite(velNorm)?velNorm:0.75));
  let att=Math.max(0.0001,Number.isFinite(baseAttackSec)?baseAttackSec:0.001);
- if(!isPercussion&&v<0.45)att+=(0.45-v)*0.06;
- // Lot 9 : compensation d'attaque lors d'une transposition vers le haut (> +2 demi-tons) : +1,5 ms par demi-ton
- if(!isPercussion&&Number.isFinite(semitoneDelta)&&semitoneDelta>2)att+=(semitoneDelta-2)*0.0015;
+ if(!isPercussion&&v<0.45)att+=Math.min(0.010,(0.45-v)*0.022);
+ // Lot 9 (5.9.1 affiné) : compensation d'attaque lors d'une transposition vers le haut (> +2 demi-tons) plafonnée à +5 ms
+ if(!isPercussion&&Number.isFinite(semitoneDelta)&&semitoneDelta>2)att+=Math.min(0.005,(semitoneDelta-2)*0.001);
  if(autoTrimmed)att=Math.max(0.0015,att);
  return att;
 }

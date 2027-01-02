@@ -36,9 +36,11 @@ export function protectedBankDb(name,requested,options={}){
  const reserve=hasLimiter
   ?Math.max(0,insertDb)+Math.max(0,masterDb)*0.5
   :Math.max(0,insertDb)+Math.max(0,masterDb)+(boost?2:0);
- const crestAllowance=hasLimiter?(boost?7.5:3.5):0;
+ const crestAllowance=hasLimiter?(boost?10:4.0):0;
  const peakLimit=-3-(sourcePeakDb??0)+crestAllowance;
- const capDb=hasLimiter?(boost?16:mode==='manual'?14:12):(mode==='manual'?12:11);
+ const capDb=hasLimiter
+  ?(boost?28:mode==='manual'?18:14)
+  :(mode==='manual'?14:12);
  const limit=Math.min(peakLimit,capDb)-reserve;
  const applied=Math.min(Number.isFinite(requested)?requested:0,limit);
  const key=JSON.stringify([track,name]);

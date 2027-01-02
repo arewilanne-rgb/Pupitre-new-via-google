@@ -57,7 +57,7 @@ import { createChain, normalizeFx, makeIR, makeSpaceIR, irSeconds,prepareSpaceIR
 import { chooseLatencyHint, isAndroidAgent, isStableHint, bufferLookAhead, transportStartLead, ANDROID_BUFFER_S } from './output-buffer.js';
 import {prepareStudioReverb} from './fx-studio.js';
 import { createEffect, defaultParams, scheduleSet } from './fxrack.js';
-import { SPACES, MAX_SPACES, MAX_SPACES_LIVE, stageDepthFor, stageZoneWeights, keyToPan, DEFAULT_DRY_ROOM_SEND, shouldUseDefaultRoomSend } from './spaces.js';
+import { SPACES, MAX_SPACES, MAX_SPACES_LIVE, stageDepthFor, stageZoneWeights, keyToPan, DEFAULT_DRY_ROOM_SEND, shouldUseDefaultRoomSend, hasAuthorReverb } from './spaces.js';
 import { altKey, sampleName, nearestKey, getSample, layerPartner, loadSample, preloadEvents, isDecaying, loadManifest, manifestReady, layerName, isFixed, hitShift, sampleMeta, levelTable, selectRegion, selectRegions, regionPool, setSampleKeyswitch, cacheInfo, resetRoundRobin, captureSamplePlaybackState, restoreSamplePlaybackState, releaseFullSamples, releaseExportPins } from './samples.js';
 import { prepareAssets, getBuffer } from './daw/assets.js';
 
@@ -146,7 +146,16 @@ export function setTrackExternal(id,instId,settings={}){const meta=sampleMeta(in
 // 3.29.32 : renfort d'une banque très basse : compression douce puis limiteur, entre ses voix (ou ses effets) et la piste.
 // Le gain de la banque peut alors monter au niveau de l'orchestre sans que les attaques ne saturent.
 let boostCurveCache=null;
-function boostCurve(){if(boostCurveCache)return boostCurveCache;const n=2049,c=new Float32Array(n);for(let i=0;i<n;i++){const x=2*(i/(n-1)*2-1),a=Math.abs(x),y=a<.8?a:.8+.18*Math.tanh((a-.8)/.18);c[i]=Math.sign(x)*y;}return boostCurveCache=c;}
+function boostCurve(){
+ if(boostCurveCache)return boostCurveCache;
+ const n=2049,c=new Float32Array(n);
+ for(let i=0;i<n;i++){
+  const x=i/(n-1)*2-1,a=Math.abs(x);
+  const y=a<=0.9?a:0.9+0.044*Math.tanh((a-0.9)/0.044);
+  c[i]=Math.sign(x)*y;
+ }
+ return boostCurveCache=c;
+}
 // A small even component with a bounded curve. Its DC term is removed below.
 function acousticDensity(c){
  const shaper=c.createWaveShaper(),dc=c.createBiquadFilter(),pad=c.createGain(),restore=c.createGain();
@@ -166,7 +175,7 @@ function bankDestination(busId,sample,instrument=null){
  if(imported&&!b.guard&&ctx.supports?.('tplimiter')){
    const guard=ctx.createTruePeakLimiter();
    const input=ctx.createGain();
-   guard.ceiling.value=-2.5;guard.release.value=.18;input.connect(guard);guard.connect(b);b.guard=input;b.peakGuard=guard;
+   guard.ceiling.value=-1.0;guard.release.value=.18;input.connect(guard);guard.connect(b);b.guard=input;b.peakGuard=guard;
    if(!offline){watch(ctx,busId,'beforeBankLimiter',input);watch(ctx,busId,'afterBankLimiter',guard);}
  }
  let target=imported&&b.guard?b.guard:b;
@@ -175,7 +184,7 @@ function bankDestination(busId,sample,instrument=null){
   if(prof?.length){
    if(!b.presenceEq){
     const nodes=prof.map(band=>{const f=ctx.createBiquadFilter();f.type=band.type||'peaking';f.frequency.value=band.frequency;f.Q.value=band.Q;f.gain.value=band.gain;return f;});
-    if(!lightActive()&&ctx.createWaveShaper&&!sampleMeta(sample)?.mark)nodes.push(...acousticDensity(ctx));
+    if(!imported&&!lightActive()&&ctx.createWaveShaper&&!sampleMeta(sample)?.mark)nodes.push(...acousticDensity(ctx));
     for(let i=0;i<nodes.length-1;i++)nodes[i].connect(nodes[i+1]);
     nodes[nodes.length-1].connect(target);
     b.presenceEq={input:nodes[0],nodes,prof};
@@ -188,18 +197,18 @@ function bankDestination(busId,sample,instrument=null){
  if(imported&&ctx.supports?.('studio45')){
   // Smooth expressive reinforcement before the per-track True-Peak Limiter so quiet banks bloom cleanly.
   const input=ctx.createGain(),comp=ctx.studioProcessor('pro'),pre=ctx.createGain();
-  comp.threshold.value=-18;comp.ratio.value=2.2;comp.hpf.value=90;
-  comp.attackMs.value=18;comp.releaseMs.value=220;
-  pre.gain.value=10**(3.5/20);
+  comp.threshold.value=-12;comp.ratio.value=2.0;comp.hpf.value=90;
+  comp.attackMs.value=20;comp.releaseMs.value=140;
+  pre.gain.value=10**(2/20);
   input.connect(comp);comp.connect(pre);pre.connect(target);
   b.boost={input,comp,pre};stats.bankBoosts=(stats.bankBoosts||0)+1;
   return input;
  }
  const input=ctx.createGain(),comp=ctx.createDynamicsCompressor(),lim=ctx.createDynamicsCompressor();
- comp.threshold.value=-18;comp.knee.value=12;comp.ratio.value=2.4;comp.attack.value=.018;comp.release.value=.22;
- lim.threshold.value=-2.5;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.1;
- // écrêtage doux final : compense seulement l'auto-makeup interne (~+2,5 dB) sans étouffer le renfort
- const pre=ctx.createGain(),clip=ctx.createWaveShaper();pre.gain.value=ctx.__native?.85:.72;clip.curve=boostCurve();try{clip.oversample='2x';}catch(_){}
+ comp.threshold.value=-12;comp.knee.value=10;comp.ratio.value=2.0;comp.attack.value=.020;comp.release.value=.14;
+ lim.threshold.value=-1.5;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.06;
+ // écrêtage doux transparent au-dessus de -0,9 dBFS, plafonné asymptotiquement à -0,5 dBFS
+ const pre=ctx.createGain(),clip=ctx.createWaveShaper();pre.gain.value=1.0;clip.curve=boostCurve();try{clip.oversample='2x';}catch(_){}
  input.connect(comp);comp.connect(lim);lim.connect(pre);pre.connect(clip);clip.connect(target);b.boost={input,comp,lim,pre,clip};stats.bankBoosts=(stats.bankBoosts||0)+1;return input;
 }
 let presenceProfileOn=true;
@@ -421,9 +430,16 @@ function wireSection(b, id) {
 }
 export function setTrackStage(id, instId, depth = null) {
   // 3.19.0 : une ambiance peut avancer ou reculer la piste (Intime tout devant, Lointain au fond) : depth
+  const I = instId ? inst(instId) : null;
+  const meta = I?.sample ? sampleMeta(I.sample) : null;
+  const isImp = !!I?.pack;
+  const authorRev = !!(meta && hasAuthorReverb(meta) && bankReverbMode(I.sample) === 'bank');
   const d = depth === null || depth === undefined ? stageDepthOf(instId) : Math.max(0, Math.min(1, depth));
   const explicit = depth !== null && depth !== undefined;
-  if ((busStage[id] || 0) === d && explicitStage.has(id) === explicit) return;
+  const b = ctx && buses[id];
+  const flagsChanged = b && (!!b.importedBank !== isImp || !!b.hasAuthorReverb !== authorRev);
+  if (b) { b.importedBank = isImp; b.hasAuthorReverb = authorRev; }
+  if (!flagsChanged && (busStage[id] || 0) === d && explicitStage.has(id) === explicit) return;
   if (explicit) explicitStage.add(id); else explicitStage.delete(id);
   if (d) busStage[id] = d; else delete busStage[id];delete busSection[id];
   if (ctx && buses[id]) wireStage(buses[id], id);
@@ -509,7 +525,8 @@ const stageWeights = stageZoneWeights;
 export const stageWeightsOf = stageWeights; // tests
 function wireStage(b, id) {
   if (!b.pan || b.ret) return;
-  const d = stageOn && (stageMode === 'measured' || !faithfulPlayback() || explicitStage.has(id)) ? busStage[id] || 0 : 0;
+  const bypassFaithfulImport = faithfulPlayback() && (b.hasAuthorReverb || (b.importedBank && !explicitStage.has(id)));
+  const d = stageOn && !bypassFaithfulImport && (stageMode === 'measured' || !faithfulPlayback() || explicitStage.has(id)) ? busStage[id] || 0 : 0;
   if (d > 0.02) {
     if (!b.stage) {
       const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 5000; shelf.gain.value = -3 * d;
@@ -547,7 +564,7 @@ function wireStage(b, id) {
 function stageParams(b, id, d, at, touched, immediate = false) {
   if (!b.stage) return;
   const depth = d === null || d === undefined ? busStage[id] || 0 : d;
-  const roomScale=b.recordedSpace&&!faithfulPlayback()&&!explicitStage.has(id) ? .4 : 1;
+  const roomScale = (b.recordedSpace || b.hasAuthorReverb) && !faithfulPlayback() && !explicitStage.has(id) ? 0.25 : 1;
   const W = new Map(stageWeights(depth));
   Object.entries(b.stage.sends).forEach(([z, g]) => { const v = (W.get(+z) || 0)*roomScale; if (immediate) g.gain.value = v; else setParam(g.gain, v, at, touched); });
   if (immediate) b.stage.shelf.gain.value = -3 * depth*roomScale; else setParam(b.stage.shelf.gain, -3 * depth*roomScale, at, touched);
@@ -3589,17 +3606,20 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
   }
  }
  else if(!authoredFilter&&!faithfulPlayback()&&!opts._releaseSample&&r.art!=='__ir'&&!isPerc&&!r.extraFilters?.length&&!r.filterHz&&!r.filterCc&&!r.filterLfo&&!r.fenv&&r.filVelTrack===undefined){
-  // 3.29.41 (Lot 3) + 5.5.5 : filtre passe-bas doux à la vélocité ; sur une banque multi-couches déjà enregistrée
-  // par nuances (pp/mp/mf/ff), garder un plancher ouvert (6,2 kHz) pour ne pas ternir deux fois les nuances moyennes.
+  // 5.9.1 (Lot 2) : pas de passe-bas synthétique sur les banques multi-vélocités (pp/mp/mf/ff déjà enregistrées) ;
+  // animation douce réservée aux zones strictement monocouches sous vel < 0.95.
   const velLayers=mappedVelocityLayers(sampleMeta(name),r);
-  const fMin=velLayers>1?Math.max(voicing?.minHz??2400,6200):(voicing?.minHz??2400);
-  const fc=Math.max(200,Math.min(ctx.sampleRate*.49,velocityFilterCutoff(vel,{fMin})));
-  const needDiscreteFilter=!!r.filterLfo||!!r.filterCc||wantSustainLfo;
-  if(fc<16000||needDiscreteFilter){
-   if(!needDiscreteFilter&&output===v.out&&!!v.out.isPupitreVoice&&!r.vibrato&&!r.ampLfo&&!v.out.sourceUsed){
-    fusedVelCutoff=fc;
-   }else{
-    const f=voiceLowpass(fc);f.connect(output);output=f;primaryFilterNode=f;cleanup.push(f);
+  const isMultiVel=velLayers>1||(Number.isFinite(r.lovel)&&r.lovel>0)||(Number.isFinite(r.hivel)&&r.hivel<127);
+  if(!isMultiVel&&vel<0.95){
+   const fMin=Math.max(voicing?.minHz??5500,5500);
+   const fc=Math.max(200,Math.min(ctx.sampleRate*.49,velocityFilterCutoff(vel,{fMin,fMax:18000,filVelTrack:0.45})));
+   const needDiscreteFilter=!!r.filterLfo||!!r.filterCc||wantSustainLfo;
+   if(fc<16000||needDiscreteFilter){
+    if(!needDiscreteFilter&&output===v.out&&!!v.out.isPupitreVoice&&!r.vibrato&&!r.ampLfo&&!v.out.sourceUsed){
+     fusedVelCutoff=fc;
+    }else{
+     const f=voiceLowpass(fc);f.connect(output);output=f;primaryFilterNode=f;cleanup.push(f);
+    }
    }
   }
  }
@@ -3630,12 +3650,12 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
    else{src.detune.setValueAtTime(peg.depth,start);src.detune.linearRampToValueAtTime(0,start+pDec);}
   }
   if(!oneShot&&start>=off){dropVoice(v);return;}
-  // 3.29.41 (Lot 2) + 5.5.5 : courbe de vélocité musicale adaptée au nombre de couches ; Decent Sampler met
-  // ampVelTrack=1 par défaut sur toutes les régions, ne pas écraser la courbe adaptative (-16 dB multi-couches / -24 dB mono)
+  // 5.9.1 (Lot 3) : courbe de vélocité musicale adaptée au nombre de couches (12 dB multi-couches / 22 dB monocouche,
+  // gamma 0.65) appliquée en mode fidèle comme en mode créatif pour éviter la double atténuation -34 dB par défaut.
   const velTrack=ctlv?.ampVelTrack??r.ampVelTrack;
   const layers=mappedVelocityLayers(sampleMeta(name),r);
-  const adaptiveVelocity=layers>1?{dynamicRangeDb:16,gamma:.65}:{dynamicRangeDb:24,gamma:.7};
-  const velOpts=faithfulPlayback()?{ampVelTrack:velTrack}:(velTrack!==undefined?{...adaptiveVelocity,ampVelTrack:velTrack}:adaptiveVelocity);
+  const isMultiLayer=layers>1||(Number.isFinite(r.lovel)&&r.lovel>0)||(Number.isFinite(r.hivel)&&r.hivel<127);
+  const velOpts={multiLayer:isMultiLayer,...(velTrack!==undefined?{ampVelTrack:velTrack}:{})};
   let velocity=r.velocityMode==='linear'&&r.ctl?.some(q=>q.p==='AMP_VEL_TRACK')?1:velocityGain(vel,velOpts);
   if(r.velCurve){
    const pts=Object.entries(r.velCurve).map(([k,val])=>[+k,val]).filter(([k,val])=>Number.isFinite(k)&&Number.isFinite(val)).sort((a,b)=>a[0]-b[0]);

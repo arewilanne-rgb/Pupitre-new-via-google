@@ -7,13 +7,21 @@ import { renderOffline, OFFLINE_LEAD_SECONDS } from '../audio.js';
 import { songTimeMap } from './engine.js';
 import { uid } from './song.js';
 import { defaultParams } from '../fxrack.js';
-import { STAGE_ZONE_DEPTHS } from '../spaces.js';
+import { STAGE_ZONE_DEPTHS, hasAuthorReverb } from '../spaces.js';
+import { bankReverbMode } from '../bank-config.js';
+import { roomRecorded } from '../musical-phrasing.js';
 import { songEvents, autoEvents, BEATS_PER_BAR } from './song.js';
 import { analyzeBuffer } from './automaster.js';
 import { instrumentKind } from './rhythm.js';
 import { melodyMaskPoints } from './melody-focus.js';
 
 const isImportedTrack = (t, I) => /^(pk_|ext_)/.test(String(t?.inst || '')) || !!I?.external || !!sampleMeta(I?.sample)?.mapped;
+function trackHasAuthorAmbience(t, I) {
+  if (t?.hasAuthorReverb === true) return true;
+  if (!I?.sample) return false;
+  const meta = sampleMeta(I.sample);
+  return !!(meta && ((hasAuthorReverb(meta) && bankReverbMode(I.sample) === 'bank') || roomRecorded(meta)));
+}
 const pickPresenceBand = rp => {
   const candidates = [1, 2, 3].map(i => ({ f: Number(rp['f' + i]), g: Number(rp['g' + i]), q: Number(rp['q' + i]) }))
     .filter(b => Number.isFinite(b.f) && b.f > 0 && Number.isFinite(b.g) && b.g > 0);
@@ -298,8 +306,13 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
     let loudest=m.lufs;
     for(const level of m.levels||[])if(Number.isFinite(level))loudest=Math.max(loudest,level);
     const imported=isImportedTrack(t,I);
-    const requested=Math.min(target-m.lufs,target+3-loudest,(imported?-1.5:-1)-m.peak);
-    const lift=localLift?(m.lufs<-40?4:imported?12:10):0;
+    const authorAmb=imported&&trackHasAuthorAmbience(t,I);
+    const lufsShortfall=target-m.lufs;
+    const peakCap=(imported?-1.5:-1)-m.peak;
+    const requested=(imported&&lufsShortfall>4)
+      ?Math.min(lufsShortfall,target+3-loudest)
+      :Math.min(lufsShortfall,target+3-loudest,peakCap);
+    const lift=localLift?(imported?16:10):0;
     const gain=Math.min(requested,lift);
     const makeup=gain>0&&(t.fx||[]).filter(f=>!isAutoMixFx(f)).length<32?Math.floor(gain*10)/10:0;
     const vol=Math.max(.001,Math.min(1,10**((gain-makeup)/20)));
@@ -310,12 +323,14 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
       byInst[t.inst] = (byInst[t.inst] || 0) + 1;
       if (byInst[t.inst] > 1 && r !== 'bass') pan = clamp(pan + (byInst[t.inst] % 2 ? 0.2 : -0.2) * Math.ceil((byInst[t.inst] - 1) / 2), -0.9, 0.9);
     }
-    const rev = space ? [.10,.19,.30][zone] : (t.tone?.rev || 0);
+    const baseRev = [.10,.19,.30][zone];
+    const rev = space ? (authorAmb ? Math.min(baseRev, 0.05) : baseRev) : (t.tone?.rev || 0);
+    const stageD = depth && t.type !== 'audio' ? (authorAmb ? Math.min(STAGE_ZONE_DEPTHS[zone], 0.25) : STAGE_ZONE_DEPTHS[zone]) : undefined;
     const kick = r === 'rhythm' && (/kick|grosse.caisse/i.test(t.name+' '+t.inst) ||
       Object.keys(I?.drumNames||{}).length && t.clips.some(c=>c.notes?.some(n=>n.m===35||n.m===36)));
     const manualEq=(t.fx||[]).some(f=>f.on!==false&&!isAutoMixFx(f)&&['peq','eq','meq'].includes(f.type));
     per[t.id] = { vol, pan: Math.round(pan * 100) / 100, rev, target, lufs: m.lufs, capped: requested>gains[t.id]+.5, bank:null, makeup,
-      depth: depth && t.type !== 'audio' ? STAGE_ZONE_DEPTHS[zone] : undefined, kick, lowcut: !manualEq&&r!=='bass'&&!kick?90:0, ride: null, rideMax: 0, rideBars: 0, eq: [] };
+      depth: stageD, kick, lowcut: !manualEq&&r!=='bass'&&!kick?90:0, ride: null, rideMax: 0, rideBars: 0, eq: [] };
   });
   // Windowed energy estimate. Preserve the relative balance with one common trim.
   let highest=0;
@@ -339,10 +354,12 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
     gaps.sort((a,b)=>a-b);
     const gap=gaps[Math.floor((gaps.length-1)*.5)];
     const margin={counter:2,harmony:4,bass:2,rhythm:2,fx:5}[roles[id]]??2;
-    const reduction=clamp(gap+margin,0,9);
+    const trk=song.tracks.find(t=>t.id===id);
+    const maxRed=isImportedTrack(trk,inst(trk?.inst))?5:9;
+    const reduction=clamp(gap+margin,0,maxRed);
     gains[id]-=reduction;
     per[id].leadReduction=reduction;
-    if(gap>9)tips.push(song.tracks.find(t=>t.id===id).name+' reste au-dessus de la mélodie. Vérifie le rôle et la vélocité.');
+    if(gap>9)tips.push((trk?.name||id)+' reste au-dessus de la mélodie. Vérifie le rôle et la vélocité.');
   }
   for(let w=0;w<meas.W;w++){
     let power=0;
@@ -375,7 +392,7 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
         p.dynamicKey={sourceId:lead.id,frequency:2200,depth:2.5};
         p.melodyCut=points;
         p.melodyKeeper=lead.id;
-        p.eq=p.eq.filter(e=>e.keeper!==lead.id||e.f<1000||e.f>4000);
+        p.eq=p.eq.filter(e=>e.keeper!==lead.id||e.f<1000||e.f>4000).slice(0,2).map(e=>({...e,g:Math.max(-2.5,e.g)}));
       }
     }
   }
@@ -397,7 +414,7 @@ export function proposeMix(song, roles, meas, { pans = true, space = true, seati
   const kickId=ids.find(id=>per[id].kick);
   for(const id of ids){
     const p=per[id];
-    p.protect=p.makeup>0;
+    p.protect=p.makeup>0||(meas.tracks[id].peak+gains[id]>-1.5);
     p.keyReverb=roles[id]==='lead'||/voix|vocal/i.test(song.tracks.find(t=>t.id===id)?.name||'');
     if(masking&&roles[id]==='bass'&&kickId){
       p.dynamicKey={sourceId:kickId,frequency:70,depth:3};

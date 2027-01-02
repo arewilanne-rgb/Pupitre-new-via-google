@@ -326,37 +326,37 @@ export const PRESENCE_EQ_PROFILE=Object.freeze({
 });
 const IMPORTED_PRESENCE_PROFILES=Object.freeze({
  cordes:Object.freeze({id:'imported-strings',name:'Relief Cordes',bands:Object.freeze([
-  Object.freeze({type:'peaking',frequency:190,Q:0.85,gain:1.4}),
-  Object.freeze({type:'peaking',frequency:430,Q:1.35,gain:-1.4}),
-  Object.freeze({type:'peaking',frequency:3150,Q:1.05,gain:1.8}),
-  Object.freeze({type:'highshelf',frequency:9200,Q:0.7,gain:1.0}),
+  Object.freeze({type:'peaking',frequency:190,Q:0.85,gain:0.8}),
+  Object.freeze({type:'peaking',frequency:430,Q:1.35,gain:-0.8}),
+  Object.freeze({type:'peaking',frequency:3150,Q:1.05,gain:1.0}),
+  Object.freeze({type:'highshelf',frequency:9200,Q:0.7,gain:0.5}),
  ])}),
  claviers:Object.freeze({id:'imported-keys',name:'Relief Claviers',bands:Object.freeze([
-  Object.freeze({type:'peaking',frequency:160,Q:0.85,gain:1.2}),
-  Object.freeze({type:'peaking',frequency:390,Q:1.3,gain:-1.3}),
-  Object.freeze({type:'peaking',frequency:2850,Q:1.0,gain:1.6}),
-  Object.freeze({type:'highshelf',frequency:9800,Q:0.7,gain:1.0}),
+  Object.freeze({type:'peaking',frequency:160,Q:0.85,gain:0.7}),
+  Object.freeze({type:'peaking',frequency:390,Q:1.3,gain:-0.8}),
+  Object.freeze({type:'peaking',frequency:2850,Q:1.0,gain:0.9}),
+  Object.freeze({type:'highshelf',frequency:9800,Q:0.7,gain:0.5}),
  ])}),
  bois:Object.freeze({id:'imported-winds',name:'Relief Bois',bands:Object.freeze([
-  Object.freeze({type:'peaking',frequency:230,Q:0.9,gain:1.2}),
-  Object.freeze({type:'peaking',frequency:520,Q:1.35,gain:-1.2}),
-  Object.freeze({type:'peaking',frequency:3100,Q:1.05,gain:1.7}),
+  Object.freeze({type:'peaking',frequency:230,Q:0.9,gain:0.7}),
+  Object.freeze({type:'peaking',frequency:520,Q:1.35,gain:-0.7}),
+  Object.freeze({type:'peaking',frequency:3100,Q:1.05,gain:1.0}),
  ])}),
  cuivres:Object.freeze({id:'imported-brass',name:'Relief Cuivres',bands:Object.freeze([
-  Object.freeze({type:'peaking',frequency:190,Q:0.85,gain:1.4}),
-  Object.freeze({type:'peaking',frequency:460,Q:1.3,gain:-1.1}),
-  Object.freeze({type:'peaking',frequency:2650,Q:1.0,gain:1.8}),
+  Object.freeze({type:'peaking',frequency:190,Q:0.85,gain:0.8}),
+  Object.freeze({type:'peaking',frequency:460,Q:1.3,gain:-0.7}),
+  Object.freeze({type:'peaking',frequency:2650,Q:1.0,gain:1.0}),
  ])}),
  voix:Object.freeze({id:'imported-choir',name:'Relief Voix',bands:Object.freeze([
-  Object.freeze({type:'peaking',frequency:210,Q:0.9,gain:1.2}),
-  Object.freeze({type:'peaking',frequency:450,Q:1.4,gain:-1.5}),
-  Object.freeze({type:'peaking',frequency:3400,Q:1.05,gain:1.9}),
-  Object.freeze({type:'highshelf',frequency:9600,Q:0.7,gain:1.1}),
+  Object.freeze({type:'peaking',frequency:210,Q:0.9,gain:0.7}),
+  Object.freeze({type:'peaking',frequency:450,Q:1.4,gain:-0.9}),
+  Object.freeze({type:'peaking',frequency:3400,Q:1.05,gain:1.0}),
+  Object.freeze({type:'highshelf',frequency:9600,Q:0.7,gain:0.6}),
  ])}),
  pincees:Object.freeze({id:'imported-plucked',name:'Relief Cordes pincées',bands:Object.freeze([
-  Object.freeze({type:'peaking',frequency:180,Q:0.85,gain:1.2}),
-  Object.freeze({type:'peaking',frequency:420,Q:1.35,gain:-1.1}),
-  Object.freeze({type:'peaking',frequency:3550,Q:1.0,gain:1.8}),
+  Object.freeze({type:'peaking',frequency:180,Q:0.85,gain:0.7}),
+  Object.freeze({type:'peaking',frequency:420,Q:1.35,gain:-0.7}),
+  Object.freeze({type:'peaking',frequency:3550,Q:1.0,gain:1.0}),
  ])}),
 });
 function inferImportedAcousticFamily(instrument){
