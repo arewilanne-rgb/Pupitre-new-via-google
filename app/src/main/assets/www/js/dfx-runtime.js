@@ -132,7 +132,7 @@ export function createDecentFx(ctx, destination, chain, irs, controls = [], valu
     if (isSend) { out.connect(input); node = main; } else node = out;
   });
   node.connect(destination);
-  const offline = typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext;
+  const offline = Boolean((typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext) || ctx?.__offline || ctx?._t?.offline || ctx?.offline);
   // dosage réellement entendu d'un étage de réverbération : nul si la banque est réglée sur la salle partagée ou coupée
   // 5.9.1 (Lot 4) : loi à puissance constante (cos/sin) pour la convolution afin d'éviter le creux de -3 dB à mix = 0.5
   const wetOf = (s, e) => mode !== 'bank' || !s.cv ? 0

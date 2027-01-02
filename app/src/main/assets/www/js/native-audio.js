@@ -26,12 +26,12 @@ const PREPARE_PART = 1 << 14; // preparation: bounded 64 KiB payload, then yield
 const domError = (name, msg) => { try { return new DOMException(msg, name); } catch (_) { const e = new Error(msg); e.name = name; return e; } };
 
 // Rend la main à l'interface sans le plancher de 4 ms des minuteries imbriquées
-let yieldPort=null;const yieldQueue=[];
+let yieldPort=null,yieldIn=null;const yieldQueue=[];
 function yieldToUi(){
   if(globalThis.scheduler?.yield)return globalThis.scheduler.yield();
   if(typeof MessageChannel==='undefined')return new Promise(r=>setTimeout(r,0));
-  if(!yieldPort){const c=new MessageChannel();c.port1.onmessage=()=>{const r=yieldQueue.shift();if(r)r();};yieldPort=c.port2;}
-  return new Promise(r=>{yieldQueue.push(r);yieldPort.postMessage(0);});
+  if(!yieldPort){const c=new MessageChannel();c.port1.onmessage=()=>{const r=yieldQueue.shift();if(!yieldQueue.length)c.port1.unref?.();if(r)r();};yieldIn=c.port1;c.port1.unref?.();c.port2.unref?.();yieldPort=c.port2;}
+  return new Promise(r=>{yieldQueue.push(r);yieldIn.ref?.();yieldPort.postMessage(0);});
 }
 // ---------------------------------------------------------------------------------------------------------------
 // Encodeur
@@ -54,6 +54,15 @@ class Encoder {
   u16(v) { this.need(2); this.dv.setUint16(this.n, v, true); this.n += 2; }
   i16(v) { this.need(2); this.dv.setInt16(this.n, v, true); this.n += 2; }
   u32(v) { this.need(4); this.dv.setUint32(this.n, v, true); this.n += 4; }
+  i64(v) {
+    const n = Math.round(v);
+    const lo = n >>> 0;
+    const hi = Math.floor(n / 4294967296) | 0;
+    this.need(8);
+    this.dv.setUint32(this.n, lo, true);
+    this.dv.setInt32(this.n + 4, hi, true);
+    this.n += 8;
+  }
   f32(v) { this.need(4); this.dv.setFloat32(this.n, v, true); this.n += 4; }
   f64(v) { this.need(8); this.dv.setFloat64(this.n, v, true); this.n += 8; }
   floats(a) {
@@ -87,7 +96,7 @@ export class BridgeTransport {
   start(opts) {
     const info=JSON.parse(this.b.engineStart(JSON.stringify(opts||{}))||'{}');
     const required={dfd55:['diskSampleBegin','diskSampleAppend','diskSampleCommit','diskSampleAbort','engineLoadCachedSample'],
-      seq:['engineScheduleSeq','engineClearSeq'],fft:['engineSpectrum'],fastclock:['engineClock'],offline24:['engineRenderOfflineWav24'],wav:['engineLoadWavBytes'],flac:['engineLoadWavBytes']};
+      seq:['engineScheduleSeq','engineClearSeq'],fft:['engineSpectrum'],fastclock:['engineClock'],offline24:['engineRenderOfflineWav24'],offline32:['engineRenderOfflineFloat32'],wav:['engineLoadWavBytes'],flac:['engineLoadWavBytes']};
     const caps=new Set((info.caps||'').split(','));
     this.missing=[];
     for(const [cap,keys] of Object.entries(required))if(caps.has(cap)&&keys.some(k=>typeof this.b[k]!=='function')){
@@ -716,6 +725,7 @@ class NTruePeakLimiter extends NativeAudioNode {
   set crossfeed(on) { const v = !!on; if (v === this._crossfeed) return; this._crossfeed = v; this._attr(15, v ? 1 : 0); }
   get monoCheck() { return this._monoCheck; }
   set monoCheck(on) { const v = !!on; if (v === this._monoCheck) return; this._monoCheck = v; this._attr(16, v ? 1 : 0); }
+  get reduction() { this._ctx._poll(); return this._ctx._reduction.get(this._id) || 0; }
 }
 
 class NDestination extends NativeAudioNode {
@@ -830,6 +840,10 @@ export class NativeAudioContext extends EventTarget {
     this._transferStats.nativeDecodes=(this._transferStats.nativeDecodes||0)+1;return b;
   }
   scheduleStart(id,when,offset,duration){
+    if(this.scoreEvent&&this.supports('seqbatch')&&when>=this._time()+.012){
+      const e=this._enc;e.command(29);e.u8v(18);e.u32(id);e.i64(Math.round(when*this.sampleRate));e.f64(offset??0);e.f64(duration??-1);this._touch();
+      this._transferStats.sequenced=(this._transferStats.sequenced||0)+1;return true;
+    }
     if(!this.scoreEvent||!this.supports('seq')||!this._t.schedule||when<this._time()+.012)return false;
     if(this._enc.n>0)this._flush();
     try{if(this._t.schedule(Math.round(when*this.sampleRate),id,offset??0,duration??-1)){
@@ -964,7 +978,7 @@ export class NativeAudioContext extends EventTarget {
     if (s.buffer) this._info.buffer = s.buffer;
     if (s.ended && s.ended.length) for (const id of s.ended) { const n = this._playing.get(id); if (n) n._ended(); }
     if (this._captures.size) for (const c of this._captures) { const d = this._t.capture(c._id); if (d.length) c._feed(d); }
-    if(s.failed)this._fail({...s,code:'native_stream',error:typeof s.error==='string'&&s.error?s.error:(s.error?'Flux audio Android interrompu (code '+s.error+').':'Le flux natif a été interrompu.')});
+    if(s.failed)this._fail({...s,code:'native_stream',recoverable:s.error===-899,error:typeof s.error==='string'&&s.error?s.error:(s.error?'Flux audio Android interrompu (code '+s.error+').':'Le flux natif a été interrompu.')});
     if(!this._t.offline&&this._state==='running'&&received-this._lastFrameProgress>2500)this._fail({...s,error:'L’horloge du moteur natif est arrêtée.'});
     if(this._convolutionFaults.observe(s.convolutionLate,received))this._fail({...s,code:'convolution_overload',error:'Le calcul des salles reste en retard.'});
     if((s.garbageOverflows||0)>0)this._fail({...s,error:'Le moteur manque de ressources.'});
@@ -1031,11 +1045,12 @@ export class NativeAudioContext extends EventTarget {
       type===22?{frequency:[6000,30,22000],q:[.7,.3,12],drive:[0,0,1]}:
       {threshold:[-16,-72,0],ratio:[2,1,20],attackMs:[25,.2,200],releaseMs:[110,10,2000],hpf:[110,20,250],opto:[0,0,1],frequency:[2200,30,18000],q:[1,.2,8],depth:[2.5,0,18],shelf:[0,0,1],external:[0,0,1]};
     Object.entries(params).forEach(([name,range],i)=>{node[name]=node._param(i,...range);});
+    if(kind==='pro'||kind==='dynamic')Object.defineProperty(node,'reduction',{get(){this._ctx._poll();return this._ctx._reduction.get(this._id)||0;}});
     return node;
   }
   createTransientShaper(){
     const n=new NativeAudioNode(this,T.transient,[],1,1,2,'clamped-max');
-    n.attackGainDb=n._param(0,0,-6,6);n.sustainGainDb=n._param(1,0,-6,6);return n;
+    n.attackGainDb=n._param(0,0,-12,12);n.sustainGainDb=n._param(1,0,-12,12);return n;
   }
   createGain() { return new NGain(this); }
   createBufferSource() { return new NBufferSource(this); }
@@ -1125,9 +1140,20 @@ export function nativeEngineAvailable() {
   const raw=new Uint8Array(bytes);let pos=0;
   for(const x of messages){raw.set(x,pos);pos+=x.length;}
   await yieldToUi();
+  const n=this.length;
+  if(typeof this.bridge.engineRenderOfflineFloat32==='function'){
+   const fdata=this.bridge.engineRenderOfflineFloat32(this.sampleRate,this.length/this.sampleRate,toBase64(raw));
+   if(fdata){
+    const f=floatsFromBase64(fdata);
+    if(f.length>=n*2){
+     const out=this.createBuffer(2,n,this.sampleRate),dstL=out.getChannelData(0),dstR=out.getChannelData(1);
+     for(let i=0;i<n;i++){dstL[i]=f[2*i];dstR[i]=f[2*i+1];}
+     return out;
+    }
+   }
+  }
   const data=this.bridge.engineRenderOfflineWav24(this.sampleRate,this.length/this.sampleRate,toBase64(raw),false);
   if(!data)throw Error('Rendu natif vide');
-  const n=this.length;
   let wavBytes;
   if(typeof Uint8Array.fromBase64==='function'){
    wavBytes=Uint8Array.fromBase64(data);

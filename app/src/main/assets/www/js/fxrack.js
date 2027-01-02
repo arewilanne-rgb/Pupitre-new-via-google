@@ -405,7 +405,7 @@ export function createEffect(ctx, type, params, env) {
   };
   let irTimer = null, irGen = 0;
   const loadIR = (conv, size, tone) => {
-    if (instant || (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext) || ctx?._t?.offline || ctx?.offline) { conv.buffer = makeIR(ctx, size, tone); return; }
+    if (instant || (typeof OfflineAudioContext !== 'undefined' && ctx instanceof OfflineAudioContext) || ctx?.__offline || ctx?._t?.offline || ctx?.offline) { conv.buffer = makeIR(ctx, size, tone); return; }
     const gen = ++irGen; clearTimeout(irTimer);
     irTimer = setTimeout(() => { prepareRoomIR(ctx, size, tone).then(buf => { if (gen === irGen && buf) conv.buffer = buf; }, () => { if (gen === irGen) conv.buffer = makeIR(ctx, size, tone); }); }, 120);
   };
@@ -755,26 +755,30 @@ export function createEffect(ctx, type, params, env) {
     };
   } else if (type === 'mbcomp') {
     input.disconnect(dry); dry.gain.value = 0;
-    // 3.8 : sans la compensation passe-tout du grave (4 filtres de moins par canal) : le grave, coupé à 24 dB/oct
-    // sous 200 Hz, n'a plus d'énergie vers 4 kHz ; l'écart de phase à la séparation grave reste inaudible.
     const loL = lr4(ctx, 'lowpass', 200), loH = lr4(ctx, 'highpass', 200), miL = lr4(ctx, 'lowpass', 4000), hiH = lr4(ctx, 'highpass', 4000);
+    const ap1 = ctx.createBiquadFilter(), ap2 = ctx.createBiquadFilter();
+    ap1.type = ap2.type = 'allpass'; ap1.Q.value = ap2.Q.value = Math.SQRT1_2; ap1.frequency.value = ap2.frequency.value = 4000;
     input.connect(loL.input); input.connect(loH.input);
+    loL.output.connect(ap1); ap1.connect(ap2);
     loH.output.connect(miL.input); loH.output.connect(hiH.input);
-    const bands = [[loL.output, 0.03, 0.3], [miL.output, 0.012, 0.2], [hiH.output, 0.006, 0.12]].map(([src, att, rel]) => {
+    const BAND_OFFSETS = [0, -2, -8];
+    const bands = [[ap2, 0.03, 0.3], [miL.output, 0.012, 0.2], [hiH.output, 0.006, 0.12]].map(([src, att, rel]) => {
       const c = ctx.createDynamicsCompressor(), g = ctx.createGain();
       c.knee.value = 6; c.attack.value = att; c.release.value = rel;
       src.connect(c); c.connect(g); g.connect(output);
       nodes.push(c, g);
       return { c, g };
     });
-    nodes.push(...loL.nodes, ...loH.nodes, ...miL.nodes, ...hiH.nodes);
+    nodes.push(...loL.nodes, ...loH.nodes, ...miL.nodes, ...hiH.nodes, ap1, ap2);
     set = p => {
-      const now = ctx.currentTime, xl = Math.min(p.xlow, p.xhigh / 2), trim = compMakeupTrim(p.threshold, p.ratio);
+      const now = ctx.currentTime, xl = Math.min(p.xlow, p.xhigh / 2);
       loL.set(xl, now); loH.set(xl, now); [miL, hiH].forEach(f => f.set(p.xhigh, now));
+      tgt(ap1.frequency, p.xhigh, now, 0.02); tgt(ap2.frequency, p.xhigh, now, 0.02);
       [p.low, p.mid, p.high].forEach((gdb, i) => {
         const { c, g } = bands[i];
-        tgt(c.threshold, p.threshold, now, 0.02); tgt(c.ratio, p.ratio, now, 0.02);
-        tgt(g.gain, trim * dbLin(gdb), now, 0.02);
+        const bandT = Math.max(-60, p.threshold + BAND_OFFSETS[i]);
+        tgt(c.threshold, bandT, now, 0.02); tgt(c.ratio, p.ratio, now, 0.02);
+        tgt(g.gain, compMakeupTrim(bandT, p.ratio) * dbLin(gdb), now, 0.02);
       });
     };
   } else if (type === 'exciter') {
@@ -846,7 +850,11 @@ export function createEffect(ctx, type, params, env) {
     }
   } else if (type === 'transient') {
     input.disconnect(dry); dry.gain.value = 0;
-    if (ctx.__dspReady && typeof AudioWorkletNode !== 'undefined') {
+    if (ctx.__native && typeof ctx.createTransientShaper === 'function' && ctx.supports?.('transient')) {
+      const tr = ctx.createTransientShaper(), g = ctx.createGain();
+      input.connect(tr); tr.connect(g); g.connect(output); nodes.push(tr, g);
+      set = p => { const now = ctx.currentTime; tgt(tr.attackGainDb, p.attack * 9, now, 0.02); tgt(tr.sustainGainDb, p.sustain * 9, now, 0.02); tgt(g.gain, dbLin(p.gain), now, 0.02); };
+    } else if (ctx.__dspReady && typeof AudioWorkletNode !== 'undefined') {
       const tr = new AudioWorkletNode(ctx, 'pupitre-transient', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
       input.connect(tr); tr.connect(output); nodes.push(tr);
       set = p => { const now = ctx.currentTime; tr.parameters.get('attack').setValueAtTime(p.attack, now); tr.parameters.get('sustain').setValueAtTime(p.sustain, now); tr.parameters.get('output').setValueAtTime(dbLin(p.gain), now); };

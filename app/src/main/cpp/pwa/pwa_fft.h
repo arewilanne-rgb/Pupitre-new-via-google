@@ -76,18 +76,56 @@ public:
 private:
     void transform(cfloat* __restrict a) {
         const cfloat* __restrict tw = tw_.data();
-        for (int len = 2; len <= m_; len <<= 1) {
-            const int half = len >> 1, step = m_ / len;
+        int len = 4;
+        for (; len <= m_; len <<= 2) {
+            const int q = len >> 2, step = m_ / len;
             for (int i = 0; i < m_; i += len) {
-                for (int j = 0; j < half; ++j) {
-                    const float wr = tw[j * step].real(), wi = tw[j * step].imag();
-                    const float ur = a[i + j].real(), ui = a[i + j].imag();
-                    const float tr = a[i + j + half].real(), ti = a[i + j + half].imag();
-                    const float vr = tr * wr - ti * wi;
-                    const float vi = tr * wi + ti * wr;
-                    a[i + j] = cfloat(ur + vr, ui + vi);
-                    a[i + j + half] = cfloat(ur - vr, ui - vi);
+                for (int j = 0; j < q; ++j) {
+                    const cfloat w1 = tw[j * step];
+                    const cfloat w2 = tw[2 * j * step];
+                    const float w1r = w1.real(), w1i = w1.imag();
+                    const float w2r = w2.real(), w2i = w2.imag();
+
+                    const float a0r = a[i + j].real(), a0i = a[i + j].imag();
+                    const float a1r = a[i + j + q].real(), a1i = a[i + j + q].imag();
+                    const float a2r = a[i + j + 2 * q].real(), a2i = a[i + j + 2 * q].imag();
+                    const float a3r = a[i + j + 3 * q].real(), a3i = a[i + j + 3 * q].imag();
+
+                    const float u1r = a1r * w2r - a1i * w2i;
+                    const float u1i = a1r * w2i + a1i * w2r;
+                    const float u3r = a3r * w2r - a3i * w2i;
+                    const float u3i = a3r * w2i + a3i * w2r;
+
+                    const float x0r = a0r + u1r, x0i = a0i + u1i;
+                    const float x1r = a0r - u1r, x1i = a0i - u1i;
+                    const float y2r = a2r + u3r, y2i = a2i + u3i;
+                    const float y3r = a2r - u3r, y3i = a2i - u3i;
+
+                    const float x2r = y2r * w1r - y2i * w1i;
+                    const float x2i = y2r * w1i + y2i * w1r;
+                    const float x3r = y3r * w1r - y3i * w1i;
+                    const float x3i = y3r * w1i + y3i * w1r;
+
+                    a[i + j] = cfloat(x0r + x2r, x0i + x2i);
+                    a[i + j + 2 * q] = cfloat(x0r - x2r, x0i - x2i);
+                    // -i * (x3r, x3i) = (x3i, -x3r)
+                    a[i + j + q] = cfloat(x1r + x3i, x1i - x3r);
+                    a[i + j + 3 * q] = cfloat(x1r - x3i, x1i + x3r);
                 }
+            }
+        }
+        // Trailing radix-2 pass when m_ is an odd power of 2 (e.g. n = 512, 2048, 8192).
+        const int prevLen = len >> 1;
+        if (prevLen == m_) {
+            const int half = m_ >> 1;
+            for (int j = 0; j < half; ++j) {
+                const float wr = tw[j].real(), wi = tw[j].imag();
+                const float ur = a[j].real(), ui = a[j].imag();
+                const float tr = a[j + half].real(), ti = a[j + half].imag();
+                const float vr = tr * wr - ti * wi;
+                const float vi = tr * wi + ti * wr;
+                a[j] = cfloat(ur + vr, ui + vi);
+                a[j + half] = cfloat(ur - vr, ui - vi);
             }
         }
     }

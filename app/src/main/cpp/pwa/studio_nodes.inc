@@ -31,6 +31,8 @@ struct StudioDynamics final:StudioBase {
  StateVariable bands[2],keys[2];
  std::vector<float> history;
  int pos=0,silentFrames=0,settleFrames=1;
+ float kneeDb=0.f,peakBlend=0.35f;
+ std::atomic<float> lastGrDb{0.f};
  float cTh=1e9f,cRat=-1.f,cAtk=-1.f,cRel=-1.f,cHp=-1.f,cOpt=-1.f,cFreq=-1.f,cQ=-1.f,cRng=-1.f;
  float alpha=0.f,g=0.f,k=1.f,up=0.f,down=0.f,threshold=1.f,slope=0.f,floorGain=1.f;
  StudioDynamics(Engine& e,bool dynamic):StudioBase(e,dynamic?NodeType::Dynamic:NodeType::Pro,2,1),eq(dynamic),history(std::max(1,int(e.sampleRate*.01)),0),settleFrames(std::max(1,int(e.sampleRate*.5))){
@@ -43,11 +45,12 @@ struct StudioDynamics final:StudioBase {
   const int nch=std::min(2,in.channels);
   if(in.silent&&key.silent){
    silentFrames+=kQ;
-   if(silentFrames>=settleFrames&&env<1e-5f&&std::abs(gain-1.f)<1e-4f){o.setSilent(nch);return;}
+   if(silentFrames>=settleFrames&&env<1e-5f&&std::abs(gain-1.f)<1e-4f){lastGrDb.store(0.f,std::memory_order_relaxed);o.setSilent(nch);return;}
   }else{silentFrames=0;}
   o.channels=nch;o.silent=false;
   const float sr=eng.sampleRate,pTh=v(0),pRat=v(1),pAtk=v(2),pRel=v(3),pHp=v(4),pOpt=v(5),pFreq=v(6),pQ=v(7),pRng=v(8);
   const bool opt=pOpt>.5f, shelf=v(9)>.5f;
+  const float kDb=kneeDb,pBlend=peakBlend,rBlend=1.f-pBlend;
   if(pHp!=cHp){cHp=pHp;alpha=1-std::exp(-2*kPi*pHp/sr);}
   if(pFreq!=cFreq){cFreq=pFreq;g=std::tan(kPi*std::min(.45f,pFreq/sr));}
   if(pQ!=cQ){cQ=pQ;k=1/pQ;}
@@ -56,6 +59,7 @@ struct StudioDynamics final:StudioBase {
   if(pTh!=cTh){cTh=pTh;threshold=std::pow(10.f,pTh/20);}
   if(pRat!=cRat){cRat=pRat;slope=1-1/pRat;}
   if(pRng!=cRng){cRng=pRng;floorGain=std::pow(10.f,-pRng/20);}
+  float minGain=1.f;
   for(int i=0;i<kQ;i++){
    float pk=0;
    for(int c=0;c<std::min(2,key.channels);c++){
@@ -65,22 +69,33 @@ struct StudioDynamics final:StudioBase {
     pk=std::max(pk,std::abs(x));
    }
    power+=pk*pk-history[pos];history[pos]=pk*pk;if(++pos==int(history.size()))pos=0;
-   float level=.35f*pk+.65f*std::sqrt(std::max(0.f,power/history.size()));
+   const float level=pBlend*pk+rBlend*std::sqrt(std::max(0.f,power/history.size()));
    env+=(level-env)*(level>env?up:down*(opt?(env>threshold*2?1.5f:.29f):1));
-   float target=env<=threshold?1:std::pow(threshold/env,slope);
+   float target=1.f;
+   if(kDb<=.05f){
+    target=env<=threshold?1.f:std::pow(threshold/env,slope);
+   }else{
+    const float envDb=20.f*std::log10(std::max(1e-9f,env));
+    const float over=envDb-pTh,halfK=.5f*kDb;
+    if(over<=-halfK)target=1.f;
+    else if(over<halfK){const float d=over+halfK;target=std::pow(10.f,-slope*d*d/(40.f*kDb));}
+    else target=std::pow(10.f,-slope*over/20.f);
+   }
    if(eq)target=std::max(floorGain,target);
    gain+=(target-gain)*.07f;
+   if(gain<minGain)minGain=gain;
    for(int c=0;c<o.channels;c++){
     const float x=in.silent?0:in.ch[c][i];
     if(eq){auto& b=bands[c];b.tick(x,g,k);o.ch[c][i]=x+(gain-1)*(shelf?b.low:b.band);}
     else o.ch[c][i]=x*gain;
    }
   }
+  lastGrDb.store(minGain<.9999f?20.f*std::log10(std::max(1e-6f,minGain)):0.f,std::memory_order_relaxed);
  }
 };
 struct StudioRoom final:StudioBase {
  struct Line {
-  std::vector<float> buf;int pos=0;float low=0,phase=0,step=0;int delay=0;
+  std::vector<float> buf;int pos=0;float low=0,cs=1,sn=0,dcs=1,dsn=0;int delay=0;
   float read(float d){
    int a=int(d),j=pos-a;if(j<0)j+=buf.size();
    return buf[j]+(d-a)*(buf[j?j-1:buf.size()-1]-buf[j]);
@@ -96,7 +111,10 @@ struct StudioRoom final:StudioBase {
    auto& l=line[i];int n=int(sr*(.024+.0037*i));
    auto prime=[](int x){for(int i=2;i*i<=x;i++)if(x%i==0)return false;return true;};
    while(!prime(n))++n;
-   l.delay=n;l.buf.resize(n+int(sr*.001)+4);l.phase=.785398f*i;l.step=2*kPi*(.30+.07*i)/sr;
+   const float phase=.785398f*i,step=float(2*kPi*(.30+.07*i)/sr);
+   l.delay=n;l.buf.resize(n+int(sr*.001)+4);
+   l.cs=std::cos(phase);l.sn=std::sin(phase);
+   l.dcs=std::cos(step*kQ);l.dsn=std::sin(step*kQ);
    auto& d=ap[i/4][i%4];d.buf.resize(int(sr*(.0023+.00117*(i%4)+.00013*(i/4))));
   }
  }
@@ -112,10 +130,16 @@ struct StudioRoom final:StudioBase {
   }
   const float* feedback=cachedFeedback;
   float offset[8],inc[8];
+  const float invQ=1.f/float(kQ);
   for(int j=0;j<8;j++){
    auto& l=line[j];
-   offset[j]=depth*std::sin(l.phase);l.phase+=l.step*kQ;if(l.phase>2*kPi)l.phase-=2*kPi;
-   inc[j]=(depth*std::sin(l.phase)-offset[j])/kQ;
+   const float s0=l.sn;
+   const float ncs=l.cs*l.dcs-l.sn*l.dsn;
+   const float nsn=l.sn*l.dcs+l.cs*l.dsn;
+   const float renorm=1.5f-.5f*(ncs*ncs+nsn*nsn);
+   l.cs=ncs*renorm;l.sn=nsn*renorm;
+   offset[j]=depth*s0;
+   inc[j]=depth*(l.sn-s0)*invQ;
   }
   const float a=1-std::exp(-2*kPi*3500/sr);
   for(int i=0;i<kQ;i++){

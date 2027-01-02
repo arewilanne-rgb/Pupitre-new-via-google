@@ -224,17 +224,21 @@ Engine::~Engine() {
     delete static_cast<AuxStorage*>(auxStorage_);
 }
 
+static inline bool isMeteredDynamics(NodeType t) {
+    return t == NodeType::Compressor || t == NodeType::TruePeakLimiter || t == NodeType::Pro || t == NodeType::Dynamic;
+}
+
 void Engine::registerNode(Node* n) {
     if (n->id >= registry.size()) registry.resize(size_t(n->id) + 1, nullptr);
     registry[n->id] = n;
     ++liveCount_;
-    if (n->type == NodeType::Compressor) compressors.push_back(n);
+    if (isMeteredDynamics(n->type)) compressors.push_back(n);
 }
 
 void Engine::forget(uint32_t id) {
     if (id < registry.size() && registry[id]) {
         Node* n = registry[id];
-        if (n->type == NodeType::Compressor) {
+        if (isMeteredDynamics(n->type)) {
             for (size_t i = 0; i < compressors.size(); ++i) {
                 if (compressors[i] == n) {
                     compressors[i] = compressors.back();
@@ -543,6 +547,15 @@ std::vector<uint8_t> Engine::renderOfflineWav24(double durationSec, bool tpdfDit
     std::vector<float> interleaved(size_t(quanta) * kQ * 2, 0.f);
     renderQuanta(interleaved.data(), quanta);
     return encodeWav24Stereo(interleaved.data(), totalFrames, int(std::lround(sampleRate)), tpdfDither);
+}
+
+std::vector<float> Engine::renderOfflineFloat32(double durationSec) {
+    const int totalFrames = std::max(kQ, int(std::ceil(std::max(0.0, durationSec) * sampleRate)));
+    const int quanta = (totalFrames + kQ - 1) / kQ;
+    std::vector<float> interleaved(size_t(quanta) * kQ * 2, 0.f);
+    renderQuanta(interleaved.data(), quanta);
+    interleaved.resize(size_t(totalFrames) * 2);
+    return interleaved;
 }
 
 bool Engine::scheduleSeqStart(int64_t atFrame, uint32_t nodeId, double offset, double duration) {

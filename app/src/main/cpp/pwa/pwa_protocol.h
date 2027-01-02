@@ -21,6 +21,7 @@
 // 15 PERIODIC_WAVE   u32 node, u32 n, f32 real[n], f32 imag[n], u8 disableNormalization
 // 16 BUFFER_PART     u32 id, u16 channel, u32 offset, u32 n, f32[n]   (tampon créé sans données)
 // 17 METERS          u16 n, n × (u32 analyseur, u32 trames)   (3.29.25 : vu-mètres lus ensemble, voir analyserLevels)
+// 18 SEQ_START       u32 node, i64 atFrame, f64 offset, f64 duration (-1 = jusqu'au bout)   (batché -> séquenceur)
 // Nœud 16 VOICE (3.29.25) : paramètres 0 gain, 1 playbackRate, 2 detune, 3 fréquence et 4 Q du filtre passe-bas ;
 //   attributs 3 loop, 4 loopStart, 5 loopEnd, 12 filtre actif ; SET_BUFFER, START et STOP comme une source.
 #pragma once

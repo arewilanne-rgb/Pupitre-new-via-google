@@ -17,7 +17,7 @@ export function mappedVibrato(ctx,sources,spec,initial,start,stop,cleanup,anchor
   oscillator=ctx.createOscillator();depth=ctx.createGain();oscillator.type='sine';
   oscillator.frequency.value=settings.frequency;depth.gain.value=0;
   const at=Math.max(start,when),elapsed=Math.max(0,at-base);
-  if(elapsed&&ctx.createPeriodicWave){const phase=2*Math.PI*settings.frequency*elapsed;oscillator.setPeriodicWave(ctx.createPeriodicWave(new Float32Array([0,Math.sin(phase)]),new Float32Array([0,Math.cos(phase)]),{disableNormalization:true}));}
+  if(ctx.createPeriodicWave&&(elapsed||spec.phase!==0)){const phase=elapsed?2*Math.PI*settings.frequency*elapsed:(Number.isFinite(spec.phase)?spec.phase:Math.random()*2*Math.PI);oscillator.setPeriodicWave(ctx.createPeriodicWave(new Float32Array([0,Math.sin(phase)]),new Float32Array([0,Math.cos(phase)]),{disableNormalization:true}));}
   oscillator.connect(depth);for(const src of sources)depth.connect(src.detune);
   if(ampParam){ampDepth=ctx.createGain();ampDepth.gain.value=0;oscillator.connect(ampDepth);ampDepth.connect(ampParam);}
   oscillator.start(at);oscillator.stop(stop);

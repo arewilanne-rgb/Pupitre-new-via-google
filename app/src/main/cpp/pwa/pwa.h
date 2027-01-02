@@ -292,6 +292,8 @@ public:
     void renderPlanar(float* left, float* right, int frames);
     // 3.30.0 : export studio hors-ligne C++ WAV 24 bits PCM avec dithering TPDF.
     std::vector<uint8_t> renderOfflineWav24(double durationSec, bool tpdfDither = true);
+    // 5.9.2 : export studio hors-ligne C++ Float32 entrelacé sans écrêtage ni quantification.
+    std::vector<float> renderOfflineFloat32(double durationSec);
     // 3.30.0 : séquenceur C++ exact à l'échantillon près (jitter = 0 ms).
     bool scheduleSeqStart(int64_t atFrame, uint32_t nodeId, double offset = 0.0, double duration = -1.0);
     bool scheduleSeqStop(int64_t atFrame, uint32_t nodeId);

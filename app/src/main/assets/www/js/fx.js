@@ -225,6 +225,8 @@ export function createChain(ctx) {
   n.eqHigh.type = 'highshelf'; n.eqHigh.frequency.value = 7000;
   n.filter.type = 'lowpass'; n.filter.Q.value = 0.6; n.filter.frequency.value = 20000;
   n.shaper.oversample = '2x';
+  n.driveDryDelay = ctx.createDelay(0.05);
+  n.driveDryDelay.delayTime.value = 128 / (ctx.sampleRate || 48000);
   n.dTone.type = 'lowpass';
   n.chDelay.delayTime.value = 0.014;
   n.chLfo.frequency.value = 0.55;
@@ -248,12 +250,12 @@ export function createChain(ctx) {
   // et le compresseur tournaient même éteints.
   let wired = '', wireTimer = null;
   function wire(st) {
-    [n.input, n.eqHigh, n.filter, n.driveDry, n.driveWet, n.post, n.dry, n.chWet, n.dWet, n.rWet, n.mix, n.comp, n.makeup]
+    [n.input, n.eqHigh, n.filter, n.driveDryDelay, n.driveDry, n.driveWet, n.post, n.dry, n.chWet, n.dWet, n.rWet, n.mix, n.comp, n.makeup]
       .forEach(x => { try { x.disconnect(); } catch (_) { /* rien */ } });
     let last = n.input;
     if (st.eq) { last.connect(n.eqLow); last = n.eqHigh; }
     if (st.filter) { last.connect(n.filter); last = n.filter; }
-    if (st.drive) { last.connect(n.driveDry); last.connect(n.shaper); n.driveDry.connect(n.post); n.driveWet.connect(n.post); } else last.connect(n.post);
+    if (st.drive) { last.connect(n.driveDryDelay); n.driveDryDelay.connect(n.driveDry); last.connect(n.shaper); n.driveDry.connect(n.post); n.driveWet.connect(n.post); } else last.connect(n.post);
     n.post.connect(n.dry); n.dry.connect(n.mix);
     if (st.chorus) { n.post.connect(n.chDelay); n.chWet.connect(n.mix); }
     if (st.delay) { n.post.connect(n.dSend); n.dWet.connect(n.mix); if (st.reverb) n.dWet.connect(n.rSend); }

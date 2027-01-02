@@ -19,7 +19,8 @@ export async function freezeTrack(song,trackId,bpm,onProgress=()=>{}){
  const snapshot=structuredClone(original);snapshot.variant=snapshot.variant||getVariants()[snapshot.inst]||null;const one={...song,tracks:[{...snapshot,mute:false,solo:false}]},events=songEvents(one),end=Math.max(0,...events.map(e=>e.beat+e.dur));if(!end)throw Error('La piste ne contient aucune note');
  await syncBuses(one);events.push(...autoEvents(one,0,end));onProgress(.05);
  let buffer;
- try{buffer=await renderOffline(events,bpm,end,ensureAudio().sampleRate,songTimeMap(one,bpm),{mastering:[],raw:true,freeze:true});}finally{await syncBuses(song);}
+ globalThis.AndroidBridge?.keepAwake?.(true);
+ try{buffer=await renderOffline(events,bpm,end,ensureAudio().sampleRate,songTimeMap(one,bpm),{mastering:[],raw:true,freeze:true});}finally{globalThis.AndroidBridge?.keepAwake?.(false);await syncBuses(song);}
  onProgress(.6);const clips=[],skip=Math.round(.05*buffer.sampleRate),frames=buffer.length-skip,step=Math.floor((MAX_FILE-64)/8),ctx=ensureAudio();
  for(const pair of [0,2]){
   // A silent return needs no media file. Keep dry and wet stems separate to preserve master routing.
@@ -94,7 +95,8 @@ export async function prepareMix(song,bpm,{signature,onProgress=()=>{},isCurrent
  const end=Math.max(...events.map(e=>e.beat+e.dur));events.push(...autoEvents(src,0,end));
  await syncBuses(src);check();onProgress({phase:'render',ratio:.02});
  let buffer;
- try{buffer=await renderOffline(events,bpm,end,ensureAudio().sampleRate,songTimeMap(src,bpm),{mastering:null,prepared:true});}finally{await syncBuses(song);}
+ globalThis.AndroidBridge?.keepAwake?.(true);
+ try{buffer=await renderOffline(events,bpm,end,ensureAudio().sampleRate,songTimeMap(src,bpm),{mastering:null,prepared:true});}finally{globalThis.AndroidBridge?.keepAwake?.(false);await syncBuses(song);}
  check();
  const ctx=ensureAudio(),rate=buffer.sampleRate,skip=Math.round(.05*rate);
  // fin : dernier échantillon audible (−100 dBFS) + 50 ms

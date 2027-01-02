@@ -1,9 +1,10 @@
 // Table de mixage du DAW : une tranche par piste (fader, panoramique, mute, solo, vu-mètre) et le master.
 import { h, svg, ICONS, haptic } from '../ui.js';
-import { busLevel, masterLevel, setVolume, transport } from '../audio.js';
+import { busLevel, masterLevel, setBusParams, setVolume, transport } from '../audio.js';
 import { state, update, updateSettings, save } from '../state.js';
 import { inst } from '../instruments.js';
-import { syncBuses } from './engine.js';
+import { getFocus } from './engine.js';
+import { hasAuto, trackGain } from './song.js';
 import { openFxConsole } from '../fxui.js';
 import { openFxAudit } from './fx-audit-ui.js';
 import { openSendRoom, sendRoomLabel } from './send-room-ui.js';
@@ -65,7 +66,14 @@ export function mixerPanel({ onSelect } = {}) {
       const val = h('span', { class: 'mx-db mono' }, dB(t.vol));
       const meter = h('div', { class: 'mx-meter' }, h('span'));
       meters.push({ id: t.id, el: meter.firstChild });
-      const live = t;
+      let curVol = t.vol, curPan = t.pan || 0;
+      const applyStrip = () => {
+        const s = state.project.song, liveT = s.tracks.find(x => x.id === t.id) || t;
+        const vol = hasAuto(liveT, 'vol') ? 1 : curVol;
+        const f = getFocus();
+        const g = f && f.only ? (liveT.id === f.only ? vol : 0) : (trackGain(s, { ...liveT, vol }) > 0 ? vol : 0);
+        setBusParams(t.id, { gain: g, pan: curPan, frozen: !!liveT.freeze });
+      };
       el.append(h('section', { class: 'strip' + (t.mute ? ' muted' : '') + (t.solo ? ' solo' : ''), style: { '--tc': t.color } },
         h('button', { class: 'mx-name', onclick: () => onSelect && onSelect(t.id) }, h('b', {}, t.name), h('small', {}, t.type==='audio'?'Audio':I ? I.nom : '')),
         t.type !== 'audio' ? h('button', { class: 'mx-amb' + (presetLabel(t) ? ' on' : ''), title: 'Ambiance du son', onclick: () => openTonePanel(t.id, { onChange: () => draw() }) }, presetLabel(t) || 'Ambiance') : h('span', { class: 'mx-amb off' }, ''),
@@ -73,12 +81,12 @@ export function mixerPanel({ onSelect } = {}) {
         h('div', { class: 'mx-pan' },
           h('input', {
             type: 'range', min: '-1', max: '1', step: '0.05', value: t.pan || 0, class: 'range', id: 'pan-' + t.id, 'aria-label': 'Panoramique ' + t.name,
-            oninput: e => { e.target.nextSibling.textContent = panLabel(+e.target.value); syncBuses({ ...state.project.song, tracks: state.project.song.tracks.map(x => x.id === t.id ? { ...x, pan: +e.target.value } : x) }); },
-            onchange: e => { const v = +e.target.value; update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.pan = v; }); },
+            oninput: e => { curPan = +e.target.value; e.target.nextSibling.textContent = panLabel(curPan); applyStrip(); },
+            onchange: e => { const v = +e.target.value; curPan = v; update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.pan = v; }); },
           }),
           h('span', { class: 'mx-panval mono' }, panLabel(t.pan || 0))),
         h('div', { class: 'mx-body' },
-          fader(t.vol, v => { val.textContent = dB(v); syncBuses({ ...state.project.song, tracks: state.project.song.tracks.map(x => x.id === t.id ? { ...x, vol: v } : x) }); }, v => update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.vol = Math.round(v * 100) / 100; }), 'Volume ' + t.name),
+          fader(t.vol, v => { curVol = v; val.textContent = dB(v); applyStrip(); }, v => { curVol = v; update(pr => { const x = pr.song.tracks.find(y => y.id === t.id); if (x) x.vol = Math.round(v * 100) / 100; }); }, 'Volume ' + t.name),
           meter),
         val,
         h('div', { class: 'mx-ms' },

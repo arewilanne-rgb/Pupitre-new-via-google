@@ -62,7 +62,7 @@ import { altKey, sampleName, nearestKey, getSample, layerPartner, loadSample, pr
 import { prepareAssets, getBuffer } from './daw/assets.js';
 
 let ctx = null;
-let nativeGraph=false,nativeGraphFailed=false,nativeFallbackPending=false,nativeGraphError='';
+let nativeGraph=false,nativeGraphFailed=false,nativeFallbackPending=false,nativeGraphError='',recoverableRetries=0;
 const nativeFailureKey='pupitre.native-failures';
 let nativeFailures=[];
 try{const saved=JSON.parse(localStorage.getItem(nativeFailureKey)||'[]');if(Array.isArray(saved))nativeFailures=saved.filter(e=>e&&typeof e.error==='string').slice(-8);}catch(_){}
@@ -75,13 +75,17 @@ function rememberNativeFailure(detail){
 }
 export function setNativeGraph(on){
   const value=!!on;if(value===nativeGraph&&!nativeGraphFailed)return;
-  nativeGraph=value;nativeGraphFailed=false;nativeGraphError='';
+  nativeGraph=value;nativeGraphFailed=false;nativeGraphError='';recoverableRetries=0;
   if(ctx&&!offline&&!rec)resetContext();
 }
 export function nativeGraphInfo(){return {requested:nativeGraph,available:nativeEngineAvailable(),active:!!ctx?.__native,failed:nativeGraphFailed,error:nativeGraphError,lastFailure:nativeFailures.at(-1)||null,failures:nativeFailures.map(e=>({...e,snapshot:{...e.snapshot}}))};}
 function graphFailure(c,detail){
   if(ctx!==c||offline||nativeGraphFailed)return;
-  if(!detail?.recoverable)nativeGraphFailed=true;
+  if(detail?.recoverable){
+    if(++recoverableRetries>3)nativeGraphFailed=true;
+  }else{
+    nativeGraphFailed=true;
+  }
   nativeGraphError=String(detail?.error||'Le flux natif a été interrompu.');
   const failure=rememberNativeFailure(detail);
   const resumeSnap=!rec&&transport.playing&&transport.lastPlayArgs?{beat:transport.absolutePosition(),args:transport.lastPlayArgs}:null;
@@ -378,7 +382,7 @@ export function hallInfo() { return { mode: stageMode, ready: !!(ctx && hallRead
 function resetStageZones() {
   const set = ctx && stageZoneSets.get(ctx);
   if (set) { set.forEach(z => {z?.width?.stop();z?.nodes.forEach(n => { try { n.disconnect(); } catch (_) { /* déjà */ } });}); stageZoneSets.delete(ctx); }
-  Object.entries(buses).forEach(([id, b]) => { if (b.stage) { Object.values(b.stage.sends).forEach(g => { try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } }); b.stage.sends = {}; b.stage.key = ''; } wireStage(b, id); });
+  Object.entries(buses).forEach(([id, b]) => { if (b.stage) { const sendSrc = b.stage.distDelay || b.tap; Object.values(b.stage.sends).forEach(g => { try { sendSrc.disconnect(g); } catch (_) { /* rien */ } try { b.tap.disconnect(g); } catch (_) { /* rien */ } try { g.disconnect(); } catch (_) { /* rien */ } }); b.stage.sends = {}; b.stage.key = ''; } wireStage(b, id); });
 }
 // 3.17.8 : pupitres de cordes. Les échantillons de violons (Ensemble comme Chambre) sont des pupitres entiers,
 // enregistrés en mono. Un vibrato commun ajouté à tout le son (3.17.7) les faisait sonner comme un seul violoniste
@@ -1559,10 +1563,14 @@ function pollHeadroom() {
   if (safety.comp) {
     headWorst = Math.max(headWorst, -(safety.comp.reduction || 0));
   } else if (safety.nativeTp && (transport.playing || active.size > 0)) {
-    const mastered = activeMastering().some(f => f.on !== false && f.type === 'mlimit');
-    const effPeak = masterLevel() * dbLinA(headDb + activeMonitorMakeupDb(mastered));
-    const thresh = mastered ? 0.92 : 0.82;
-    if (effPeak > thresh) headWorst = Math.max(headWorst, 20 * Math.log10(effPeak / thresh));
+    if (typeof safety.input?.reduction === 'number') {
+      headWorst = Math.max(headWorst, -(safety.input.reduction || 0));
+    } else {
+      const mastered = activeMastering().some(f => f.on !== false && f.type === 'mlimit');
+      const effPeak = masterLevel() * dbLinA(headDb + activeMonitorMakeupDb(mastered));
+      const thresh = mastered ? 0.92 : 0.82;
+      if (effPeak > thresh) headWorst = Math.max(headWorst, 20 * Math.log10(effPeak / thresh));
+    }
   } else {
     return; // garde-fou en worklet : mesure envoyée avec la charge
   }
@@ -1578,7 +1586,7 @@ function pollRenderLoad() {
 }
 // { now, avg, peak } en fraction du temps réel (null tant que rien n'a été mesuré)
 export function renderLoad() {
-  if(ctx?.__native&&!offline){const s=ctx.engineStats();return {now:s.load??null,avg:s.load??null,peak:null,estimated:false,contextId:contextId(ctx),source:'native',xruns:s.xruns??null};}
+  if(ctx?.__native&&!offline){const s=ctx.engineStats();return {now:s.load??null,avg:s.load??null,peak:null,estimated:false,contextId:contextId(ctx),source:'native',xruns:s.xruns??null,reconnects:s.reconnects??0};}
   const r = x => x == null ? null : Math.round(x * 1000) / 1000;
   return { now: r(loadState.now), avg: r(loadState.avg), peak: r(loadState.peak), polls: loadState.polls, contextId: loadState.contextId, estimated: true };
 }
@@ -2297,17 +2305,19 @@ export function ensureAudio() {
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = null;
     ctxHint = wantedHint();
-    const options={latencyHint:ctxHint,...(tabletProfile?{sampleRate:48000}:{})};
+    const nativeOpts={latencyHint:ctxHint};
+    const webOpts={latencyHint:ctxHint,...(tabletProfile?{sampleRate:48000}:{})};
     if(nativeGraph&&!nativeGraphFailed&&nativeEngineAvailable()){
-      try{ctx=new NativeAudioContext(options);}catch(e){nativeGraphFailed=true;nativeGraphError=String(e.message||e);}
+      try{ctx=new NativeAudioContext(nativeOpts);}catch(e){nativeGraphFailed=true;nativeGraphError=String(e.message||e);}
     }
-    if(!ctx){try{ctx=new AC(options);}catch(_){ctx=new AC();}}
+    if(!ctx){try{ctx=new AC(webOpts);}catch(_){ctx=new AC();}}
     const native=ctx;
     if(native.__native)native.addEventListener('enginefailure',e=>queueMicrotask(()=>graphFailure(native,e.detail)));
     clockHealth.reset(contextId(ctx));
     try{build();}catch(e){
       if(!ctx.__native)throw e;const broken=ctx;ctx=null;nativeGraphFailed=true;nativeGraphError=String(e.message||e);safeCloseContext(broken);return ensureAudio();
     }
+    if(ctx.__native)recoverableRetries=0;
     const c = ctx;
     loadDsp(c).then(ok => { if (ok && ctx === c && c.state !== 'closed' && !offline) upgradeOutput(); });
   }
@@ -3387,9 +3397,23 @@ function voiceBankGain(name,v){
 }
 function playRecordedTransition(v,s,name,midi,t,dur,vel,opts){
  const r=s.region,tail=getSample(name,r.tailId,true);if(!tail)throw Error('Tenue du legato non préchargée');
- const sh=opts.shape||{},rate=2**(((midi-r.root)*100+(r.tune||0))/1200),tr=tail.region,tailRate=2**(((midi-tr.root)*100+(tr.tune||0))/1200),a=ctx.createGain(),b=ctx.createGain(),source=ctx.createBufferSource(),target=ctx.createBufferSource();source.buffer=s.buf;source.playbackRate.value=rate;target.buffer=tail.buf;target.playbackRate.value=tailRate;source.connect(a);target.connect(b);a.connect(v.out);b.connect(v.out);
- const clip=s.buf.duration/rate,fade=Math.min(.04,clip*.18),join=Math.max(.02,clip-fade-.02),offset=Math.min(tail.buf.duration*.25,.15),use=dur>join&&Math.abs(midi-tr.root)<=3,tailEnd=join+(tail.buf.duration-offset)/tailRate;
- a.gain.setValueAtTime(1,t);b.gain.setValueAtTime(0,t);if(use){a.gain.setValueAtTime(1,t+join);a.gain.linearRampToValueAtTime(0,t+join+fade);b.gain.setValueAtTime(0,t+join);b.gain.linearRampToValueAtTime(r.tailGain||1,t+join+fade);target.start(t+join,offset);}
+ const sh=opts.shape||{},rate=2**(((midi-r.root)*100+(r.tune||0))/1200),tr=tail.region,tailRate=2**(((midi-tr.root)*100+(tr.tune||0))/1200),a=ctx.createGain(),b=ctx.createGain(),source=ctx.createBufferSource(),target=ctx.createBufferSource();source.buffer=s.buf;source.playbackRate.value=rate;target.buffer=tail.buf;target.playbackRate.value=tailRate;
+ if(tr.loopStart!=null&&tr.loopEnd>tr.loopStart&&tr.loopMode!=='one_shot'){target.loop=true;target.loopStart=tr.loopStart/tail.buf.sampleRate;target.loopEnd=Math.min(tail.buf.duration,tr.loopEnd/tail.buf.sampleRate);}
+ source.connect(a);target.connect(b);a.connect(v.out);b.connect(v.out);
+ const clip=s.buf.duration/rate,fade=Math.min(.04,clip*.18),join=Math.max(.02,clip-fade-.02),offset=Math.min(tail.buf.duration*.25,.15),use=dur>join&&Math.abs(midi-tr.root)<=3,tailEnd=target.loop?Infinity:join+(tail.buf.duration-offset)/tailRate;
+ a.gain.setValueAtTime(1,t);b.gain.setValueAtTime(0,t);
+ if(use){
+  const tg=r.tailGain||1;
+  if(fade>.001){
+   const cOut=new Float32Array(33),cIn=new Float32Array(33);
+   for(let i=0;i<=32;i++){const u=i/32;cOut[i]=Math.cos(u*Math.PI/2);cIn[i]=tg*Math.sin(u*Math.PI/2);}
+   try{a.gain.setValueCurveAtTime(cOut,t+join,fade);b.gain.setValueCurveAtTime(cIn,t+join,fade);}
+   catch(_){a.gain.setValueAtTime(1,t+join);a.gain.linearRampToValueAtTime(0,t+join+fade);b.gain.setValueAtTime(0,t+join);b.gain.linearRampToValueAtTime(tg,t+join+fade);}
+  }else{
+   a.gain.setValueAtTime(1,t+join);a.gain.linearRampToValueAtTime(0,t+join+fade);b.gain.setValueAtTime(0,t+join);b.gain.linearRampToValueAtTime(tg,t+join+fade);
+  }
+  target.start(t+join,offset);
+ }
  const peak=.75*velocityGain(vel,{ampVelTrack:r.ampVelTrack??100})*10**((r.volume||0)/20)*(sh.gain||1)*voiceBankGain(name,v)*(opts.importTrim??1),release=Math.max(.008,(r.release||.08)*(sh.rel||1)),off=t+dur,g=v.out.gain,valueAt=when=>when<t?0:peak*Math.min(1,(when-t)/.008);v.envelopeAt=valueAt;g.value=0;g.setValueAtTime(0,t);g.linearRampToValueAtTime(peak,t+.008);g.setValueAtTime(valueAt(off),off);g.setTargetAtTime(0,off,release/3);source.start(t);const end=Math.min(t+(use?tailEnd:clip),off+release*1.8);fadeVoiceEnd(g,t,end,when=>when<off?valueAt(when):valueAt(off)*Math.exp(-(when-off)/(release/3)));v.cleanup=[a,b];
  v.liveRelease=now=>{if(g.cancelAndHoldAtTime)g.cancelAndHoldAtTime(now);else{g.cancelScheduledValues(now);g.setValueAtTime(valueAt(now),now);}g.setTargetAtTime(0,now,release/3);fadeVoiceEnd(g,now,Math.min(v.end,now+release*1.8),when=>valueAt(now)*Math.exp(-(when-now)/(release/3)));for(const n of use?[source,target]:[source])try{n.stop(now+release*1.8);}catch(_){}v.end=Math.min(v.end,now+release*1.8);};
  if(!use){target.disconnect();b.disconnect();}finish(v,use?[source,target]:[source],end+.005);source.stop(Math.min(end,use?t+join+fade:t+clip));if(use)target.stop(end);
@@ -3678,7 +3702,9 @@ function playMappedVoice(v,s,name,midi,t,dur,vel,opts){
    sameBusNotes=Math.max(1,seen.size);
   }
   const polyTrim=faithfulPlayback()?1:polyDensityGain(sameBusNotes,importedBank);
-  const peak=.75*velocity*(gesture?.gain??1)*10**((r.volume||0)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1)*polyTrim;
+  const ampKtDb=r.ampKeytrack?(midi-(r.ampKeycenter??60))*r.ampKeytrack:0;
+  const ampRandDb=r.ampRandom?(Math.random()*2-1)*0.5*r.ampRandom:0;
+  const peak=.75*velocity*(gesture?.gain??1)*10**(((r.volume||0)+ampKtDb+ampRandDb)/20)*(shape.gain||1)*(liveMicGain?1:ctlv?ctlv.gain:1)*voiceBankGain(name,v)*(opts.importTrim??1)*(opts.releaseGain??1)*polyTrim;
   const wasAutoTrimmed=keepTrim&&!!(r.autoTrimmed||s.autoTrimmed||autoTrimSec>0);
   const vClamped=Math.max(0,Math.min(1,vel));
   const velAttackOffset=((r.vel2?.attack??r.vel2attack)||0)*vClamped;
@@ -4749,7 +4775,11 @@ function trySample(v, instId, midi, t, dur, vel, opts, fallback = null) {
   if(sampleMeta(name)?.mapped)attachReleaseEvent(v,name,instId,midi,t,dur,vel,opts);
   if(!v.selection&&sampleMeta(name)?.mapped){
     if(!opts.trigger&&setSampleKeyswitch(name,midi)){dropVoice(v);return true;}
-    const selected=selectRegions(name,midi,vel/(opts.velK||1),{...opts,bankControls:trackControls[opts.bus]});
+    let prevVoice=null;
+    const busList=busVoices.get(v.busId)||active;
+    for(const x of busList){if(x!==v&&!x.cancelled&&x.busId===v.busId&&x.instId===instId&&Number.isFinite(x.midi)&&x.midi!==midi&&(x.scheduledStart??Infinity)<t&&(x.releasedAt!=null?x.releasedAt>=t-.03:(x.noteOff??x.end)>=t-.06)&&(!prevVoice||x.scheduledStart>prevVoice.scheduledStart))prevVoice=x;}
+    const isLegato=!!(opts.legato||opts.art==='leg'||prevVoice),fromMidi=prevVoice?.midi;
+    const selected=selectRegions(name,midi,vel/(opts.velK||1),{...opts,isLegato,fromMidi,bankControls:trackControls[opts.bus]});
     if(selected.length&&!faithfulPlayback()&&performanceOn()&&!opts.trigger&&!opts.reverse&&!opts.stac&&!opts.pizz&&!opts.trem&&!opts._releaseSample&&
        !pe.recordedLegato&&!selected.some(r=>r.decentChoke||r.recordedInterval||r.loopMode==='one_shot')&&
        ['sustain','choir','wind','organ'].includes(pe.importRole)){
@@ -5521,7 +5551,8 @@ function shouldSkipNativeBounce(options, lengthBeats, bpm, sampleRate, map) {
   // never run synchronous blocking JNI NativeBounce there.
   if (typeof options.yieldWhile === 'function') return true;
   const sec = map ? map.bt(lengthBeats) : lengthBeats * 60 / bpm;
-  if (Number.isFinite(sec) && sec * sampleRate > 48000 * 90) return true;
+  const maxFrames = globalThis.window?.PupitreEngine?.engineRenderOfflineFloat32 ? 48000 * 180 : 48000 * 90;
+  if (Number.isFinite(sec) && sec * sampleRate > maxFrames) return true;
   return false;
 }
 export function renderOffline(...args){
@@ -5529,7 +5560,7 @@ export function renderOffline(...args){
  const job=offlineQueue.then(async()=>{const state=captureSamplePlaybackState(),previous=performanceSettings();configurePerformance(requested);resetRoundRobin();try{
    const options=args[5]||{},bridge=globalThis.window?.PupitreEngine;
    const sr=args[3]??44100,map=args[4]??null;
-   if((options.native24||options.freeze)&&bridge?.engineRenderOfflineWav24&&nativeEngineAvailable()&&!shouldSkipNativeBounce(options,args[2],args[1],sr,map)){
+   if((options.native24||options.freeze||options.exporting)&&(bridge?.engineRenderOfflineFloat32||bridge?.engineRenderOfflineWav24)&&nativeEngineAvailable()&&!shouldSkipNativeBounce(options,args[2],args[1],sr,map)){
      try{
        const params=[args[0],args[1],args[2],sr,map];
        const run=pair=>performOffline(...params,{...options,nativeBridge:bridge,pair});
@@ -5602,7 +5633,8 @@ async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map 
   const stream=!!(streamJob&&nativeBridge?.engineStreamBegin&&globalThis.AndroidBridge?.beginExport);
   if(!stream&&seconds*sampleRate*(freeze?4:2)*4>memCap*1024*1024)throw Error('Rendu trop long pour la limite mémoire de '+memCap+' Mio. Réduis sa durée.');
   const OAC=window.OfflineAudioContext||window.webkitOfflineAudioContext;
-  if(nativeBridge&&!stream&&seconds*sampleRate>48000*90)throw Error('Durée excessive pour un lot Android');
+  const maxNativeFrames = nativeBridge?.engineRenderOfflineFloat32 ? 48000 * 180 : 48000 * 90;
+  if(nativeBridge&&!stream&&seconds*sampleRate>maxNativeFrames)throw Error('Durée excessive pour un lot Android');
   const off=nativeBridge?new NativeBounce(Math.ceil(seconds*sampleRate),sampleRate,nativeBridge):new OAC(freeze?4:2,Math.ceil(seconds*sampleRate),sampleRate);
   await prepareAssets([...new Set(events.filter(e=>e.audio).map(e=>e.audio.assetId))],off);
   await prepareTempo(events,off);
@@ -5667,6 +5699,21 @@ async function performOffline(events, bpm, lengthBeats, sampleRate = 44100, map 
 // Passe un rendu (sans mastering) dans une chaîne de mastering, hors ligne : bien plus rapide que de
 // rejouer tout l'orchestre. Le résultat correspond à l'export du morceau avec cette chaîne.
 export async function masterBuffer(buffer, list, bpm = currentBpm) {
+  const bridge = globalThis.window?.PupitreEngine;
+  if (nativeEngineAvailable() && bridge?.engineRenderOfflineFloat32 && buffer.length <= buffer.sampleRate * 180) {
+    try {
+      const off = new NativeBounce(buffer.length, buffer.sampleRate, bridge);
+      const src = off.createBufferSource(); src.buffer = buffer;
+      let node = src;
+      (list || []).filter(f => f.on !== false).forEach(f => { const fx = createEffect(off, f.type, f.params, { bpm: () => bpm }); node.connect(fx.input); node = fx.output; });
+      const saved = ctx; ctx = off;
+      let guard;
+      try { guard = makeSafety(); guard.apply(true); } finally { ctx = saved; }
+      node.connect(guard.input); guard.output.connect(off.destination);
+      src.start(0);
+      return await off.startRendering();
+    } catch (_) { /* repli WebAudio */ }
+  }
   const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   const off = new OAC(2, buffer.length, buffer.sampleRate);
   await loadDsp(off);

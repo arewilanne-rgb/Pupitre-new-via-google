@@ -54,7 +54,7 @@ import java.io.File
  * natives : vibrations, enregistrement et partage des fichiers MIDI.
  */
 class MainActivity : ComponentActivity() {
-    private val nativeEngine = NativeEngine()
+    private lateinit var nativeEngine: NativeEngine
 
     private lateinit var webView: WebView
     private lateinit var bankScanner: BankFolderScanner
@@ -163,6 +163,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        nativeEngine = NativeEngine(cacheDir)
         webView.addJavascriptInterface(Bridge(this), "AndroidBridge")
         // 3.29.38 : moteur audio natif, comme dans la version construite sans Gradle (sans bibliothèque native, il se
         // déclare indisponible et la WebView garde son moteur)
@@ -196,6 +197,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         // Coupe la musique quand l'appli passe en arrière-plan
         webView.evaluateJavascript("window.pupitrePause && window.pupitrePause()", null)
+        if (::nativeEngine.isInitialized) nativeEngine.engineSuspend(true)
         webView.onPause()
         super.onPause()
     }
@@ -203,6 +205,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        if (::nativeEngine.isInitialized) nativeEngine.engineSuspend(false)
         webView.evaluateJavascript("window.pupitreResume && window.pupitreResume()", null)
     }
 
@@ -234,18 +237,51 @@ class MainActivity : ComponentActivity() {
         webView.post { webView.evaluateJavascript(js, null) }
     }
 
-    // 3.29.40 : messages MIDI regroupés en une seule tâche d'interface tant que la précédente n'a pas vidé le tampon
-    private val midiPending = StringBuilder()
+    // 3.29.40 / 5.9.2 : messages MIDI regroupés avec coalescing des messages continus (CC, pitch-bend, aftertouch)
+    // sans jamais franchir de barrière d'ordre (Note On/Off, CC64, CC >= 120).
+    private val midiLock = Any()
+    private val midiPending = ArrayList<IntArray>()
     private var midiPosted = false
-    private fun queueMidi(js: String) {
-        synchronized(midiPending) {
-            midiPending.append(js)
+
+    private fun isCoalescableMidi(st: Int, d1: Int): Boolean {
+        val type = st and 0xF0
+        return type == 0xA0 || type == 0xD0 || type == 0xE0 || (type == 0xB0 && d1 != 64 && d1 < 120)
+    }
+
+    private fun midiCoalesceKey(st: Int, d1: Int): Int {
+        val type = st and 0xF0
+        return if (type == 0xD0 || type == 0xE0) (st shl 8) else ((st shl 8) or (d1 and 0x7F))
+    }
+
+    private fun queueMidiMessage(st: Int, d1: Int, d2: Int) {
+        synchronized(midiLock) {
+            if (isCoalescableMidi(st, d1)) {
+                val key = midiCoalesceKey(st, d1)
+                for (i in midiPending.size - 1 downTo 0) {
+                    val prev = midiPending[i]
+                    if (!isCoalescableMidi(prev[0], prev[1])) break
+                    if (midiCoalesceKey(prev[0], prev[1]) == key) {
+                        prev[1] = d1
+                        prev[2] = d2
+                        return
+                    }
+                }
+            }
+            midiPending.add(intArrayOf(st, d1, d2))
             if (midiPosted) return
             midiPosted = true
         }
         webView.post {
-            val batch = synchronized(midiPending) { midiPosted = false; midiPending.toString().also { midiPending.setLength(0) } }
-            if (batch.isNotEmpty()) webView.evaluateJavascript(batch, null)
+            val batch = synchronized(midiLock) {
+                midiPosted = false
+                if (midiPending.isEmpty()) return@post
+                ArrayList(midiPending).also { midiPending.clear() }
+            }
+            val out = StringBuilder(batch.size * 44)
+            for (m in batch) {
+                out.append("window.pupitreMidi&&window.pupitreMidi(${m[0]},${m[1]},${m[2]});")
+            }
+            if (out.isNotEmpty()) webView.evaluateJavascript(out.toString(), null)
         }
     }
 
@@ -259,11 +295,9 @@ class MainActivity : ComponentActivity() {
                 val parser = MidiStreamParser()
                 port.connect(object : MidiReceiver() {
                     override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
-                        val out = StringBuilder()
                         parser.feed(msg, offset, count) { st, d1, d2 ->
-                            out.append("window.pupitreMidi&&window.pupitreMidi($st,$d1,$d2);")
+                            queueMidiMessage(st, d1, d2)
                         }
-                        if (out.isNotEmpty()) queueMidi(out.toString())
                     }
                 })
             }
@@ -312,7 +346,7 @@ class MainActivity : ComponentActivity() {
         midiDevices.clear()
         bankScanner.dispose()
         studioFiles.dispose()
-        nativeEngine.engineStop()
+        if (::nativeEngine.isInitialized) nativeEngine.engineStop()
         webView.removeJavascriptInterface("PupitreEngine")
         webView.removeJavascriptInterface("AndroidBridge")
         webView.destroy()
@@ -355,6 +389,15 @@ class MainActivity : ComponentActivity() {
         /** "bluetooth", "wired" ou "speaker" : où sort le son en ce moment. */
         @JavascriptInterface
         fun audioRoute(): String = activity.audioRoute()
+
+        /** Taux d'échantillonnage et taille de tampon natifs rapportés par AudioManager. */
+        @JavascriptInterface
+        fun audioOutputInfo(): String {
+            val am = activity.audioManager ?: (activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+            val sr = am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull() ?: 0
+            val fpb = am?.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull() ?: 0
+            return "{\"sampleRate\":$sr,\"framesPerBuffer\":$fpb,\"route\":${activity.jsString(activity.audioRoute())}}"
+        }
 
         /** "landscape" pour le studio (DAW), "portrait" pour l'École (les tablettes restent en paysage), "auto" pour suivre le capteur. */
         @JavascriptInterface

@@ -19,6 +19,14 @@ function fmtTime(sec) {
 
 export function masteringOf(song) { return song.mastering || { on: true, preset: '', target: -14, fx: [] }; }
 export function masteringCount(song) { const m = song.mastering; return m && m.on !== false ? (m.fx || []).filter(f => f.on !== false).length : 0; }
+export function activeCeiling(m) {
+  const fx = m?.fx || [];
+  for (let i = fx.length - 1; i >= 0; i--) {
+    const f = fx[i];
+    if (f && f.on !== false && (f.type === 'mlimit' || f.type === 'studiolimit') && Number.isFinite(f.params?.ceiling)) return f.params.ceiling;
+  }
+  return -1;
+}
 
 // opts : { renderRaw() → Promise<AudioBuffer> (morceau avant mastering), process(buffer, chaîne) → Promise<AudioBuffer>, togglePlay() }
 export function openMasteringSheet(opts = {}) {
@@ -60,9 +68,9 @@ export function openMasteringSheet(opts = {}) {
     const tick = () => {
       const L = loudnessMeter();
       if (!L || !meterEls || !meterEls.box.isConnected) return;
-      const r = L.read(), t = read().target ?? -14;
+      const r = L.read(), t = read().target ?? -14, ceil = activeCeiling(read());
       const set = (k, v, bad) => { const el = meterEls.box.querySelector(`[data-k="${k}"]`); if (el) { el.textContent = fmtLufs(v); el.classList.toggle('bad', !!bad); } };
-      set('m', r.momentary); set('s', r.short); set('i', r.integrated); set('p', r.peak > -100 ? r.peak : -Infinity, r.peak > -0.9);
+      set('m', r.momentary); set('s', r.short); set('i', r.integrated); set('p', r.peak > -100 ? r.peak : -Infinity, r.peak > ceil + 0.1);
       const pos = v => Math.max(0, Math.min(100, (v + 36) / 30 * 100)); // échelle −36 … −6 LUFS
       meterEls.gauge.firstChild.style.width = (Number.isFinite(r.short) ? pos(r.short) : 0) + '%';
       meterEls.gauge.firstChild.classList.toggle('over', Number.isFinite(r.short) && r.short > t + 1);
@@ -156,7 +164,7 @@ export function openMasteringSheet(opts = {}) {
         const processed = m.on !== false && (m.fx || []).some(f => f.on !== false) && opts.process
           ? await opts.process(raw, m.fx)
           : raw;
-        lastFullVerify = verifyFullMaster(processed, { target, ceiling: -1, blockSeconds: 4 });
+        lastFullVerify = verifyFullMaster(processed, { target, ceiling: activeCeiling(m), blockSeconds: 4 });
         haptic(lastFullVerify.passed ? 'success' : 'tap');
         toast(lastFullVerify.passed
           ? `Vérification intégrale OK (${fmtLufs(lastFullVerify.lufs)} LUFS, crête ${fmtLufs(lastFullVerify.truePeak)} dBTP)`
@@ -170,7 +178,7 @@ export function openMasteringSheet(opts = {}) {
       busy = true; status = 'Analyse…'; draw();
       try {
         const target = read().target ?? -14;
-        const res = await autoMaster(opts.renderRaw, opts.process, target, s => { status = s; const b = body.querySelector('.mst-auto'); if (b) b.lastChild.textContent = s; }, { fullVerify: true, ceiling: -1 });
+        const res = await autoMaster(opts.renderRaw, opts.process, target, s => { status = s; const b = body.querySelector('.mst-auto'); if (b) b.lastChild.textContent = s; }, { fullVerify: true, ceiling: activeCeiling(read()) });
         const lim = res.chain.find(f => f.type === 'mlimit');
         res.note = res.capped ? `Pour rester propre (sans grésillement ni son écrasé), le volume s'arrête à ${fmtLufs(res.after.lufs)} LUFS : ton morceau a de grands écarts de nuances. Monte le volume du téléphone, ou rapproche les nuances dans le mixage pour aller plus fort.`
           : lim && lim.params.gain >= 12 ? 'Le limiteur travaille beaucoup pour atteindre ce volume : si tu entends le son « pomper » ou s\'écraser, choisis « Nuancé ».'

@@ -2654,8 +2654,11 @@ export function renderDaw(root, { go }) {
   // « Exporter en WAV (masterisé) ») ; fenêtre de suivi : étape, barre d'avancement, temps écoulé, résultat ou erreur.
   function exportWav(){sheet('Export WAV',(body,close)=>{
     const mastered=masteringCount(song())>0;
-    const rate=h('select',{class:'field'},[44100,48000,96000].map(r=>h('option',{value:r,selected:r===48000},r+' Hz'))),fmt=h('select',{class:'field'},h('option',{value:'24'},'PCM 24 bits'),h('option',{value:'32'},'32 bits flottants'),h('option',{value:'16'},'PCM 16 bits')),
-      originals=h('input',{type:'checkbox',checked:true}),dither=h('input',{type:'checkbox',checked:false});
+    const rate=h('select',{class:'field'},[44100,48000,96000].map(r=>h('option',{value:r,selected:r===48000},r+' Hz'))),
+      dither=h('input',{type:'checkbox',checked:false}),
+      fmt=h('select',{class:'field',onchange:()=>{dither.checked=+fmt.value===16;}},h('option',{value:'24'},'PCM 24 bits'),h('option',{value:'32'},'32 bits flottants'),h('option',{value:'16'},'PCM 16 bits')),
+      originals=h('input',{type:'checkbox',checked:true});
+    dither.checked=+fmt.value===16;
     let mode=mastered?'master':'finish';
     const modes=[mastered?{value:'master',label:'Masterisé'}:{value:'finish',label:'Finition automatique'},{value:'raw',label:'Mixage brut'}];
     const help=h('p',{class:'fine'});const explain=()=>{help.textContent=mode==='master'?'Ton mastering ('+masteringCount(song())+' module'+(masteringCount(song())>1?'s':'')+') puis le limiteur de sécurité : le même son qu’à l’écoute.':mode==='finish'?'La finition automatique de Pupitre (égaliseur doux, colle, volume vers −14 LUFS), comme à l’écoute.':'Sans mastering, sans finition ni limiteur, sans normalisation : pour finir dans Cubase. Les crêtes au-delà de 0 dBFS demandent le 32 bits flottants.';};explain();
@@ -2677,6 +2680,7 @@ export function renderDaw(root, { go }) {
     let closeSheet=()=>{};
     sheet(mode==='master'?'Export WAV masterisé':'Export WAV',(body,close)=>{closeSheet=close;body.append(title,bar,info,actions);});
     const timer=setInterval(()=>{if(!finished)paint();},1000);
+    globalThis.AndroidBridge?.keepAwake?.(true);
     (async()=>{let s=null;try{
       s=sourceSongForExport(originals);await syncBuses(s);
       const ev=songEvents(s).concat(audioEvents(s,state.project.bpm));if(!ev.length)throw Error('Aucun son à exporter : le morceau est vide ou toutes les pistes sont muettes.');
@@ -2693,7 +2697,7 @@ export function renderDaw(root, { go }) {
       actions.replaceChildren(h('button',{class:'btn primary',onclick:()=>closeSheet()},'Fermer'));toast('WAV exporté : '+name,'gold');
     }catch(e){finished=true;bar.value=0;title.textContent='Export impossible ('+(PHASES[phase]||phase)+')';info.textContent=(e&&e.message)||'Rendu audio impossible sur cet appareil';
       actions.replaceChildren(h('button',{class:'btn',onclick:()=>closeSheet()},'Fermer'));}
-    finally{clearInterval(timer);syncBuses(song());}})();
+    finally{clearInterval(timer);globalThis.AndroidBridge?.keepAwake?.(panel==='keys'||transport.playing);syncBuses(song());}})();
   }
   function openMastering() {
     openMasteringSheet({ renderRaw: () => { stopSong(); return renderSong([], true); }, process: (buf, chain) => masterBuffer(buf, chain, state.project.bpm), togglePlay: () => togglePlay() });
@@ -2711,6 +2715,7 @@ export function renderDaw(root, { go }) {
     const end = Math.max(...all.map(e => e.beat + e.dur));
     stopSong();
     syncBuses(open);
+    globalThis.AndroidBridge?.keepAwake?.(true);
     try {
       for (let i = 0; i < list.length; i++) {
         const t = list[i];
@@ -2722,7 +2727,7 @@ export function renderDaw(root, { go }) {
       }
       toast(`${list.length} fichier${list.length > 1 ? 's' : ''} WAV exporté${list.length > 1 ? 's' : ''}, alignés sur le début du morceau`, 'gold');
     } catch (e) { toast(e.message || 'Rendu audio impossible sur cet appareil'); }
-    finally { syncBuses(song()); }
+    finally { globalThis.AndroidBridge?.keepAwake?.(panel==='keys'||transport.playing); syncBuses(song()); }
   }
 
   // ---------- Boucle d'affichage ----------

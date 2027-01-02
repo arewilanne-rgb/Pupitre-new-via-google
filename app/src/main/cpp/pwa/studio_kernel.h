@@ -1,24 +1,30 @@
 #pragma once
 #include <cmath>
 #include <algorithm>
+#include <mutex>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
 namespace studio {
-// Precompute on library load. A single bank is shared by all voices.
+// Precompute each band lazily on first use. A single bank is shared by all voices.
 struct Bank {
- alignas(64) float fir[49][65][64];
- Bank(){
-  for(int band=0;band<=48;band++)for(int p=0;p<=64;p++){
-   double sum=0,fc=band?.935/std::pow(2.,band/16.):1;
-   auto& row=fir[band][p];
-   for(int i=0;i<64;i++){
-    const double x=i-31-p/64.,t=x*3.141592653589793/32.;
-    const double window=.42+.5*std::cos(t)+.08*std::cos(2*t);
-    sum+=row[i]=float(window*(x==0?fc:std::sin(fc*t*32)/(t*32)));
+ mutable std::once_flag bandOnce[49];
+ alignas(64) mutable float fir[49][65][64];
+ Bank() {}
+ void ensureBand(int b) const {
+  std::call_once(bandOnce[b], [this, b]() {
+   for (int p = 0; p <= 64; p++) {
+    double sum = 0, fc = b ? .935 / std::pow(2., b / 16.) : 1;
+    auto& row = fir[b][p];
+    for (int i = 0; i < 64; i++) {
+     const double x = i - 31 - p / 64., t = x * 3.141592653589793 / 32.;
+     const double window = .42 + .5 * std::cos(t) + .08 * std::cos(2 * t);
+     sum += row[i] = float(window * (x == 0 ? fc : std::sin(fc * t * 32) / (t * 32)));
+    }
+    const float inv = float(1.0 / sum);
+    for (float& w : row) w *= inv;
    }
-   for(float& w:row)w/=sum;
-  }
+  });
  }
  int bandFor(double rate)const{
   const double ar=std::clamp(std::abs(rate),1.,8.);
@@ -29,6 +35,7 @@ struct Bank {
   return std::clamp(int(std::ceil(16.*approxLog2)),0,48);
  }
  const float* rowForBand(int b,double frac)const{
+  ensureBand(b);
   return fir[b][std::clamp(int(frac*64+.5),0,64)];
  }
  const float* row(double rate,double frac)const{
